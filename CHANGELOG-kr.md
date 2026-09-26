@@ -4,20 +4,62 @@ Clairveil의 주요 변경 사항은 이 파일에 기록합니다.
 
 [Release versioning rules](CONTRIBUTING-kr.md#release-versioning-rules)는 repository maintainer instructions에서 관리합니다. Release 내용과 검증 범위는 [selected-path manifest](scripts/release-pack-paths.txt)와 [required-file manifest](scripts/release-pack-required-files.txt)가 정의합니다.
 
-## Unreleased
+## v0.6.1 - 2026-09-27
 
 ### Changed
 
-- CLI `--auto-dummy` 준비를 self batch transfer에서 같은 denom의 0 금액 V2 deposit으로 바꿨습니다. Shielded input을 소비하지 않으며 재스캔, local/remote proving과 거래 수수료는 유지합니다. v0.5.3 회로 artifact를 그대로 사용하며 추가 setup 변경은 없습니다.
+- v0.6.0의 uint128 전환에 v0.5.2/v0.5.3 유지보수 변경과 이후 CLI 수정을 통합했습니다. Shielded note/disclosure 금액과 각 operation의 보존되는 입력·출력 합계는 `2^128-1` 이내입니다. Wallet·payroll·audit·누적 deposit/withdraw 총액은 임의 정밀도를 유지하고, 현재 pool liability와 bank 잔액에는 기존 256-bit 상한을 유지합니다.
+- Native note 필드는 checked `Amount128` 연산을 사용합니다. Note/disclosure 금액은 `privacy-fixed-v2`의 16-byte big-endian이며, local wallet 파일은 version `3`과 decimal string 금액을 사용합니다. CLI note JSON도 문자열 금액을 사용하고 `list-notes`는 `spendable_by_asset`을 제공하며 `total_spendable`은 spendable 자산이 하나일 때만 표시합니다.
+- Circuit set은 `privacy-note-v1-u128-audit-field-v1`과 네 `*-audit-field-u128-v1` circuit ID입니다. v0.5.x 대비 uint128 전환으로 artifact와 public-input schema hash가 바뀝니다. v0.6.0 대비 uint128 public-input schema는 같지만, 0 deposit 회로 제약과 새 setup artifact로 artifact identity가 바뀝니다. Prover route `/v2/prover/audit-field`, envelope version `v1`, PI23 순서·개수는 유지합니다.
+- CLI `--auto-dummy` 준비를 같은 denom의 0 금액 V2 deposit으로 변경했습니다. Shielded input을 소비하지 않으며 재스캔, local/remote proving과 거래 수수료는 유지합니다.
+
+### Added
+
+- 폐기할 context에서 실제 asset 검증·실행을 수행하는 trusted host용 `Keeper.WithAuditAssetSimulation`과 임시 provenance, host의 폐기 책임을 유지합니다.
+- Auditor의 note·withdrawal 결과에 `FundingRootDeposits`를 유지해 양수 가치의 자금 출처와 전체 `RootDeposits` 연결 이력을 구분합니다. 0 note의 이력과 기록 누락 검사도 유지합니다.
 
 ### Fixed
 
+- Native V2 deposit과 `Keeper.DepositWithFunderV2`는 0 금액을 허용합니다. 실제 bank 송금만 생략하며 proof·audit payload, endpoint·reserve 검사, gas, note·scan 생성과 실패 시 원자적 롤백은 유지합니다. Withdraw는 계속 양수여야 하며 0 deposit의 Creator/funder 정보는 자금 출처를 의미하지 않습니다.
 - CLI의 고정 8초 준비 대기를 재스캔 전 transaction hash의 블록 포함·실행 성공 확인으로 바꿨습니다. 최대 2분 대기하며 취소할 수 있습니다. 연결 노드의 transaction index가 필요하고 실패·timeout 시 자동 재방송하지 않습니다.
-- 0입금의 Creator/funder 정보가 자금 출처를 의미하지 않음을 명시하고, 활성 audit-field 회로를 비활성으로 설명하던 오래된 주석을 수정했습니다.
+- Payroll 잔액이 충분해도 operation 상한 이내 입력 조합을 만들 수 없으면 note preparation 필요로 보고하고 합계가 넘치는 입력 후보는 건너뜁니다. Fixture 검증, prover benchmark manifest, CLI 초기화 안내와 양쪽 언어 문서를 금액·artifact 계약에 맞추고 오래된 audit-field 주석을 수정했습니다.
 
 ### Removed
 
 - 폐기된 선택적 JoinSplit artifact 생성기를 제거했습니다. 과거 NoteV1 rotation 검증은 두 artifact 디렉터리를 명시해야 하며, 현재 V2 묶음은 운영 가이드의 전체 development setup을 사용합니다.
+
+### Handoff Notes
+
+- `github.com/DELIGHT-LABS/clairveil v0.6.1`을 고정하고 기존 `uint64` 필드를 사용하던 SDK 코드를 `Amount128`에 맞춰 다시 빌드합니다. JS에서는 decimal string과 `bigint`를 사용하며 기존 공개 `big.Int` 입력은 유지합니다.
+- Uint128과 0 deposit을 함께 지원하도록 이 source에서 새 전체 artifact bundle을 생성하고 fresh genesis에 manifest identity를 연결해야 합니다. v0.5.x와 v0.6.0 artifact 모두 호환되지 않습니다. 이전 wallet/scan cache와 prepared payload/proof job은 폐기해야 하며 구형 wallet/payload decoder나 in-place migration은 제공하지 않습니다.
+- v0.6.1이 v0.6.0을 대체하며 v0.6.0 버전은 재사용하지 않습니다. v0.5.3 원본 tag, commit, Release와 asset은 유지합니다. 아래 과거 항목은 각 원본 릴리즈의 사실을 기록합니다.
+
+### Known Risk
+
+- Clairveil은 계속 `PUBLICATION_READY_EXPERIMENTAL`입니다. Audit-field artifact는 development-grade이며 formal trusted setup, 외부 ZK/security audit, signed production artifact 배포, 키 관리와 downstream production 검증은 이번 release 범위 밖입니다. [SECURITY-kr.md](SECURITY-kr.md)의 dependency exception도 유지합니다.
+
+## v0.6.0 - 2026-09-26
+
+### Changed
+
+- Shielded note와 disclosure 금액을 unsigned 128-bit 정수로 확장했습니다. 공개 deposit/withdraw의 양수 조건을 유지하며 각 operation의 입력·출력 합계는 `2^128-1` 이내이고 서로 같아야 합니다.
+- Native note 금액에 checked `Amount128` 연산을 적용하고 wallet·payroll·audit·누적 reserve 총액은 임의 정밀도를 유지합니다. 현재 pool liability와 bank 잔액에만 기존 256-bit 상한을 적용합니다.
+- Note/disclosure 금액 인코딩을 `privacy-fixed-v2`의 16-byte big-endian으로, local wallet 파일을 decimal string 금액의 version `3`으로 변경했습니다. CLI note JSON도 문자열 금액을 사용하며 `list-notes`는 `spendable_by_asset`을 제공합니다. `total_spendable`은 spendable 자산이 하나일 때만 표시합니다.
+- Audit circuit identity를 `privacy-note-v1-u128-audit-field-v1`과 네 `*-audit-field-u128-v1` circuit ID로 변경했습니다. Prover route `/v2/prover/audit-field`, envelope version `v1`, PI23 순서·개수는 유지하며 artifact와 public-input schema hash는 바뀝니다.
+
+### Fixed
+
+- Payroll 잔액이 충분해도 operation 상한 이내 입력 조합을 만들 수 없으면 note preparation 필요로 보고하고, 합계가 넘치는 입력 후보는 건너뜁니다.
+- Static fixture 검증, prover benchmark manifest 처리, CLI 초기화 안내와 양쪽 언어 문서를 현재 금액·artifact 계약에 맞췄습니다.
+
+### Handoff Notes
+
+- `github.com/DELIGHT-LABS/clairveil v0.6.0`을 고정하고 기존 `uint64` 금액 필드를 사용하던 SDK 코드를 `Amount128`에 맞춰 다시 빌드합니다. JS에서는 decimal string과 `bigint`를 사용합니다. 기존 공개 `big.Int` 입력은 유지합니다.
+- 새 circuit identity와 이에 맞춰 재생성한 artifact로 fresh genesis에서 시작합니다. 이전 wallet/scan cache와 prepared payload/proof job은 폐기해야 하며 구형 wallet/payload decoder나 in-place migration은 제공하지 않습니다.
+
+### Known Risk
+
+- Clairveil은 계속 `PUBLICATION_READY_EXPERIMENTAL`입니다. Audit-field artifact는 development-grade이며 formal trusted setup, 외부 ZK/security audit, signed production artifact 배포, 키 관리와 downstream production 검증은 이번 release 범위 밖입니다. [SECURITY-kr.md](SECURITY-kr.md)에 기록한 dependency exception도 유지합니다.
 
 ## v0.5.3 - 2026-09-27
 

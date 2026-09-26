@@ -4,20 +4,62 @@ All notable changes to Clairveil are documented in this file.
 
 [Release versioning rules](CONTRIBUTING.md#release-versioning-rules) are maintained with the repository instructions. Release contents and verification are defined by [the selected-path manifest](scripts/release-pack-paths.txt) and [the required-file manifest](scripts/release-pack-required-files.txt).
 
-## Unreleased
+## v0.6.1 - 2026-09-27
 
 ### Changed
 
-- Changed CLI `--auto-dummy` preparation to a same-denom zero-value V2 deposit instead of a self batch transfer. It no longer consumes a shielded input and retains rescanning, local/remote proving, and transaction fees. This uses the v0.5.3 circuit artifacts without another setup change.
+- Combined the uint128 transition from v0.6.0 with the v0.5.2/v0.5.3 maintenance changes and subsequent CLI fixes. Shielded note/disclosure amounts and each operation's conserved input/output totals are bounded by `2^128-1`. Wallet, payroll, audit, and cumulative deposit/withdraw totals retain arbitrary precision; current pool liability and bank balances retain the existing 256-bit bound.
+- Native note fields use checked `Amount128` arithmetic. Note/disclosure amounts use 16-byte big-endian encoding under `privacy-fixed-v2`; local wallet files use version `3` and decimal-string amounts. CLI note JSON uses string amounts, and `list-notes` reports `spendable_by_asset`, with `total_spendable` only for one spendable asset.
+- The circuit set is `privacy-note-v1-u128-audit-field-v1` with four `*-audit-field-u128-v1` circuit IDs. Compared with v0.5.x, artifacts and public-input schema hashes change for uint128. Compared with v0.6.0, the uint128 public-input schema is unchanged, while zero-deposit circuit constraints and regenerated setup artifacts change the artifact identity. The prover route `/v2/prover/audit-field`, envelope version `v1`, and PI23 order/count remain unchanged.
+- Changed CLI `--auto-dummy` preparation to a same-denom zero-value V2 deposit. It does not consume a shielded input and retains rescanning, local/remote proving, and transaction fees.
+
+### Added
+
+- Retained trusted-host `Keeper.WithAuditAssetSimulation` for real asset validation and execution in disposable contexts, with temporary provenance and host-owned discard.
+- Retained `FundingRootDeposits` in auditor note and withdrawal results to distinguish positive-value funding ancestry from full `RootDeposits` linkage, including zero notes and missing-record checks.
 
 ### Fixed
 
-- Replaced the CLI's fixed eight-second preparation delay with transaction-hash inclusion and execution-success checks before rescanning, bounded to two minutes and cancellable. This requires the connected node's transaction index; failures and timeouts do not trigger automatic rebroadcast.
-- Clarified that zero-deposit Creator/funder metadata is not funding ancestry, and corrected obsolete comments describing the active audit-field circuits as inactive.
+- Native V2 deposits and `Keeper.DepositWithFunderV2` accept zero amounts. Only the bank transfer is skipped; proof/audit payload, endpoint/reserve checks, gas, note/scan creation, and atomic rollback remain required. Withdrawals still require positive amounts. Zero-deposit Creator/funder metadata does not establish a funding origin.
+- Replaced the CLI's fixed eight-second preparation delay with transaction-hash inclusion and execution-success checks before rescanning, bounded to two minutes and cancellable. Connected-node transaction indexing is required; failures and timeouts do not trigger automatic rebroadcast.
+- Report payroll note preparation requirements when sufficient funds cannot form inputs within the operation limit, and skip overflowing input candidates. Aligned fixture validation, prover benchmark manifests, CLI initialization guidance, and paired documentation with the amount/artifact contracts; corrected obsolete audit-field comments.
 
 ### Removed
 
-- Removed the obsolete selective JoinSplit artifact generator. Historical NoteV1 rotation validation now requires both artifact directories explicitly; current V2 bundles use the full development setup documented in the operations guide.
+- Removed the obsolete selective JoinSplit artifact generator. Historical NoteV1 rotation validation requires both artifact directories explicitly; current V2 bundles use the full development setup in the operations guide.
+
+### Handoff Notes
+
+- Pin `github.com/DELIGHT-LABS/clairveil v0.6.1`, rebuild SDK consumers of former `uint64` fields for `Amount128`, and use decimal strings with JS `bigint`. Existing public `big.Int` inputs remain available.
+- Generate a new full artifact bundle from this source for both uint128 and zero-deposit support, and bind its manifest identity at fresh genesis. Neither v0.5.x nor v0.6.0 artifacts are compatible. Discard earlier wallet/scan caches and prepared payload/proof jobs; old wallet/payload decoding and in-place migration are not supported.
+- v0.6.1 supersedes v0.6.0; the v0.6.0 version will not be reused. The original v0.5.3 tag, commit, release, and assets remain unchanged. Historical entries below describe their original releases.
+
+### Known Risk
+
+- Clairveil remains `PUBLICATION_READY_EXPERIMENTAL`. Audit-field artifacts are development-grade; formal trusted setup, external ZK/security audit, signed production artifact distribution, key custody, and downstream production validation remain outside this release. The dependency exceptions in [SECURITY.md](SECURITY.md) still apply.
+
+## v0.6.0 - 2026-09-26
+
+### Changed
+
+- Extended shielded note and disclosure amounts to unsigned 128-bit integers. Public deposits and withdrawals remain positive; each operation's input and output totals must fit `2^128-1` and conserve value.
+- Added checked `Amount128` arithmetic for native note amounts while retaining arbitrary-precision wallet, payroll, audit, and cumulative reserve totals. Only current pool liability and bank balances retain the existing 256-bit bound.
+- Changed note/disclosure amount encoding to 16-byte big-endian under `privacy-fixed-v2` and local wallet files to version `3` with decimal-string amounts. CLI note JSON also uses string amounts, and `list-notes` reports `spendable_by_asset`; `total_spendable` is present only for one spendable asset.
+- Replaced the audit circuit identity with `privacy-note-v1-u128-audit-field-v1` and four `*-audit-field-u128-v1` circuit IDs. The prover route `/v2/prover/audit-field`, envelope version `v1`, and PI23 order/count are unchanged; artifacts and public-input schema hashes change.
+
+### Fixed
+
+- Report note preparation requirements when sufficient payroll funds cannot form an input combination within the operation limit, and skip overflowing input candidates.
+- Aligned static fixture validation, prover benchmark manifest handling, CLI initialization guidance, and paired documentation with the current amount and artifact contracts.
+
+### Handoff Notes
+
+- Pin `github.com/DELIGHT-LABS/clairveil v0.6.0`, rebuild SDK consumers of former `uint64` amount fields for `Amount128`, and use decimal strings with JS `bigint`. Existing public `big.Int` inputs remain available.
+- Start from fresh genesis with the new circuit identity and matching regenerated artifacts. Discard earlier wallet/scan caches and prepared payload/proof jobs; old wallet/payload decoding and in-place migration are not supported.
+
+### Known Risk
+
+- Clairveil remains `PUBLICATION_READY_EXPERIMENTAL`. Audit-field artifacts are development-grade; formal trusted setup, external ZK/security audit, signed production artifact distribution, key custody, and downstream production validation remain outside this release. The documented dependency exceptions in [SECURITY.md](SECURITY.md) still apply.
 
 ## v0.5.3 - 2026-09-27
 
