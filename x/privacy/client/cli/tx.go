@@ -474,7 +474,7 @@ func autoPrepareDummyNote(cmd *cobra.Command, clientCtx client.Context, denom st
 		return fmt.Errorf("dummy deposit tx failed with code %d: %s", response.Code, response.RawLog)
 	}
 	printAutoDummySubmitted(cmd, response.TxHash)
-	if err := waitForBlock(clientCtx, response.Height); err != nil {
+	if err := waitForTransactionConfirmation(cmd.Context(), clientCtx, response.TxHash); err != nil {
 		return fmt.Errorf("waiting to rescan dummy deposit: %w", err)
 	}
 	// The recursive caller immediately scans and reselects after this return.
@@ -624,7 +624,7 @@ func autoPlanWithdrawExactMatchNote(cmd *cobra.Command, clientCtx client.Context
 	}
 
 	printPlannerTransferSubmitted(cmd, res.TxHash)
-	if err := waitForBlock(clientCtx, res.Height); err != nil {
+	if err := waitForTransactionConfirmation(cmd.Context(), clientCtx, res.TxHash); err != nil {
 		return fmt.Errorf("polling failed: %w", err)
 	}
 

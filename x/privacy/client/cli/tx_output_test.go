@@ -72,7 +72,7 @@ func TestTransferProgressOutputHelpers(t *testing.T) {
 
 	require.Equal(
 		t,
-		"Step 2: scanning shielded wallet notes.\nStep 2: broadcasting the final transfer.\nStep 2: broadcasting a planner self-transfer for 15.\nStep 3: final transfer accepted (tx: tx-hash)\nStep 1: waiting for the next block after tx tx-wait\n",
+		"Step 2: scanning shielded wallet notes.\nStep 2: broadcasting the final transfer.\nStep 2: broadcasting a planner self-transfer for 15.\nStep 3: final transfer accepted (tx: tx-hash)\nStep 1: waiting for transaction confirmation of tx tx-wait\n",
 		out.String(),
 	)
 }

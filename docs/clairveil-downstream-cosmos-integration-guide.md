@@ -262,13 +262,15 @@ An in-process V2 EVM precompile or policy adapter may debit a fixed transparent 
 resp, err := app.PrivacyKeeper.DepositWithFunderV2(ctx, msg, escrow)
 ```
 
-This is a trusted Go integration surface, not a protobuf Msg service. The public V2 `MsgDeposit` protobuf, gRPC, CLI, proof public inputs, and normal `MsgServer.Deposit` path remain unchanged. `msg.Creator` remains the authenticated original principal, proof public target, and provenance identity; `funder` is only the account debited and passed to `Lock`. The funder is copied and must be a canonical account distinct from both the `privacy` and governance module accounts.
+This is a trusted Go integration surface, not a protobuf Msg service. The public V2 `MsgDeposit` protobuf, gRPC, CLI, proof public inputs, and normal `MsgServer.Deposit` path remain unchanged. `msg.Creator` remains the authenticated caller, proof public target, and provenance identity; for positive deposits, `funder` is the account debited and passed to `Lock`. The funder is copied and must be a canonical account distinct from both the `privacy` and governance module accounts.
+
+Zero-value deposits keep these authentication and endpoint checks but skip the bank transfer and `Lock`. Their Creator/funder fields identify endpoints, not a contribution of principal. The trusted adapter must still require `MsgDeposit.Amount == msg.value == 0`; no caller-to-escrow principal transfer is needed. Use `FundingRootDeposits` for positive-value funding ancestry and `RootDeposits` for complete note linkage, including zero notes.
 
 The proof does not directly bind the escrow funder. The trusted downstream adapter must therefore enforce all of these invariants:
 
-- Derive and authenticate `msg.Creator` from the original EVM caller/operator, never from user-supplied calldata, and keep it as the original provider identity.
+- Derive and authenticate `msg.Creator` from the original EVM caller/operator, never from user-supplied calldata; for positive deposits, keep it as the original principal provider identity.
 - Pass only the fixed precompile escrow as `funder`; never expose a caller-selected funder.
-- Authenticate that caller-to-escrow value movement completed and that `MsgDeposit.Amount` equals `msg.value` exactly with the runtime native denom.
+- Require `MsgDeposit.Amount` to equal `msg.value` exactly with the runtime native denom, and authenticate completed caller-to-escrow value movement for positive deposits.
 - Keep bank send restrictions from redirecting or suppressing the escrow-to-`privacy` module transfer. Clairveil verifies the exact escrow and module balance deltas inside its nested cache.
 - Verify downstream-specific EVM-to-Cosmos address mapping and expected address length before calling the Keeper API.
 

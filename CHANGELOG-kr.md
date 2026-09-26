@@ -8,7 +8,16 @@ Clairveil의 주요 변경 사항은 이 파일에 기록합니다.
 
 ### Changed
 
-- CLI `--auto-dummy` 준비를 self batch transfer에서 같은 denom의 0 금액 V2 deposit으로 바꿨습니다. Shielded input을 소비하지 않으며 블록 대기, 재스캔, local/remote proving과 거래 수수료는 유지합니다. v0.5.3 회로 artifact를 그대로 사용하며 추가 setup 변경은 없습니다.
+- CLI `--auto-dummy` 준비를 self batch transfer에서 같은 denom의 0 금액 V2 deposit으로 바꿨습니다. Shielded input을 소비하지 않으며 재스캔, local/remote proving과 거래 수수료는 유지합니다. v0.5.3 회로 artifact를 그대로 사용하며 추가 setup 변경은 없습니다.
+
+### Fixed
+
+- CLI의 고정 8초 준비 대기를 재스캔 전 transaction hash의 블록 포함·실행 성공 확인으로 바꿨습니다. 최대 2분 대기하며 취소할 수 있습니다. 연결 노드의 transaction index가 필요하고 실패·timeout 시 자동 재방송하지 않습니다.
+- 0입금의 Creator/funder 정보가 자금 출처를 의미하지 않음을 명시하고, 활성 audit-field 회로를 비활성으로 설명하던 오래된 주석을 수정했습니다.
+
+### Removed
+
+- 폐기된 선택적 JoinSplit artifact 생성기를 제거했습니다. 과거 NoteV1 rotation 검증은 두 artifact 디렉터리를 명시해야 하며, 현재 V2 묶음은 운영 가이드의 전체 development setup을 사용합니다.
 
 ## v0.5.3 - 2026-09-27
 

@@ -8,7 +8,16 @@ All notable changes to Clairveil are documented in this file.
 
 ### Changed
 
-- Changed CLI `--auto-dummy` preparation to a same-denom zero-value V2 deposit instead of a self batch transfer. It no longer consumes a shielded input and retains block waiting, rescanning, local/remote proving, and transaction fees. This uses the v0.5.3 circuit artifacts without another setup change.
+- Changed CLI `--auto-dummy` preparation to a same-denom zero-value V2 deposit instead of a self batch transfer. It no longer consumes a shielded input and retains rescanning, local/remote proving, and transaction fees. This uses the v0.5.3 circuit artifacts without another setup change.
+
+### Fixed
+
+- Replaced the CLI's fixed eight-second preparation delay with transaction-hash inclusion and execution-success checks before rescanning, bounded to two minutes and cancellable. This requires the connected node's transaction index; failures and timeouts do not trigger automatic rebroadcast.
+- Clarified that zero-deposit Creator/funder metadata is not funding ancestry, and corrected obsolete comments describing the active audit-field circuits as inactive.
+
+### Removed
+
+- Removed the obsolete selective JoinSplit artifact generator. Historical NoteV1 rotation validation now requires both artifact directories explicitly; current V2 bundles use the full development setup documented in the operations guide.
 
 ## v0.5.3 - 2026-09-27
 

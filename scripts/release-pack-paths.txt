@@ -56,5 +56,4 @@ scripts/docs-check.sh
 scripts/markdown-ast.go
 scripts/markdown-ast_test.go
 scripts/validate-joinsplit-artifact-rotation-evidence.sh
-scripts/prepare-joinsplit-artifact-rotation-evidence.sh
 scripts/privacy-batch-joinsplit-localnet.sh

@@ -17,13 +17,8 @@ fail() {
 	exit 1
 }
 
-if [[ -z "$current_dir" && -z "$previous_dir" ]]; then
-	generated_root="$work_dir/generated-artifacts"
-	"$repo_root/scripts/prepare-joinsplit-artifact-rotation-evidence.sh" "$generated_root"
-	current_dir="$generated_root/current"
-	previous_dir="$generated_root/previous"
-elif [[ -z "$current_dir" || -z "$previous_dir" ]]; then
-	fail "set both artifact directory variables or neither for clean source-bound regeneration"
+if [[ -z "$current_dir" || -z "$previous_dir" ]]; then
+	fail "legacy NoteV1 rotation validation requires both CLAIRVEIL_PRIVACY_ZK_ARTIFACT_DIR and CLAIRVEIL_PRIVACY_PREVIOUS_ZK_ARTIFACT_DIR; for current V2 artifacts use clairveil-setup --out <new-directory> --development and the operations guide"
 fi
 [[ -d "$current_dir" ]] || fail "current artifact directory does not exist: $current_dir"
 [[ -d "$previous_dir" ]] || fail "previous artifact directory does not exist: $previous_dir"

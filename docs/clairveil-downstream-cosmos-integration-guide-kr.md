@@ -260,13 +260,15 @@ In-process V2 EVM precompile 또는 policy adapter는 additive Keeper API를 호
 resp, err := app.PrivacyKeeper.DepositWithFunderV2(ctx, msg, escrow)
 ```
 
-이 API는 trusted Go integration surface이며 protobuf Msg service가 아닙니다. Public V2 `MsgDeposit` protobuf, gRPC, CLI, proof public input, 일반 `MsgServer.Deposit` path는 바뀌지 않습니다. `msg.Creator`는 authenticated original principal, proof public target, provenance identity로 유지되고 `funder`는 debit 및 `Lock` 대상 account에만 사용됩니다. Funder는 복제되며 canonical account여야 하고 `privacy` 및 governance module account와 달라야 합니다.
+이 API는 trusted Go integration surface이며 protobuf Msg service가 아닙니다. Public V2 `MsgDeposit` protobuf, gRPC, CLI, proof public input, 일반 `MsgServer.Deposit` path는 바뀌지 않습니다. `msg.Creator`는 인증된 caller, proof public target, provenance identity로 유지되고, 양수 입금에서 `funder`는 debit 및 `Lock` 대상 account입니다. Funder는 복제되며 canonical account여야 하고 `privacy` 및 governance module account와 달라야 합니다.
+
+0 입금도 인증·endpoint 검사를 유지하지만 bank 송금과 `Lock`은 생략합니다. 이때 Creator/funder는 endpoint 정보이며 원금 제공을 의미하지 않습니다. Trusted adapter는 계속 `MsgDeposit.Amount == msg.value == 0`을 강제해야 하며 caller-to-escrow 원금 송금은 필요하지 않습니다. 양수 가치의 자금 출처는 `FundingRootDeposits`, 0 note까지 포함한 전체 연결 이력은 `RootDeposits`로 판단합니다.
 
 Proof는 escrow funder를 직접 bind하지 않습니다. 따라서 trusted downstream adapter는 아래 invariant를 모두 강제해야 합니다.
 
-- `msg.Creator`를 user-supplied calldata에서 받지 않고 original EVM caller/operator로부터 derive하고 인증하며 original provider identity로 유지합니다.
+- `msg.Creator`를 user-supplied calldata에서 받지 않고 original EVM caller/operator로부터 derive하고 인증하며, 양수 입금에서는 원래 원금 제공자의 identity로 유지합니다.
 - `funder`에는 고정된 precompile escrow만 전달하고 caller-selected funder는 노출하지 않습니다.
-- Caller-to-escrow value 이동이 완료됐고 `MsgDeposit.Amount`가 runtime native denom의 `msg.value`와 정확히 같은지 인증합니다.
+- `MsgDeposit.Amount`가 runtime native denom 기준 `msg.value`와 정확히 같도록 강제하고, 양수 입금에서는 caller-to-escrow value 이동 완료를 인증합니다.
 - Bank send restriction이 escrow-to-`privacy` module transfer를 redirect 또는 suppress하지 않게 합니다. Clairveil은 nested cache 안에서 escrow와 module의 정확한 balance delta를 검증합니다.
 - Keeper API 호출 전에 downstream-specific EVM-to-Cosmos address mapping과 expected address length를 검증합니다.
 

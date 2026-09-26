@@ -12,8 +12,7 @@ import (
 	"github.com/consensys/gnark/std/signature/eddsa"
 )
 
-// AuditPublic is the exact PI23 order for the inactive next circuit set.
-// The active registry is intentionally unchanged until the v2 release.
+// AuditPublic is the exact PI23 order for the active V2 audit-field circuit set.
 type AuditPublic struct {
 	NetworkHi, NetworkLo             frontend.Variable
 	KeyIDHi, KeyIDLo                 frontend.Variable

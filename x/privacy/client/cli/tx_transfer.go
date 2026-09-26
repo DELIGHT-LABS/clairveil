@@ -300,7 +300,7 @@ func executeTransferFlowWithIdentity(
 			clientCtx: clientCtx,
 		},
 		executor,
-		transferRecursiveBlockWaiter{clientCtx: clientCtx},
+		transferRecursiveBlockWaiter{clientCtx: clientCtx, executor: executor},
 		transferRecursiveObserver{cmd: cmd},
 		privacytransfer.ExecuteRecursiveTransferInput{
 			FinalRecipientSpendPubKey: finalRecipientSpend,
@@ -415,10 +415,14 @@ func (p transferRecursiveDummyPreparer) PrepareDummyNote(_ context.Context, deno
 
 type transferRecursiveBlockWaiter struct {
 	clientCtx client.Context
+	executor  *auditTransferStepExecutor
 }
 
-func (w transferRecursiveBlockWaiter) WaitForNextBlock(_ context.Context, currentHeight int64) error {
-	return waitForBlock(w.clientCtx, currentHeight)
+func (w transferRecursiveBlockWaiter) WaitForNextBlock(ctx context.Context, _ int64) error {
+	if w.executor == nil || w.executor.lastResponse == nil {
+		return fmt.Errorf("missing self-transfer response for transaction confirmation")
+	}
+	return waitForTransactionConfirmation(ctx, w.clientCtx, w.executor.lastResponse.TxHash)
 }
 
 type transferRecursiveObserver struct {
@@ -463,13 +467,6 @@ func (s manualTransferOwnerIntentSigner) SignOwnerIntent(request privacytransfer
 	return privacytransfer.SignValidatedJoinSplitOwnerIntentV1(request, func(msgHash *big.Int) ([]byte, error) {
 		return manualSign(msgHash, s.scalar, s.pubKey)
 	})
-}
-
-func waitForBlock(clientCtx client.Context, currentHeight int64) error {
-	_ = clientCtx
-	_ = currentHeight
-	time.Sleep(8 * time.Second)
-	return nil
 }
 
 type transferJoinSplitArtifactProvider struct{}

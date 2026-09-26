@@ -53,7 +53,7 @@ func printAutoDummyPreparationSummary(cmd *cobra.Command, denom string) {
 }
 
 func printAutoDummySubmitted(cmd *cobra.Command, txHash string) {
-	privacyCommandPrintf(cmd, "Auto dummy note accepted (tx: %s); waiting for the next block.\n", txHash)
+	privacyCommandPrintf(cmd, "Auto dummy note accepted (tx: %s); waiting for transaction confirmation.\n", txHash)
 }
 
 func printSelectedWithdrawNote(cmd *cobra.Command, amount string) {
@@ -72,7 +72,7 @@ func printPlannerSelfTransferSummary(cmd *cobra.Command, target string, recipien
 }
 
 func printPlannerTransferSubmitted(cmd *cobra.Command, txHash string) {
-	privacyCommandPrintf(cmd, "Planner self-transfer accepted (tx: %s); waiting for the next block.\n", txHash)
+	privacyCommandPrintf(cmd, "Planner self-transfer accepted (tx: %s); waiting for transaction confirmation.\n", txHash)
 }
 
 func printPreparedWithdrawPayloadSaved(cmd *cobra.Command, outPath string) {
@@ -96,5 +96,5 @@ func printTransferComplete(cmd *cobra.Command, step int, txHash string) {
 }
 
 func printTransferWaitForBlock(cmd *cobra.Command, step int, txHash string) {
-	privacyCommandPrintf(cmd, "Step %d: waiting for the next block after tx %s\n", step, txHash)
+	privacyCommandPrintf(cmd, "Step %d: waiting for transaction confirmation of tx %s\n", step, txHash)
 }

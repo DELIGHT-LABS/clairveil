@@ -114,6 +114,7 @@ release-pack:
 release-pack-verify:
 	./scripts/release-pack-verify.sh
 
+# Legacy NoteV1 evidence only; requires both historical artifact directories.
 .PHONY: validate-joinsplit-artifact-rotation-evidence
 validate-joinsplit-artifact-rotation-evidence:
 	./scripts/validate-joinsplit-artifact-rotation-evidence.sh

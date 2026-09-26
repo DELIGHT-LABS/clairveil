@@ -27,6 +27,8 @@ shielded prefix: clairs
 
 `--output json`은 tx broadcast response 또는 command-specific JSON을 machine-readable하게 받기 위한 기본 옵션입니다.
 
+자동 dummy deposit과 준비용 self-transfer는 거래가 블록에 포함되어 성공한 뒤 재스캔하고 진행합니다. CLI는 제출한 transaction hash를 최대 2분간 확인하며, 실행 실패·RPC 오류·취소·timeout이면 준비를 중단하고 자동 재방송하지 않습니다. 이 확인에는 연결된 CometBFT 노드의 transaction indexing이 필요하며 별도 외부 인덱서는 필요하지 않습니다. Timeout 시 출력된 transaction hash와 지갑 상태를 확인한 뒤 재시도하세요. 일반 `PrivacyScan` 지갑 복구 방식은 유지됩니다.
+
 ## 2. Shielded identity
 
 ### show-address
@@ -133,7 +135,7 @@ clairveild tx privacy deposit 10uclair \
 주의:
 
 - Native V2 deposit과 `DepositWithFunderV2`는 `0uclair` 직접 deposit을 허용합니다. 0 금액은 실제 bank 송금만 생략하며 funding endpoint 검증, gas/수수료, proof 검증, note 생성과 scan은 유지합니다. Withdraw 금액은 계속 양수여야 합니다.
-- 2-input transfer planner가 큰 note 하나를 분할할 때 zero-value dummy note가 필요할 수 있습니다. `--auto-dummy=true`이면 CLI는 같은 denom의 0 금액 V2 deposit으로 본인 지갑에 dummy note를 만들고, 블록 대기와 재스캔 후 작업을 이어갑니다. Dummy 준비는 기존 shielded note를 소비하거나 원금을 이동하지 않으며, 거래 수수료는 발생합니다.
+- 2-input transfer planner가 큰 note 하나를 분할할 때 zero-value dummy note가 필요할 수 있습니다. `--auto-dummy=true`이면 CLI는 같은 denom의 0 금액 V2 deposit으로 본인 지갑에 dummy note를 만들고, 거래의 블록 포함·성공 확인과 재스캔 후 작업을 이어갑니다. Dummy 준비는 기존 shielded note를 소비하거나 원금을 이동하지 않으며, 거래 수수료는 발생합니다.
 - 기록된 development deposit은 `2,868,008` gas를 사용했습니다. `2500000`은 out-of-gas(`code 11`)였으므로 예제는 `3500000`을 사용합니다. Downstream chain은 측정한 실행 결과로 자체 gas policy를 정해야 합니다.
 
 ## 4. Note scan

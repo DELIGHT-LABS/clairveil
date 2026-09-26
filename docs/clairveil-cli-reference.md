@@ -29,6 +29,8 @@ Most tx commands use standard Cosmos SDK tx flags.
 
 `--output json` is the default choice when you need a tx broadcast response or command-specific JSON in a machine-readable form.
 
+Automatic dummy deposits and preparatory self-transfers must be included successfully before the CLI rescans and continues. The CLI checks the submitted transaction hash for up to two minutes; execution failure, RPC error, cancellation, or timeout stops preparation without automatically broadcasting again. These confirmations require transaction indexing on the connected CometBFT node, not an external indexer. On timeout, check the printed transaction hash and wallet state before retrying. Regular `PrivacyScan` wallet recovery is unchanged.
+
 ## 2. Shielded Identity
 
 ### show-address
@@ -135,7 +137,7 @@ Behavior:
 Notes:
 
 - Native V2 deposits and `DepositWithFunderV2` allow direct `0uclair` deposits. Zero skips only the actual bank transfer; funding endpoint validation, gas/fees, proof verification, note creation, and scanning remain required. Withdraw amounts must remain positive.
-- A zero-value dummy note may be needed when the 2-input transfer planner splits one large note. With `--auto-dummy=true`, the CLI creates it through a zero-value V2 deposit of the same denom to the caller's wallet, then waits for a block and rescans before continuing. Dummy preparation does not consume an existing shielded note or move principal; transaction fees still apply.
+- A zero-value dummy note may be needed when the 2-input transfer planner splits one large note. With `--auto-dummy=true`, the CLI creates it through a zero-value V2 deposit of the same denom to the caller's wallet, confirms successful transaction inclusion, and rescans before continuing. Dummy preparation does not consume an existing shielded note or move principal; transaction fees still apply.
 - The recorded development deposit used `2,868,008` gas. `2500000` ran out of gas (`code 11`), so this example uses `3500000`; downstream chains must set their own gas policy from measured execution.
 
 ## 4. Note Scan

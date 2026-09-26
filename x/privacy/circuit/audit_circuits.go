@@ -9,7 +9,7 @@ import (
 	"github.com/consensys/gnark/std/signature/eddsa"
 )
 
-// These four circuits are the inactive audit-field set. They reuse the actual
+// These four circuits are the active V2 audit-field set. They reuse the actual
 // NoteV1 relations; no legacy public fields or second signature are witnesses.
 type DepositAuditFieldV1 struct {
 	Public              AuditPublic `gnark:",public"`

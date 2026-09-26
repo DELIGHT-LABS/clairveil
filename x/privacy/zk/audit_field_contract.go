@@ -9,8 +9,8 @@ import (
 	privacytypes "github.com/DELIGHT-LABS/clairveil/x/privacy/types"
 )
 
-// These descriptors define the next circuit set; they do not register circuits
-// or enable proof verification. Activation requires the P2-P8 release work.
+// These descriptors identify the active V2 audit-field circuit set. Runtime
+// verification requires a matching manifest and consensus circuit identity.
 const (
 	AuditFieldCircuitSetID                    = auditfield.CircuitSetID
 	CircuitDepositAuditField        CircuitID = "deposit-audit-field-v1"
