@@ -176,18 +176,6 @@ func TestPreparedAuditV2BatchPayloadRoundTrip(t *testing.T) {
 	require.NoError(t, privacybatchtransfer.ValidatePreparedAuditV2BatchTransferPayloadAt(read, time.Now()))
 }
 
-func TestAutoDummyPlanHasOneInputAndOneActiveZeroOutput(t *testing.T) {
-	spend, view := testBatchPoint(t, 17), testBatchPoint(t, 19)
-	plan, err := planAutoDummySelfBatch(&transferExecutionIdentity{spendPubKey: spend, viewPubKey: view}, testSecretNoteFixture(testCLIBatchNote(spend, view, 7, 23)))
-	require.NoError(t, err)
-	require.Len(t, plan.Inputs, 1)
-	require.Len(t, plan.Outputs, 2)
-	require.Equal(t, privacybatchtransfer.OutputPayment, plan.Outputs[0].Kind)
-	require.Equal(t, uint64(7), plan.Outputs[0].Amount.Uint64())
-	require.Equal(t, privacybatchtransfer.OutputPadding, plan.Outputs[1].Kind)
-	require.Zero(t, plan.Outputs[1].Amount.Sign())
-}
-
 func testBatchShieldedAddress(t *testing.T, spendScalar, viewScalar int64) string {
 	address, err := privacytypes.EncodeShieldedAddressWithView(testBatchPoint(t, spendScalar), testBatchPoint(t, viewScalar))
 	require.NoError(t, err)

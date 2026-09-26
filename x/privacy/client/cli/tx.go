@@ -24,8 +24,6 @@ import (
 
 	"github.com/DELIGHT-LABS/clairveil/internal/privatefile"
 	privacyaudit "github.com/DELIGHT-LABS/clairveil/x/privacy/client/sdk/audit"
-	privacybatchtransfer "github.com/DELIGHT-LABS/clairveil/x/privacy/client/sdk/batchtransfer"
-	privacydeposit "github.com/DELIGHT-LABS/clairveil/x/privacy/client/sdk/deposit"
 	privacyfield "github.com/DELIGHT-LABS/clairveil/x/privacy/client/sdk/field"
 	privacyidentity "github.com/DELIGHT-LABS/clairveil/x/privacy/client/sdk/identity"
 	privacyprovider "github.com/DELIGHT-LABS/clairveil/x/privacy/client/sdk/provider"
@@ -436,51 +434,15 @@ func buildListNotesJSONOutput(foundNotes []FoundNote, diagnostics *scanNotesDiag
 }
 
 func autoPrepareDummyNote(cmd *cobra.Command, clientCtx client.Context, denom string) error {
-	identity, err := resolveTransferExecutionIdentity(clientCtx)
+	_, pubKey, seed, err := getExplicitKeys(clientCtx)
 	if err != nil {
 		return err
 	}
-	// This is deliberately a one-input/two-output batch: the positive self
-	// payment keeps value unchanged and one internal owner padding output is
-	// the active zero dummy. User-selected output mode is not changed.
-	notes, err := scanNotesWithOptions(clientCtx, identity.seed, scanNotesOptions{logWriter: privacyCommandLogWriter(cmd)})
-	if err != nil {
+	if err := sdk.ValidateDenom(denom); err != nil {
 		return err
 	}
-	assetID := types.ComputeAssetIDV1(denom)
-	assetBytes := assetID.FillBytes(make([]byte, 32))
-	asset, err := crypto.ParseFieldValueBE32(assetBytes)
-	if err != nil {
-		return err
-	}
-	var input *FoundNote
-	for i := range notes {
-		if notes[i].IsSpent || notes[i].Note.Amount == 0 || notes[i].Note.AssetID.Bytes() != asset.Bytes() || (notes[i].AssetDenom != "" && notes[i].AssetDenom != denom) {
-			continue
-		}
-		input = &notes[i]
-		break
-	}
-	if input == nil {
-		return fmt.Errorf("v2 dummy preparation requires one spendable positive %s note", denom)
-	}
-	plan, err := planAutoDummySelfBatch(identity, input.Note)
-	if err != nil {
-		return fmt.Errorf("plan v2 dummy self batch: %w", err)
-	}
-	preparedNormal, err := privacybatchtransfer.PrepareBatchTransfer(cmd.Context(), batchTransferMerklePathProvider{inner: privacyprovider.NewTransferQueryProvider(types.NewQueryClient(clientCtx))}, plan)
-	if err != nil {
-		return fmt.Errorf("prepare v2 dummy self batch: %w", err)
-	}
-	_, selfView, _, err := deriveDisclosureKeys(identity.seed)
-	if err != nil {
-		return err
-	}
+	coin := sdk.NewInt64Coin(denom, 0)
 	runtime, err := resolveAuditV2Runtime(cmd, clientCtx)
-	if err != nil {
-		return err
-	}
-	payload, err := privacybatchtransfer.BuildPreparedAuditV2BatchTransferPayload(preparedNormal, privacybatchtransfer.BuildPreparedAuditV2BatchTransferPayloadInput{Creator: clientCtx.GetFromAddress().String(), ChainID: clientCtx.ChainID, ExpiresAtUnix: runtime.expiresAt, SelfViewDisclosureTargetPubKey: selfView})
 	if err != nil {
 		return err
 	}
@@ -488,58 +450,35 @@ func autoPrepareDummyNote(cmd *cobra.Command, clientCtx client.Context, denom st
 	if err != nil {
 		return err
 	}
-	prepared, err := privacybatchtransfer.PrepareAuditV2FromPreparedAuditV2Payload(snapshot, payload)
+	prepared, full, err := prepareAuditV2Deposit(snapshot, clientCtx.GetFromAddress(), pubKey, seed, coin, runtime.expiresAt)
 	if err != nil {
-		return err
-	}
-	full, err := privacybatchtransfer.BuildAuditV2WitnessFromPayload(prepared, payload, func(intent *big.Int) ([]byte, error) {
-		return manualSign(intent, identity.scalar, identity.spendPubKey)
-	})
-	if err != nil {
-		prepared.Clear()
-		return err
+		return fmt.Errorf("prepare v2 dummy deposit: %w", err)
 	}
 	msg, err := runtime.prove(cmd, prepared, full)
 	if err != nil {
 		return err
 	}
-	batch, ok := msg.(*privacyv2.MsgBatchTransfer)
+	deposit, ok := msg.(*privacyv2.MsgDeposit)
 	if !ok {
-		return fmt.Errorf("audit prover returned %T, expected v2 dummy batch transfer", msg)
+		return fmt.Errorf("audit prover returned %T, expected v2 dummy deposit", msg)
 	}
-	printAutoDummyPreparationSummary(cmd, denom, fmt.Sprintf("self %d%s + one active zero padding output", input.Note.Amount, denom))
-	response, err := (privacyprovider.CosmosTxBroadcaster{ClientContext: clientCtx, Flags: cmd.Flags(), FromName: clientCtx.GetFromName()}).BroadcastSDKMessage(cmd.Context(), batch)
+	printAutoDummyPreparationSummary(cmd, denom)
+	response, err := (privacyprovider.CosmosTxBroadcaster{ClientContext: clientCtx, Flags: cmd.Flags(), FromName: clientCtx.GetFromName()}).BroadcastSDKMessage(cmd.Context(), deposit)
 	if err != nil {
 		return err
 	}
-	if response == nil || response.Code != 0 {
-		if response == nil {
-			return fmt.Errorf("dummy batch broadcaster returned no response")
-		}
-		return fmt.Errorf("dummy batch tx failed with code %d: %s", response.Code, response.RawLog)
+	if response == nil {
+		return fmt.Errorf("dummy deposit broadcaster returned no response")
+	}
+	if response.Code != 0 {
+		return fmt.Errorf("dummy deposit tx failed with code %d: %s", response.Code, response.RawLog)
 	}
 	printAutoDummySubmitted(cmd, response.TxHash)
 	if err := waitForBlock(clientCtx, response.Height); err != nil {
-		return fmt.Errorf("waiting to rescan dummy batch: %w", err)
+		return fmt.Errorf("waiting to rescan dummy deposit: %w", err)
 	}
 	// The recursive caller immediately scans and reselects after this return.
 	return nil
-}
-
-func planAutoDummySelfBatch(identity *transferExecutionIdentity, note types.SecretNoteV1) (*privacybatchtransfer.BatchTransferPlan, error) {
-	if identity == nil || note.Amount == 0 {
-		return nil, fmt.Errorf("positive owner note and identity are required")
-	}
-	plan, err := privacybatchtransfer.PlanBatchTransfer(privacybatchtransfer.PlanBatchTransferInput{
-		Inputs:           []privacybatchtransfer.InputNote{{Note: note}},
-		Payments:         []privacybatchtransfer.Payment{{SpendPubKey: identity.spendPubKey, ViewPubKey: identity.viewPubKey, Amount: new(big.Int).SetUint64(note.Amount), PrivacyPolicy: types.TransferPrivacyPolicyAllPrivate, DisclosureMode: types.UserDisclosureMode_USER_DISCLOSURE_MODE_NONE}},
-		OwnerSpendPubKey: identity.spendPubKey, OwnerViewPubKey: identity.viewPubKey, Mode: privacybatchtransfer.OutputModeCompact,
-	})
-	if err != nil {
-		return nil, err
-	}
-	plan.Outputs = append(plan.Outputs, privacybatchtransfer.PlannedOutput{Kind: privacybatchtransfer.OutputPadding, SpendPubKey: identity.spendPubKey, ViewPubKey: identity.viewPubKey, Amount: big.NewInt(0), PrivacyPolicy: types.TransferPrivacyPolicyAllPrivate, DisclosureMode: types.UserDisclosureMode_USER_DISCLOSURE_MODE_NONE})
-	return plan, nil
 }
 
 func buildAuditV2WithdrawMsg(cmd *cobra.Command, clientCtx client.Context, targetCoin sdk.Coin, recipientAddr sdk.AccAddress, expiresAt time.Time, autoPlan bool, latencyFlow *privacyLatencyFlow) (sdk.Msg, error) {
@@ -762,29 +701,13 @@ func CmdDeposit() *cobra.Command {
 				latencyFlow.finish(runErr)
 			}()
 
-			output, note, _, err := buildAuditV2DepositOutput(pubKey, seed, coin)
-			if err != nil {
-				runErr = err
-				return err
-			}
 			snapshot, err := runtime.snapshotSource(cmd.Context())
 			if err != nil {
 				runErr = err
 				return err
 			}
-			from := clientCtx.GetFromAddress()
-			if len(from) == 0 {
-				runErr = fmt.Errorf("a canonical --from account is required")
-				return runErr
-			}
-			prepared, err := privacydeposit.PrepareAuditV2FromNormalNote(snapshot, from.String(), coin.String(), note, output, runtime.expiresAt)
+			prepared, full, err := prepareAuditV2Deposit(snapshot, clientCtx.GetFromAddress(), pubKey, seed, coin, runtime.expiresAt)
 			if err != nil {
-				runErr = err
-				return err
-			}
-			full, err := privacydeposit.BuildAuditV2Witness(prepared, note)
-			if err != nil {
-				prepared.Clear()
 				runErr = err
 				return err
 			}
@@ -882,7 +805,7 @@ If you want exact-match-only behavior without the planner, run with --auto-plan=
 	}
 	cmd.Flags().String("recipient", "", "recipient public address (default: sender address)")
 	cmd.Flags().Bool(flagWithdrawAutoPlan, true, "Automatically create an exact-match note with a preparatory shielded self-transfer when needed")
-	cmd.Flags().Bool(flagAutoDummy, true, "Automatically create a zero-value dummy note with a self batch transfer using a spendable positive note of the same denom when the planner needs it")
+	cmd.Flags().Bool(flagAutoDummy, true, "Automatically create a zero-value dummy note with a zero-value deposit of the same denom when the planner needs it")
 	cmd.Flags().Bool(flagRescanWallet, false, "reset the local privacy wallet cache and rescan from genesis before exact-match note selection")
 	addAuditV2Flags(cmd)
 	flags.AddTxFlagsToCmd(cmd)
@@ -986,7 +909,7 @@ If you want exact-match-only behavior without the planner, run with --auto-plan=
 	cmd.Flags().String("out", "", "output file path for prepared payload")
 	cmd.Flags().Int64("expires-in", int64(defaultPreparedWithdrawExpiry/time.Second), "prepared payload validity window in seconds")
 	cmd.Flags().Bool(flagWithdrawAutoPlan, true, "Automatically create an exact-match note with a preparatory shielded self-transfer when needed")
-	cmd.Flags().Bool(flagAutoDummy, true, "Automatically create a zero-value dummy note with a self batch transfer using a spendable positive note of the same denom when the planner needs it")
+	cmd.Flags().Bool(flagAutoDummy, true, "Automatically create a zero-value dummy note with a zero-value deposit of the same denom when the planner needs it")
 	cmd.Flags().Bool(flagRescanWallet, false, "reset the local privacy wallet cache and rescan from genesis before exact-match note selection")
 	addAuditV2Flags(cmd)
 	flags.AddTxFlagsToCmd(cmd)

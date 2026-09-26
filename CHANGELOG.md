@@ -4,6 +4,12 @@ All notable changes to Clairveil are documented in this file.
 
 [Release versioning rules](CONTRIBUTING.md#release-versioning-rules) are maintained with the repository instructions. Release contents and verification are defined by [the selected-path manifest](scripts/release-pack-paths.txt) and [the required-file manifest](scripts/release-pack-required-files.txt).
 
+## Unreleased
+
+### Changed
+
+- Changed CLI `--auto-dummy` preparation to a same-denom zero-value V2 deposit instead of a self batch transfer. It no longer consumes a shielded input and retains block waiting, rescanning, local/remote proving, and transaction fees. This uses the v0.5.3 circuit artifacts without another setup change.
+
 ## v0.5.3 - 2026-09-27
 
 ### Fixed

@@ -4,6 +4,12 @@ Clairveil의 주요 변경 사항은 이 파일에 기록합니다.
 
 [Release versioning rules](CONTRIBUTING-kr.md#release-versioning-rules)는 repository maintainer instructions에서 관리합니다. Release 내용과 검증 범위는 [selected-path manifest](scripts/release-pack-paths.txt)와 [required-file manifest](scripts/release-pack-required-files.txt)가 정의합니다.
 
+## Unreleased
+
+### Changed
+
+- CLI `--auto-dummy` 준비를 self batch transfer에서 같은 denom의 0 금액 V2 deposit으로 바꿨습니다. Shielded input을 소비하지 않으며 블록 대기, 재스캔, local/remote proving과 거래 수수료는 유지합니다. v0.5.3 회로 artifact를 그대로 사용하며 추가 setup 변경은 없습니다.
+
 ## v0.5.3 - 2026-09-27
 
 ### Fixed

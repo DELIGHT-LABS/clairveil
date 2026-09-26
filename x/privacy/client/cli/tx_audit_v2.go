@@ -19,6 +19,7 @@ import (
 	sdk "github.com/cosmos/cosmos-sdk/types"
 
 	privacyaudit "github.com/DELIGHT-LABS/clairveil/x/privacy/client/sdk/audit"
+	privacydeposit "github.com/DELIGHT-LABS/clairveil/x/privacy/client/sdk/deposit"
 	privacyprovertransport "github.com/DELIGHT-LABS/clairveil/x/privacy/client/sdk/provertransport"
 	privacyprovider "github.com/DELIGHT-LABS/clairveil/x/privacy/client/sdk/provider"
 	privacycrypto "github.com/DELIGHT-LABS/clairveil/x/privacy/crypto"
@@ -253,4 +254,25 @@ func buildAuditV2DepositOutput(spend *crypto_tedwards.PointAffine, seed []byte, 
 	fields[1] = auditfield.Field32FromUint64(coin.Amount.Uint64())
 	commitmentRaw := commitment.Bytes()
 	return &privacyv2.OutputEffect{Commitment: commitmentRaw[:], Ciphertext: cipher}, *note, fields, nil
+}
+
+// prepareAuditV2Deposit shares native deposit preparation with auto-dummy.
+func prepareAuditV2Deposit(snapshot privacyaudit.Snapshot, from sdk.AccAddress, spend *crypto_tedwards.PointAffine, seed []byte, coin sdk.Coin, expiresAt int64) (*privacyaudit.Prepared, witness.Witness, error) {
+	if len(from) == 0 {
+		return nil, nil, fmt.Errorf("a canonical --from account is required")
+	}
+	output, note, _, err := buildAuditV2DepositOutput(spend, seed, coin)
+	if err != nil {
+		return nil, nil, err
+	}
+	prepared, err := privacydeposit.PrepareAuditV2FromNormalNote(snapshot, from.String(), coin.String(), note, output, expiresAt)
+	if err != nil {
+		return nil, nil, err
+	}
+	full, err := privacydeposit.BuildAuditV2Witness(prepared, note)
+	if err != nil {
+		prepared.Clear()
+		return nil, nil, err
+	}
+	return prepared, full, nil
 }

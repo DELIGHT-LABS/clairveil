@@ -133,7 +133,7 @@ clairveild tx privacy deposit 10uclair \
 주의:
 
 - Native V2 deposit과 `DepositWithFunderV2`는 `0uclair` 직접 deposit을 허용합니다. 0 금액은 실제 bank 송금만 생략하며 funding endpoint 검증, gas/수수료, proof 검증, note 생성과 scan은 유지합니다. Withdraw 금액은 계속 양수여야 합니다.
-- 2-input transfer planner가 큰 note 하나를 분할할 때 zero-value dummy note가 필요할 수 있습니다. `--auto-dummy=true`이면 CLI는 같은 denom의 기존 spendable 양수 note를 사용해 자기 자신에게 1입력·2출력 batch transfer를 실행합니다. Shielded 금액을 유지하면서 0 금액 출력을 추가하며, 거래 수수료는 발생합니다.
+- 2-input transfer planner가 큰 note 하나를 분할할 때 zero-value dummy note가 필요할 수 있습니다. `--auto-dummy=true`이면 CLI는 같은 denom의 0 금액 V2 deposit으로 본인 지갑에 dummy note를 만들고, 블록 대기와 재스캔 후 작업을 이어갑니다. Dummy 준비는 기존 shielded note를 소비하거나 원금을 이동하지 않으며, 거래 수수료는 발생합니다.
 - 기록된 development deposit은 `2,868,008` gas를 사용했습니다. `2500000`은 out-of-gas(`code 11`)였으므로 예제는 `3500000`을 사용합니다. Downstream chain은 측정한 실행 결과로 자체 gas policy를 정해야 합니다.
 
 ## 4. Note scan
@@ -344,7 +344,7 @@ Proof 전에 CLI가 current `chain id`와 absolute `spend intent expires at unix
 | ----------------- | -------------- | ----------------------------------------------------- |
 | `--recipient`     | sender address | transparent recipient                                 |
 | `--auto-plan`     | `true`         | exact-match note가 없을 때 planner 실행               |
-| `--auto-dummy`    | `true`         | 같은 denom의 spendable 양수 note를 사용한 self batch transfer로 zero-value dummy 생성 |
+| `--auto-dummy`    | `true`         | 같은 denom의 0 금액 V2 deposit으로 dummy 생성; 거래 수수료 발생 |
 | `--rescan-wallet` | `false`        | note 선택 전 local cache reset 후 rescan              |
 
 ## 8. Relayed withdraw
@@ -384,7 +384,7 @@ clairveild tx privacy relay-withdraw out/withdraw-payload.json \
 | `--out`        | empty          | prepared payload file path         |
 | `--expires-in` | default expiry | payload validity window in seconds |
 | `--auto-plan`  | `true`         | exact-match note 자동 준비         |
-| `--auto-dummy` | `true`         | 같은 denom의 spendable 양수 note를 사용한 self batch transfer로 zero-value dummy 생성 |
+| `--auto-dummy` | `true`         | 같은 denom의 0 금액 V2 deposit으로 dummy 생성; 거래 수수료 발생 |
 
 Summary가 resolved absolute expiry와 chain ID를 출력하고 JSON도 같은 `expires_at_unix`를 사용합니다. 해당 second 이상에서는 제출이 실패하고 relayer는 연장할 수 없습니다. Prepared payload/proof JSON은 privacy-sensitive하며 output/recipient/chain/expiry를 바꿀 수 없어도 prover payload에는 private note witness가 남습니다. Production wallet은 암호화 저장과 만료/삭제 정책을 가져야 합니다.
 
