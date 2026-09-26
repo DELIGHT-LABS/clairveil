@@ -200,7 +200,7 @@ func TestAuditZeroDepositRealProofIntegration(t *testing.T) {
 					require.Equal(t, m.Output.Commitment, scan.Outputs[0].Commitment)
 					reserve, err := k.GetReserveSnapshot(ctx, "uclair")
 					require.NoError(t, err)
-					require.True(t, reserve.TotalDeposited.IsZero())
+					require.Zero(t, reserve.TotalDeposited.Sign())
 				})
 			}
 		})
