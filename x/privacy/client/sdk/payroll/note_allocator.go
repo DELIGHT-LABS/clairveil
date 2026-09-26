@@ -467,11 +467,10 @@ func payrollItemAllocationOrder(items []PayrollItemInput) []int {
 }
 
 type noteAllocationState struct {
-	notes         []TreasuryNote
-	next          []int
-	prev          []int
-	positiveFrom  int
-	maxOutputPlus *big.Int
+	notes        []TreasuryNote
+	next         []int
+	prev         []int
+	positiveFrom int
 }
 
 func newNoteAllocationState(available []TreasuryNote) *noteAllocationState {
@@ -487,11 +486,10 @@ func newNoteAllocationState(available []TreasuryNote) *noteAllocationState {
 		return available[i].Amount.Sign() > 0
 	})
 	return &noteAllocationState{
-		notes:         available,
-		next:          next,
-		prev:          prev,
-		positiveFrom:  positiveFrom,
-		maxOutputPlus: privacytypes.MaxShieldedAmount(),
+		notes:        available,
+		next:         next,
+		prev:         prev,
+		positiveFrom: positiveFrom,
 	}
 }
 
@@ -532,11 +530,12 @@ func (s *noteAllocationState) firstPositiveWithinBound(target *big.Int) (int, bo
 }
 
 func (s *noteAllocationState) selectPositivePair(target *big.Int) ([]TreasuryNote, error) {
-	maxTotal := new(big.Int).Add(target, s.maxOutputPlus)
+	maxTotal := privacytypes.MaxShieldedAmount()
 	left := s.findNext(s.positiveFrom)
 	right := s.lastAvailablePositive()
 	bestLeft := -1
 	bestRight := -1
+	exceedsOperationLimit := false
 	for left < right {
 		total := new(big.Int).Add(s.notes[left].Amount, s.notes[right].Amount)
 		switch {
@@ -548,6 +547,7 @@ func (s *noteAllocationState) selectPositivePair(target *big.Int) ([]TreasuryNot
 			bestRight = right
 			right = s.findPrev(right - 1)
 		default:
+			exceedsOperationLimit = true
 			right = s.findPrev(right - 1)
 		}
 	}
@@ -556,6 +556,9 @@ func (s *noteAllocationState) selectPositivePair(target *big.Int) ([]TreasuryNot
 		s.remove(bestLeft)
 		s.remove(bestRight)
 		return cloneTreasuryNotes(selected), nil
+	}
+	if exceedsOperationLimit {
+		return nil, fmt.Errorf("note preparation required: no input pair fits the 128-bit operation limit")
 	}
 	return nil, ErrInsufficientNotes
 }
@@ -616,15 +619,7 @@ func finalPayrollOutputsWithinBound(total *big.Int, target *big.Int) bool {
 	if total == nil || target == nil {
 		return false
 	}
-	maxOutputAmount := privacytypes.MaxShieldedAmount()
-	if target.Sign() <= 0 || target.Cmp(maxOutputAmount) > 0 {
-		return false
-	}
-	if total.Cmp(target) < 0 {
-		return false
-	}
-	change := new(big.Int).Sub(total, target)
-	return change.Cmp(maxOutputAmount) <= 0
+	return target.Sign() > 0 && total.Cmp(target) >= 0 && total.Cmp(privacytypes.MaxShieldedAmount()) <= 0
 }
 
 func operationID(companyID string, batchID string, payrollID string, itemID string, attempt int) string {

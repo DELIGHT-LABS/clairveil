@@ -48,7 +48,7 @@ func TestAuditAdapterAllowsZeroDepositOnly(t *testing.T) {
 	validated, err := ValidateAuditMessage(deposit)
 	require.NoError(t, err)
 	require.True(t, validated.Coin().IsZero())
-	for _, amount := range []string{"00uclair", "-1uclair", "0.0uclair", "18446744073709551616uclair", "0x"} {
+	for _, amount := range []string{"00uclair", "-1uclair", "0.0uclair", "340282366920938463463374607431768211456uclair", "0x"} {
 		deposit.Amount = amount
 		_, err := ValidateAuditMessage(deposit)
 		require.Error(t, err, amount)
@@ -59,4 +59,20 @@ func TestAuditAdapterAllowsZeroDepositOnly(t *testing.T) {
 	withdraw := &v2.MsgWithdraw{Creator: creator, Recipient: creator, Amount: "0uclair", Root: af.Field32FromUint64(9).Bytes(), Nullifier: af.Field32FromUint64(8).Bytes(), Proof: make([]byte, 164), ExpiresAtUnix: 1, Audit: auth}
 	_, err = ValidateAuditMessage(withdraw)
 	require.ErrorContains(t, err, "withdraw must be positive")
+}
+
+func TestAuditGeneratedAdapterAmountUint128(t *testing.T) {
+	output := &v2.OutputEffect{Commitment: af.Field32FromUint64(7).Bytes(), Ciphertext: validEnvelopeBytes(t, EnvelopeDepositNoteV1)}
+	msg := &v2.MsgDeposit{Creator: sdk.AccAddress(bytes.Repeat([]byte{1}, 20)).String(), Output: output, Proof: make([]byte, 164), ExpiresAtUnix: 1, Audit: &v2.AuditAuthorization{KeyId: make([]byte, 32), Epoch: 1, Envelope: make([]byte, 336)}}
+	for _, value := range []string{"18446744073709551616", "100000000000000000000", "340282366920938463463374607431768211455"} {
+		msg.Amount = value + "uclair"
+		m, err := ValidateAuditMessage(msg)
+		require.NoError(t, err)
+		require.Equal(t, value, m.Coin().Amount.String())
+	}
+	for _, value := range []string{"340282366920938463463374607431768211456"} {
+		msg.Amount = value + "uclair"
+		_, err := ValidateAuditMessage(msg)
+		require.Error(t, err)
+	}
 }

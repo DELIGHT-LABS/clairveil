@@ -13,6 +13,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/DELIGHT-LABS/clairveil/x/privacy/amount"
 	privacyaudit "github.com/DELIGHT-LABS/clairveil/x/privacy/client/sdk/audit"
 	privacydeposit "github.com/DELIGHT-LABS/clairveil/x/privacy/client/sdk/deposit"
 	"github.com/DELIGHT-LABS/clairveil/x/privacy/client/sdk/proverservice"
@@ -83,7 +84,7 @@ func TestAuditZeroDepositRealProofIntegration(t *testing.T) {
 	require.NoError(t, err)
 	vx, vy, err := privacycrypto.PublicPointFieldValues(view)
 	require.NoError(t, err)
-	note, err := privacytypes.NewSecretNoteV1(sx, sy, vx, vy, 0, privacytypes.ComputeSecretAssetIDV1("uclair"), privacycrypto.FieldValueFromUint64(17), "")
+	note, err := privacytypes.NewSecretNoteV1(sx, sy, vx, vy, amount.Amount128{}, privacytypes.ComputeSecretAssetIDV1("uclair"), privacycrypto.FieldValueFromUint64(17), "")
 	require.NoError(t, err)
 	commitment, err := note.CommitmentV1()
 	require.NoError(t, err)

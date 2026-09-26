@@ -89,7 +89,7 @@ func TestAuditCoinAllowsZeroOnlyForDeposit(t *testing.T) {
 	require.Zero(t, amount)
 	_, err = parseAuditCoin("0uclair", auditfield.KindWithdraw)
 	require.Error(t, err)
-	for _, value := range []string{"00uclair", "-1uclair", "0.0uclair", "18446744073709551616uclair", "0x"} {
+	for _, value := range []string{"00uclair", "-1uclair", "0.0uclair", "340282366920938463463374607431768211456uclair", "0x"} {
 		_, err := parseAuditCoin(value, auditfield.KindDeposit)
 		require.Error(t, err, value)
 	}

@@ -52,10 +52,11 @@ type listNotesJSONOutput struct {
 }
 
 type listNotesJSONSummary struct {
-	TotalSpendable string `json:"total_spendable"`
-	SpendableCount int    `json:"spendable_count"`
-	SpentCount     int    `json:"spent_count"`
-	TotalCount     int    `json:"total_count"`
+	TotalSpendable   string            `json:"total_spendable,omitempty"`
+	SpendableByAsset map[string]string `json:"spendable_by_asset"`
+	SpendableCount   int               `json:"spendable_count"`
+	SpentCount       int               `json:"spent_count"`
+	TotalCount       int               `json:"total_count"`
 }
 
 type listNotesJSONNote struct {
@@ -390,21 +391,24 @@ func scanNotesWithOptions(clientCtx client.Context, seed []byte, opts scanNotesO
 }
 
 func noteAmountString(note types.SecretNoteV1) string {
-	return fmt.Sprintf("%d", note.Amount)
+	return note.Amount.String()
 }
 
 func buildListNotesJSONOutput(foundNotes []FoundNote, diagnostics *scanNotesDiagnostics) listNotesJSONOutput {
-	// This total is deliberately disclosed in the user-requested wallet display.
-	totalSpendable := new(big.Int)
-	for _, note := range foundNotes {
-		if !note.IsSpent {
-			totalSpendable.Add(totalSpendable, new(big.Int).SetUint64(note.Note.Amount))
-		}
+	totals := buildSpendableAssetTotals(foundNotes)
+	byAsset := make(map[string]string, len(totals))
+	totalSpendable := ""
+	for _, total := range totals {
+		byAsset[total.AssetIDHex] = total.Total.String()
+	}
+	if len(totals) == 1 {
+		totalSpendable = totals[0].Total.String()
 	}
 	output := listNotesJSONOutput{
 		Summary: listNotesJSONSummary{
-			TotalSpendable: totalSpendable.String(),
-			TotalCount:     len(foundNotes),
+			TotalSpendable:   totalSpendable,
+			SpendableByAsset: byAsset,
+			TotalCount:       len(foundNotes),
 		},
 		Diagnostics: diagnostics,
 		Notes:       make([]listNotesJSONNote, 0, len(foundNotes)),
@@ -687,8 +691,8 @@ func CmdDeposit() *cobra.Command {
 			if err != nil {
 				return err
 			}
-			if coin.IsNegative() || coin.String() != args[0] || coin.Amount.BigInt().BitLen() > 64 {
-				return fmt.Errorf("deposit requires a canonical uint64 amount")
+			if coin.IsNegative() || coin.String() != args[0] || coin.Amount.BigInt().BitLen() > types.ShieldedAmountBitLength {
+				return fmt.Errorf("deposit requires a canonical uint%d amount", types.ShieldedAmountBitLength)
 			}
 			runtime, err := resolveAuditV2Runtime(cmd, clientCtx)
 			if err != nil {

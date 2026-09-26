@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"math/big"
 
+	privacyamount "github.com/DELIGHT-LABS/clairveil/x/privacy/amount"
 	privacycrypto "github.com/DELIGHT-LABS/clairveil/x/privacy/crypto"
 	privacytypes "github.com/DELIGHT-LABS/clairveil/x/privacy/types"
 )
@@ -35,7 +36,7 @@ func PlanBatchTransfer(input PlanBatchTransferInput) (*BatchTransferPlan, error)
 		return nil, err
 	}
 
-	inputTotal, paymentTotal := new(big.Int), new(big.Int)
+	var inputTotalNative privacyamount.Amount128
 	seen := make(map[string]struct{}, len(input.Inputs))
 	var asset privacycrypto.FieldValue
 	assetSet := false
@@ -67,9 +68,13 @@ func PlanBatchTransfer(input PlanBatchTransferInput) (*BatchTransferPlan, error)
 			return nil, fmt.Errorf("duplicate input nullifier at index %d", i)
 		}
 		seen[nullifier] = struct{}{}
-		inputTotal.Add(inputTotal, new(big.Int).SetUint64(note.Amount))
+		inputTotalNative, err = inputTotalNative.Add(note.Amount)
+		if err != nil {
+			return nil, fmt.Errorf("operation total exceeds uint128: %w", err)
+		}
 	}
 
+	inputTotal, paymentTotal := privacytypes.Amount128BigInt(inputTotalNative), new(big.Int)
 	outputs := make([]PlannedOutput, 0, 32)
 	for i, payment := range input.Payments {
 		if payment.Amount == nil || payment.Amount.Sign() <= 0 {
