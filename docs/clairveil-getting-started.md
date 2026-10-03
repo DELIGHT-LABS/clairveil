@@ -53,7 +53,7 @@ completeness. See the [CLI reference](clairveil-cli-reference.md#collect-and-ver
 
 For `clairveil-proverd`, the default `127.0.0.1:8080` bind permits an empty bearer token. Other binds require `CLAIRVEIL_PRIVACY_PROVER_BEARER_TOKEN` unless they are also literal loopback IPs; whitespace-only tokens are rejected. With a token configured, health/readiness/metrics probes also need `Authorization: Bearer <token>`. Docker Compose requires the token and supplies it to its healthcheck. See [prover operations](clairveil-operations-guide.md#6-prover-operations).
 
-Local V2 batch payload files are limited to 8 MiB, V2 batch/withdraw proof artifacts to 1 MiB, and audit collector caches to 256 MiB. Inputs must be regular files and retain their size while read.
+Local V2 batch payload files are limited to 8 MiB, V2 batch/withdraw proof artifacts to 1 MiB, and audit collector caches to 256 MiB. Inputs must be regular files and retain their size while read. Optional `CLAIRVEIL_PRIVACY_LATENCY_TRACE_FILE` must name a file in an existing current-user-owned `0700` directory; the trace must be a current-user-owned regular file, is appended with `0600` permissions, and rejects a symlink file or immediate parent directory. Invalid paths fail before the command starts. A later trace failure is returned unless a successful broadcast response has confirmed submission, including a preparatory self-transfer or dummy deposit inside `prepare-withdraw`. After such submission, existing results (including prepared payload output) and txhash are preserved and the trace failure is reported on stderr. Generate-only, simulation, auxiliary signing, or user cancellation alone do not confirm submission.
 
 ## Verification
 

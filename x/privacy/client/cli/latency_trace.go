@@ -1,13 +1,22 @@
 package cli
 
 import (
+	"context"
 	"crypto/rand"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
 	"os"
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/DELIGHT-LABS/clairveil/internal/privatefile"
+	coretypes "github.com/cometbft/cometbft/rpc/core/types"
+	cmttypes "github.com/cometbft/cometbft/types"
+	"github.com/cosmos/cosmos-sdk/client"
 )
 
 const (
@@ -28,6 +37,8 @@ type privacyLatencyFlow struct {
 	startedAt       time.Time
 	prepareRecorded bool
 	finished        bool
+	appendErr       error
+	submitted       bool
 }
 
 type privacyLatencyTraceEvent struct {
@@ -45,10 +56,13 @@ type privacyLatencyTraceEvent struct {
 	TxHash        string  `json:"txhash,omitempty"`
 }
 
-func newPrivacyLatencyFlow(defaultFlowProfile string) *privacyLatencyFlow {
+func newPrivacyLatencyFlow(defaultFlowProfile string) (*privacyLatencyFlow, error) {
 	traceFile := strings.TrimSpace(os.Getenv(privacyLatencyTraceFileEnv))
 	if traceFile == "" {
-		return nil
+		return nil, nil
+	}
+	if err := privatefile.Append(traceFile, nil); err != nil {
+		return nil, fmt.Errorf("privacy latency trace preflight: %w", err)
 	}
 
 	flowProfile := strings.TrimSpace(os.Getenv(privacyLatencyFlowProfileEnv))
@@ -71,7 +85,7 @@ func newPrivacyLatencyFlow(defaultFlowProfile string) *privacyLatencyFlow {
 		latencyMode: latencyMode,
 		coldWarm:    coldWarm,
 		startedAt:   time.Now(),
-	}
+	}, nil
 }
 
 func latencyFlowID() string {
@@ -117,21 +131,83 @@ func (f *privacyLatencyFlow) recordSubmit(startedAt time.Time, txHash string, er
 	f.recordPhaseWindow("submit", startedAt, time.Now(), err, txHash)
 }
 
-func (f *privacyLatencyFlow) finish(err error) {
+// markSubmitted is called only after a successful broadcast response, never
+// from the nil error returned for generation, simulation, or user cancellation.
+func (f *privacyLatencyFlow) markSubmitted() {
 	if f == nil {
 		return
 	}
+	f.mu.Lock()
+	f.submitted = true
+	f.mu.Unlock()
+}
 
+func (f *privacyLatencyFlow) withBroadcastClient(ctx client.Context) client.Context {
+	if f == nil || ctx.Client == nil {
+		return ctx
+	}
+	return ctx.WithClient(latencyBroadcastClient{CometRPC: ctx.Client, flow: f})
+}
+
+// Observe the SDK's actual RPC result without changing its confirmation,
+// signing, generation, or output behavior.
+type latencyBroadcastClient struct {
+	client.CometRPC
+	flow *privacyLatencyFlow
+}
+
+func (c latencyBroadcastClient) BroadcastTxSync(ctx context.Context, tx cmttypes.Tx) (*coretypes.ResultBroadcastTx, error) {
+	response, err := c.CometRPC.BroadcastTxSync(ctx, tx)
+	if err == nil && response != nil && response.Code == 0 {
+		c.flow.markSubmitted()
+	}
+	return response, err
+}
+
+func (c latencyBroadcastClient) BroadcastTxAsync(ctx context.Context, tx cmttypes.Tx) (*coretypes.ResultBroadcastTx, error) {
+	response, err := c.CometRPC.BroadcastTxAsync(ctx, tx)
+	if err == nil && response != nil && response.Code == 0 {
+		c.flow.markSubmitted()
+	}
+	return response, err
+}
+
+// finish returns the first append failure, including a failure of the total record.
+func (f *privacyLatencyFlow) finish(err error) error {
+	if f == nil {
+		return nil
+	}
 	f.mu.Lock()
 	if f.finished {
+		first := f.appendErr
 		f.mu.Unlock()
-		return
+		return first
 	}
 	f.finished = true
 	startedAt := f.startedAt
 	f.mu.Unlock()
-
 	f.recordPhaseWindow("total", startedAt, time.Now(), err, "")
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.appendErr
+}
+
+// finishCommand preserves submitted transaction results: trace failure must not
+// turn a successful submission into an error that might prompt a retry.
+func (f *privacyLatencyFlow) finishCommand(stderr io.Writer, result *error) {
+	traceErr := f.finish(*result)
+	if traceErr == nil {
+		return
+	}
+	traceErr = fmt.Errorf("privacy latency trace failed: %w", traceErr)
+	f.mu.Lock()
+	submitted := f.submitted
+	f.mu.Unlock()
+	if submitted {
+		fmt.Fprintln(stderr, traceErr)
+		return
+	}
+	*result = errors.Join(*result, traceErr)
 }
 
 func (f *privacyLatencyFlow) recordPhaseWindow(phase string, startedAt time.Time, endedAt time.Time, err error, txHash string) {
@@ -159,18 +235,19 @@ func (f *privacyLatencyFlow) recordPhaseWindow(phase string, startedAt time.Time
 		event.Error = err.Error()
 	}
 
-	_ = appendPrivacyLatencyTraceEvent(f.traceFile, event)
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.appendErr == nil {
+		f.appendErr = appendPrivacyLatencyTraceEvent(f.traceFile, event)
+	}
 }
 
 func appendPrivacyLatencyTraceEvent(path string, event privacyLatencyTraceEvent) error {
-	file, err := os.OpenFile(path, os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o644)
+	record, err := json.Marshal(event)
 	if err != nil {
 		return err
 	}
-	defer file.Close()
-
-	encoder := json.NewEncoder(file)
-	return encoder.Encode(event)
+	return privatefile.Append(path, append(record, '\n'))
 }
 
 func observePrivacyLatencyPhase[T any](flow *privacyLatencyFlow, phase string, fn func() (T, error)) (T, error) {

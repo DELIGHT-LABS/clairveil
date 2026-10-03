@@ -495,6 +495,7 @@ func buildAuditV2WithdrawMsg(cmd *cobra.Command, clientCtx client.Context, targe
 }
 
 func buildAuditV2WithdrawArtifact(cmd *cobra.Command, clientCtx client.Context, targetCoin sdk.Coin, recipientAddr sdk.AccAddress, expiresAt time.Time, autoPlan bool, latencyFlow *privacyLatencyFlow) (*preparedAuditWithdrawArtifact, error) {
+	clientCtx = latencyFlow.withBroadcastClient(clientCtx)
 	scalar, pubKey, seed, err := getExplicitKeys(clientCtx)
 	if err != nil {
 		return nil, err
@@ -677,7 +678,14 @@ func CmdDeposit() *cobra.Command {
 		Use:   "deposit [amount]",
 		Short: "Deposit a canonical nonnegative amount (zero creates a note without moving funds)",
 		Args:  cobra.ExactArgs(1),
-		RunE: func(cmd *cobra.Command, args []string) error {
+		RunE: func(cmd *cobra.Command, args []string) (resultErr error) {
+			latencyFlow, err := newPrivacyLatencyFlow("deposit")
+			if err != nil {
+				return err
+			}
+			var runErr error
+			defer latencyFlow.finishCommand(cmd.ErrOrStderr(), &resultErr)
+
 			clientCtx, err := client.GetClientTxContext(cmd)
 			if err != nil {
 				return err
@@ -700,12 +708,6 @@ func CmdDeposit() *cobra.Command {
 				return err
 			}
 
-			latencyFlow := newPrivacyLatencyFlow("deposit")
-			var runErr error
-			defer func() {
-				latencyFlow.finish(runErr)
-			}()
-
 			snapshot, err := runtime.snapshotSource(cmd.Context())
 			if err != nil {
 				runErr = err
@@ -724,7 +726,7 @@ func CmdDeposit() *cobra.Command {
 
 			submitStartedAt := time.Now()
 			runErr = privacyprovider.CosmosTxBroadcaster{
-				ClientContext: clientCtx,
+				ClientContext: latencyFlow.withBroadcastClient(clientCtx),
 				Flags:         cmd.Flags(),
 			}.GenerateOrBroadcast(msg)
 			latencyFlow.recordSubmit(submitStartedAt, "", runErr)
@@ -754,7 +756,14 @@ Current limitation:
 Use list-notes first if you are not sure whether you already have an exact-match note.
 If you want exact-match-only behavior without the planner, run with --auto-plan=false.`,
 		Args: cobra.ExactArgs(1),
-		RunE: func(cmd *cobra.Command, args []string) error {
+		RunE: func(cmd *cobra.Command, args []string) (resultErr error) {
+			latencyFlow, err := newPrivacyLatencyFlow("withdraw_direct")
+			if err != nil {
+				return err
+			}
+			var runErr error
+			defer latencyFlow.finishCommand(cmd.ErrOrStderr(), &resultErr)
+
 			clientCtx, err := client.GetClientTxContext(cmd)
 			if err != nil {
 				return err
@@ -786,11 +795,6 @@ If you want exact-match-only behavior without the planner, run with --auto-plan=
 			if err != nil {
 				return err
 			}
-			latencyFlow := newPrivacyLatencyFlow("withdraw_direct")
-			var runErr error
-			defer func() {
-				latencyFlow.finish(runErr)
-			}()
 			expiresAt := time.Now().Add(defaultPreparedWithdrawExpiry)
 			printWithdrawCommandSummary(cmd, "Shielded withdraw", recipientAddr.String(), targetCoin.String(), autoPlan, autoDummy, clientCtx.ChainID, expiresAt.Unix())
 			msg, err := buildAuditV2WithdrawMsg(cmd, clientCtx, targetCoin, recipientAddr, expiresAt, autoPlan, latencyFlow)
@@ -801,7 +805,7 @@ If you want exact-match-only behavior without the planner, run with --auto-plan=
 
 			submitStartedAt := time.Now()
 			runErr = privacyprovider.CosmosTxBroadcaster{
-				ClientContext: clientCtx,
+				ClientContext: latencyFlow.withBroadcastClient(clientCtx),
 				Flags:         cmd.Flags(),
 			}.GenerateOrBroadcast(msg)
 			latencyFlow.recordSubmit(submitStartedAt, "", runErr)
@@ -835,7 +839,14 @@ Current limitation:
 Use list-notes first if you are not sure whether you already have an exact-match note.
 If you want exact-match-only behavior without the planner, run with --auto-plan=false.`,
 		Args: cobra.ExactArgs(1),
-		RunE: func(cmd *cobra.Command, args []string) error {
+		RunE: func(cmd *cobra.Command, args []string) (resultErr error) {
+			latencyFlow, err := newPrivacyLatencyFlow("relayed_withdraw_prepare")
+			if err != nil {
+				return err
+			}
+			var runErr error
+			defer latencyFlow.finishCommand(cmd.ErrOrStderr(), &resultErr)
+
 			clientCtx, err := client.GetClientTxContext(cmd)
 			if err != nil {
 				return err
@@ -872,12 +883,6 @@ If you want exact-match-only behavior without the planner, run with --auto-plan=
 			if expiresInSec <= 0 {
 				return fmt.Errorf("expires-in must be positive")
 			}
-
-			latencyFlow := newPrivacyLatencyFlow("relayed_withdraw_prepare")
-			var runErr error
-			defer func() {
-				latencyFlow.finish(runErr)
-			}()
 
 			expiresAt := time.Now().Add(time.Duration(expiresInSec) * time.Second)
 			printWithdrawCommandSummary(cmd, "Prepare shielded withdraw", recipientAddr.String(), targetCoin.String(), autoPlan, autoDummy, clientCtx.ChainID, expiresAt.Unix())
@@ -926,12 +931,13 @@ func CmdRelayWithdraw() *cobra.Command {
 		Use:   "relay-withdraw [payload-file]",
 		Short: "Relay prepared withdraw payload (supports standard tx fee-granter flags)",
 		Args:  cobra.ExactArgs(1),
-		RunE: func(cmd *cobra.Command, args []string) error {
-			latencyFlow := newPrivacyLatencyFlow("relayed_withdraw_relay")
+		RunE: func(cmd *cobra.Command, args []string) (resultErr error) {
+			latencyFlow, err := newPrivacyLatencyFlow("relayed_withdraw_relay")
+			if err != nil {
+				return err
+			}
 			var runErr error
-			defer func() {
-				latencyFlow.finish(runErr)
-			}()
+			defer latencyFlow.finishCommand(cmd.ErrOrStderr(), &resultErr)
 
 			clientCtx, err := client.GetClientTxContext(cmd)
 			if err != nil {
@@ -983,7 +989,7 @@ func CmdRelayWithdraw() *cobra.Command {
 
 			submitStartedAt := time.Now()
 			runErr = privacyprovider.CosmosTxBroadcaster{
-				ClientContext: clientCtx,
+				ClientContext: latencyFlow.withBroadcastClient(clientCtx),
 				Flags:         cmd.Flags(),
 			}.GenerateOrBroadcast(&msg)
 			latencyFlow.recordSubmit(submitStartedAt, "", runErr)

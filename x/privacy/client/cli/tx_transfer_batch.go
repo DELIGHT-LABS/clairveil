@@ -58,7 +58,14 @@ Broadcast several independent MsgTransfer messages in one Cosmos transaction env
 	--disclosure-mode none|public|recipient-encrypted
 			`),
 		Args: cobra.MinimumNArgs(2),
-		RunE: func(cmd *cobra.Command, args []string) error {
+		RunE: func(cmd *cobra.Command, args []string) (resultErr error) {
+			latencyFlow, err := newPrivacyLatencyFlow("transfer_batch")
+			if err != nil {
+				return err
+			}
+			var runErr error
+			defer latencyFlow.finishCommand(cmd.ErrOrStderr(), &resultErr)
+
 			clientCtx, err := client.GetClientTxContext(cmd)
 			if err != nil {
 				return err
@@ -102,12 +109,6 @@ Broadcast several independent MsgTransfer messages in one Cosmos transaction env
 				return err
 			}
 
-			latencyFlow := newPrivacyLatencyFlow("transfer_batch")
-			var runErr error
-			defer func() {
-				latencyFlow.finish(runErr)
-			}()
-
 			msgs, err := buildTransferBatchMessages(
 				cmd.Context(), cmd,
 				clientCtx,
@@ -138,6 +139,7 @@ Broadcast several independent MsgTransfer messages in one Cosmos transaction env
 			}
 			startedAt := time.Now()
 			if transferBatchUsesStandardTxCLI(clientCtx) {
+				broadcaster.ClientContext = latencyFlow.withBroadcastClient(clientCtx)
 				runErr = broadcaster.GenerateOrBroadcast(msgs...)
 				latencyFlow.recordSubmit(startedAt, "", runErr)
 				return runErr
@@ -147,6 +149,9 @@ Broadcast several independent MsgTransfer messages in one Cosmos transaction env
 			txHash := ""
 			if txRes != nil {
 				txHash = txRes.TxHash
+			}
+			if err == nil && txRes != nil && txRes.Code == 0 {
+				latencyFlow.markSubmitted()
 			}
 			latencyFlow.recordSubmit(startedAt, txHash, err)
 			if err != nil {

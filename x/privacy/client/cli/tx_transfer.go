@@ -6,6 +6,7 @@ import (
 	privacycrypto "github.com/DELIGHT-LABS/clairveil/x/privacy/crypto"
 	"io"
 	"math/big"
+	"os"
 	"strings"
 	"time"
 
@@ -69,7 +70,14 @@ Use the single latest shielded transfer flow.
 - With the default --auto-dummy=true, the CLI prepares that dummy note automatically.
 		`),
 		Args: cobra.ExactArgs(2),
-		RunE: func(cmd *cobra.Command, args []string) error {
+		RunE: func(cmd *cobra.Command, args []string) (resultErr error) {
+			latencyFlow, err := newPrivacyLatencyFlow("transfer")
+			if err != nil {
+				return err
+			}
+			var runErr error
+			defer latencyFlow.finishCommand(cmd.ErrOrStderr(), &resultErr)
+
 			clientCtx, err := client.GetClientTxContext(cmd)
 			if err != nil {
 				return err
@@ -112,11 +120,9 @@ Use the single latest shielded transfer flow.
 				expiresAtUnix,
 			)
 
-			latencyFlow := newPrivacyLatencyFlow(transferLatencyFlowProfile(config.userPrivacyPolicy))
-			var runErr error
-			defer func() {
-				latencyFlow.finish(runErr)
-			}()
+			if latencyFlow != nil && strings.TrimSpace(os.Getenv(privacyLatencyFlowProfileEnv)) == "" {
+				latencyFlow.flowProfile = transferLatencyFlowProfile(config.userPrivacyPolicy)
+			}
 
 			txRes, err := executeTransferFlow(
 				cmd,
@@ -367,6 +373,9 @@ func (e *auditTransferStepExecutor) ExecuteTransferStep(ctx context.Context, dec
 	if response != nil {
 		txHash = response.TxHash
 	}
+	if err == nil && response != nil && response.Code == 0 {
+		e.latencyFlow.markSubmitted()
+	}
 	e.latencyFlow.recordSubmit(startedAt, txHash, err)
 	if err != nil {
 		return nil, err
@@ -506,6 +515,9 @@ func (b transferMessageBroadcaster) BroadcastTransferMessage(ctx context.Context
 	txHash := ""
 	if res != nil {
 		txHash = res.TxHash
+	}
+	if err == nil && res != nil && res.Code == 0 {
+		b.latencyFlow.markSubmitted()
 	}
 	b.latencyFlow.recordSubmit(startedAt, txHash, err)
 	return res, err

@@ -1,12 +1,15 @@
 package privatefile
 
 import (
+	"errors"
+	"io"
 	"os"
 	"path/filepath"
 	"runtime"
 	"testing"
 
 	"github.com/stretchr/testify/require"
+	"golang.org/x/sys/unix"
 )
 
 func TestWriteReplacesPermissiveFileWithOwnerOnlyMode(t *testing.T) {
@@ -44,4 +47,51 @@ func TestWriteReplacesSymlinkWithoutChangingTarget(t *testing.T) {
 	require.NoError(t, err)
 	require.True(t, linkInfo.Mode().IsRegular())
 	require.Equal(t, os.FileMode(0o600), linkInfo.Mode().Perm())
+}
+
+func TestAppendPrivateFileBoundary(t *testing.T) {
+	dir := t.TempDir()
+	require.NoError(t, os.Chmod(dir, 0o700))
+	path := filepath.Join(dir, "trace.jsonl")
+	require.NoError(t, os.WriteFile(path, []byte("old\n"), 0o644))
+	require.NoError(t, Append(path, []byte("new\n")))
+	contents, err := os.ReadFile(path)
+	require.NoError(t, err)
+	require.Equal(t, "old\nnew\n", string(contents))
+	info, err := os.Stat(path)
+	require.NoError(t, err)
+	require.Equal(t, os.FileMode(0o600), info.Mode().Perm())
+	link := filepath.Join(dir, "link")
+	require.NoError(t, os.Symlink(path, link))
+	require.Error(t, Append(link, []byte("no")))
+	parentLink := filepath.Join(t.TempDir(), "parent")
+	require.NoError(t, os.Symlink(dir, parentLink))
+	require.Error(t, Append(filepath.Join(parentLink, "trace.jsonl"), []byte("no")))
+	fifo := filepath.Join(dir, "fifo")
+	require.NoError(t, unix.Mkfifo(fifo, 0o600))
+	require.Error(t, Append(fifo, []byte("no")))
+	require.NoError(t, os.Chmod(dir, 0o755))
+	require.ErrorContains(t, Append(path, []byte("no")), "0700")
+	contents, err = os.ReadFile(path)
+	require.NoError(t, err)
+	require.Equal(t, "old\nnew\n", string(contents))
+}
+
+type failingAppendWriter struct {
+	n                  int
+	writeErr, closeErr error
+}
+
+func (w failingAppendWriter) Write([]byte) (int, error) { return w.n, w.writeErr }
+func (w failingAppendWriter) Close() error              { return w.closeErr }
+
+func TestAppendWriteAndCloseErrors(t *testing.T) {
+	closeErr := errors.New("close failure")
+	writeErr := errors.New("write failure")
+	err := writeAndClose(failingAppendWriter{n: 1, closeErr: closeErr}, []byte("record"))
+	require.ErrorIs(t, err, io.ErrShortWrite)
+	require.ErrorIs(t, err, closeErr)
+	err = writeAndClose(failingAppendWriter{writeErr: writeErr, closeErr: closeErr}, []byte("record"))
+	require.ErrorIs(t, err, writeErr)
+	require.ErrorIs(t, err, closeErr)
 }

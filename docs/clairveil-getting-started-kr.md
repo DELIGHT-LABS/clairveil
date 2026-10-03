@@ -32,7 +32,7 @@ clairveild start \
 
 `clairveil-proverd`의 기본 `127.0.0.1:8080` bind는 빈 bearer token을 허용합니다. 다른 bind는 명시적 loopback IP인 경우를 제외하고 `CLAIRVEIL_PRIVACY_PROVER_BEARER_TOKEN`이 필수이며 공백만 있는 token은 거부됩니다. Token 설정 시 health/readiness/metrics probe도 `Authorization: Bearer <token>`을 전달해야 합니다. Docker Compose는 token을 필수로 받고 healthcheck에 전달합니다. [Prover 운영](clairveil-operations-guide-kr.md#6-prover-운영)을 참고합니다.
 
-로컬 V2 batch payload 파일의 상한은 8 MiB, V2 batch/withdraw proof artifact는 1 MiB, audit collector cache는 256 MiB입니다. 입력은 읽는 동안 크기가 유지되는 regular file이어야 합니다.
+로컬 V2 batch payload 파일의 상한은 8 MiB, V2 batch/withdraw proof artifact는 1 MiB, audit collector cache는 256 MiB입니다. 입력은 읽는 동안 크기가 유지되는 regular file이어야 합니다. 선택적 `CLAIRVEIL_PRIVACY_LATENCY_TRACE_FILE`은 현재 사용자 소유의 기존 `0700` 디렉터리 안에 지정하며 trace 파일도 현재 사용자 소유의 regular file이어야 하며 `0600`으로 append합니다. 파일이나 바로 위 부모 디렉터리가 symlink이면 거부합니다. 잘못된 경로는 명령 시작 전에 실패합니다. 이후 trace 기록 실패는 성공 broadcast 응답으로 제출이 확인되지 않았다면 오류로 반환합니다. `prepare-withdraw` 내부의 준비용 self-transfer나 dummy deposit을 포함해 제출이 확인되었다면 기존 결과(준비된 payload 출력 포함)와 txhash를 유지하고 stderr에 trace 실패를 알립니다. Generate-only·simulation·auxiliary signing·사용자 취소만으로는 제출이 확인되지 않습니다.
 
 ## 검증
 
