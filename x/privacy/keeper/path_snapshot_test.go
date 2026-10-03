@@ -5,6 +5,7 @@ import (
 	"encoding/binary"
 	"encoding/hex"
 	"fmt"
+	"github.com/DELIGHT-LABS/clairveil/internal/auditinit"
 	"testing"
 
 	"github.com/stretchr/testify/require"
@@ -262,4 +263,23 @@ func TestMerkleRootSnapshotGenesisExportCoversEveryPrefix(t *testing.T) {
 		counts[snapshot.LeafCount] = snapshot.Height
 	}
 	require.Equal(t, map[uint64]int64{1: 30, 2: 31, 3: 32, 4: 33}, counts)
+}
+
+func TestAuditSnapshotImportRequiresTrustedScope(t *testing.T) {
+	k, ctx, _ := setupMsgServerKeeper()
+	k.audit = &auditRuntime{}
+	for _, c := range []sdk.Context{ctx, ctx.WithIsCheckTx(true), k.WithAuditAssetSimulation(ctx)} {
+		require.Error(t, k.InitGenesisMerkleRootSnapshotsV1(c, nil))
+	}
+	require.NoError(t, auditinit.Run(ctx, func(init sdk.Context) error { return k.InitGenesisMerkleRootSnapshotsV1(init, nil) }))
+	require.NoError(t, auditinit.Run(ctx, func(init sdk.Context) error {
+		if err := k.InitGenesisCommitments(init, [][]byte{fixedFieldBytes(220)}); err != nil {
+			return err
+		}
+		snapshots, err := k.ExportGenesisMerkleRootSnapshotsV1(init)
+		if err != nil {
+			return err
+		}
+		return k.InitGenesisMerkleRootSnapshotsV1(init, snapshots)
+	}))
 }

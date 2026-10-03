@@ -81,7 +81,7 @@ func (g GenesisStateV4) Validate() error {
 		if g.RestartHeight == 0 {
 			return fmt.Errorf("FRESH exported restart height is required")
 		}
-		if err := g.State.Validate(); err != nil {
+		if err := g.State.ValidateAuditV4(); err != nil {
 			return fmt.Errorf("invalid FRESH privacy state: %w", err)
 		}
 		encoded, _ := g.CircuitSetIdentity.Marshal()

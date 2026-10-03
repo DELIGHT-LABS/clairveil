@@ -468,12 +468,15 @@ func newPrivacyApp(logger log.Logger, db dbm.DB, appOpts servertypes.AppOptions,
 	}
 	var nonce [32]byte
 	copy(nonce[:], config.NetworkNonce)
-	application := app.NewAuditFieldApp(logger, db, nil, appOpts, privacykeeper.AuditRuntimeConfig{ArtifactDir: artifactDir, ExpectedIdentity: config.CircuitSetIdentity, NetworkNonce: nonce, InitialHeight: config.InitialHeight, Authority: types.NewModuleAddress("gov").String()}, baseapp.SetChainID(config.ChainID))
+	application := app.NewAuditFieldApp(logger, db, nil, appOpts, privacykeeper.AuditRuntimeConfig{ArtifactDir: artifactDir, ExpectedIdentity: config.CircuitSetIdentity, ExpectedInitialAuditKey: config.InitialAuditKey, NetworkNonce: nonce, InitialHeight: config.InitialHeight, Authority: types.NewModuleAddress("gov").String()}, baseapp.SetChainID(config.ChainID))
 	if height >= 0 {
 		if err := application.LoadHeight(height); err != nil {
 			return nil, err
 		}
 	} else if err := application.LoadLatestVersion(); err != nil {
+		return nil, err
+	}
+	if err := application.ValidateLoadedAuditState(); err != nil {
 		return nil, err
 	}
 	return application, nil

@@ -97,6 +97,9 @@ func (k Keeper) InitializeAuditMetadata(ctx sdk.Context, g types.GenesisStateV4,
 	if g.State == nil {
 		return fmt.Errorf("exported privacy state is required")
 	}
+	if k.audit == nil || !bytes.Equal(g.NetworkNonce, k.audit.nonce[:]) {
+		return fmt.Errorf("exported privacy network identity mismatch")
+	}
 	if err := g.Validate(); err != nil {
 		return err
 	}
@@ -356,7 +359,7 @@ func (k Keeper) auditMetadataEntriesFromGenesis(ctx sdk.Context, g types.Genesis
 	entries[string([]byte{auditActivePrefix})] = activeRaw
 	if pending := g.PendingAuditKey; pending != nil {
 		record := seen[pending.Epoch]
-		if record == nil || pending.ActivationHeight != record.ActivationHeight || pending.ActivationHeight <= uint64(ctx.BlockHeight()) {
+		if record == nil || pending.ActivationHeight != record.ActivationHeight || pending.ActivationHeight < g.RestartHeight {
 			return nil, fmt.Errorf("invalid exported pending audit activation")
 		}
 		var epoch [8]byte

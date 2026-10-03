@@ -55,7 +55,7 @@ func TestAuditZeroDepositRealProofIntegration(t *testing.T) {
 		t.Helper()
 		k, ctx, bank := setupCacheAwareDepositKeeper(t)
 		ctx = ctx.WithBlockTime(time.Now().UTC().Truncate(time.Second))
-		require.NoError(t, k.ConfigureAuditRuntime(AuditRuntimeConfig{PrincipalAdapter: auditApplyTestPrincipal{bank: bank}, ArtifactDir: dir, ExpectedIdentity: identity, NetworkNonce: [32]byte{0x49}, InitialHeight: 1, Authority: authtypes.NewModuleAddress(govtypes.ModuleName).String()}))
+		require.NoError(t, k.ConfigureAuditRuntime(AuditRuntimeConfig{PrincipalAdapter: auditApplyTestPrincipal{bank: bank}, ArtifactDir: dir, ExpectedIdentity: identity, ExpectedInitialAuditKey: privacytypes.InitialAuditKeyV4{Epoch: 1, Suite: 2, KeyID: func() []byte { id := key.ID(); return id[:] }(), PublicKey: key.Point().Bytes()}, NetworkNonce: [32]byte{0x49}, InitialHeight: 1, Authority: authtypes.NewModuleAddress(govtypes.ModuleName).String()}))
 		network, err := k.auditNetwork(ctx)
 		require.NoError(t, err)
 		pop, err := privacycrypto.CreateAuditPoP96(secret, network, 1, 0)

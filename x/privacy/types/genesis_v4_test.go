@@ -38,3 +38,48 @@ func TestGenesisV4ExportRetainsAuditManagementState(t *testing.T) {
 	genesis.RestartHeight = 0
 	require.ErrorContains(t, genesis.Validate(), "restart height")
 }
+
+func TestAuditV4ProjectionValidationKeepsLegacyStrict(t *testing.T) {
+	identity := validTestCircuitSetIdentity()
+	identity.CircuitSetId = AuditFieldCircuitSetID
+	for i, id := range RequiredAuditCircuitIdentityOrder {
+		identity.Circuits[i].CircuitId = id
+	}
+	gs := DefaultGenesis(identity)
+	commitment := make([]byte, 32)
+	commitment[31] = 1
+	gs.Commitments = [][]byte{commitment}
+	gs.MerkleRootSnapshots = []*MerkleRootSnapshotV1{{Root: commitment, LeafCount: 1, Height: 3}}
+	gs.PrivacyGlobalSequence = 1
+	gs.PrivacyScanSummaries = []*PrivacyScanSummaryV2{{Height: 3, GlobalSequence: 1, EventType: EventTypeDeposit, OutputCount: 1, CircuitSetId: AuditFieldCircuitSetID, PayloadVersion: FixedPayloadVersionV1, ScanSchemaVersion: PrivacyScanSchemaVersionV2}}
+	gs.PrivacyScanOutputs = []*PrivacyScanOutputV2{{Height: 3, GlobalSequence: 1, EventType: EventTypeDeposit, CircuitSetId: AuditFieldCircuitSetID, PayloadVersion: FixedPayloadVersionV1, ScanSchemaVersion: PrivacyScanSchemaVersionV2, Commitment: commitment, LeafIndexFound: true}}
+	require.NoError(t, gs.ValidateAuditV4())
+	require.ErrorContains(t, gs.Validate(), "matching privacy event is missing")
+	gs.PrivacyEvents = []*PrivacyEventRecordV1{{Height: 3, GlobalSequence: 1, EventType: EventTypeDeposit}}
+	require.NoError(t, gs.Validate())
+	require.ErrorContains(t, gs.ValidateAuditV4(), "privacy_events must be empty")
+	gs.PrivacyEvents = nil
+	for _, mutate := range []func(*GenesisState){
+		func(g *GenesisState) { g.PrivacyGlobalSequence = 0 },
+		func(g *GenesisState) { g.PrivacyScanOutputs[0].LeafIndex = 1 },
+		func(g *GenesisState) { g.PrivacyScanOutputs[0].OutputIndex = 1 },
+		func(g *GenesisState) { g.PrivacyScanOutputs[0].EventType = EventTypeWithdraw },
+		func(g *GenesisState) { g.PrivacyScanOutputs = nil },
+		func(g *GenesisState) {
+			g.PrivacyScanSummaries = append(g.PrivacyScanSummaries, g.PrivacyScanSummaries[0])
+		},
+		func(g *GenesisState) { g.CircuitSetIdentity = validTestCircuitSetIdentity() },
+	} {
+		var candidate GenesisState
+		require.NoError(t, candidate.Unmarshal(mustGenesisBytes(t, gs)))
+		mutate(&candidate)
+		require.Error(t, candidate.ValidateAuditV4())
+	}
+}
+
+func mustGenesisBytes(t *testing.T, gs *GenesisState) []byte {
+	t.Helper()
+	b, err := gs.Marshal()
+	require.NoError(t, err)
+	return b
+}

@@ -566,7 +566,7 @@ func (app *ClairveilApp) ExportAppStateAndValidators(
 	if len(modulesToExport) != 0 {
 		return servertypes.ExportedApp{}, fmt.Errorf("partial module export is not supported")
 	}
-	ctx := app.NewContextLegacy(true, tmproto.Header{Height: app.LastBlockHeight()})
+	ctx := app.NewContextLegacy(true, tmproto.Header{Height: app.LastBlockHeight(), ChainID: app.ChainID()})
 	genesis, err := app.ModuleManager.ExportGenesis(ctx, app.appCodec)
 	if err != nil {
 		return servertypes.ExportedApp{}, err

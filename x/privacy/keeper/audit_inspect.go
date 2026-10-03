@@ -1,6 +1,7 @@
 package keeper
 
 import (
+	"bytes"
 	"fmt"
 	sdk "github.com/cosmos/cosmos-sdk/types"
 	"reflect"
@@ -19,6 +20,13 @@ func (k Keeper) ValidateLoadedAuditIdentity(ctx sdk.Context) error {
 	}
 	// Initial key PoP binds the stored state to the configured chain/nonce and
 	// original initial height even when no private transition has occurred.
-	_, _, err = k.getAuditKey(ctx, 1)
-	return err
+	key, _, err := k.getAuditKey(ctx, 1)
+	if err != nil {
+		return err
+	}
+	expected := k.audit.initialKey
+	if key.Epoch != expected.Epoch || key.Suite != expected.Suite || !bytes.Equal(key.KeyID[:], expected.KeyID) || !bytes.Equal(key.PK, expected.PublicKey) {
+		return fmt.Errorf("loaded initial audit key mismatch")
+	}
+	return nil
 }

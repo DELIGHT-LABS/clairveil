@@ -25,17 +25,19 @@ type AuditPrincipalAdapter interface {
 // The adapter must enforce exact final endpoints, one-shot consumption, and
 // no reentrant bank effect. No raw BankKeeper is promoted to this capability.
 type AuditRuntimeConfig struct {
-	PrincipalAdapter AuditPrincipalAdapter
-	ArtifactDir      string
-	ExpectedIdentity *types.CircuitSetIdentity
-	NetworkNonce     [32]byte
-	InitialHeight    uint64
-	Authority        string
+	PrincipalAdapter        AuditPrincipalAdapter
+	ArtifactDir             string
+	ExpectedIdentity        *types.CircuitSetIdentity
+	ExpectedInitialAuditKey types.InitialAuditKeyV4
+	NetworkNonce            [32]byte
+	InitialHeight           uint64
+	Authority               string
 }
 type auditRuntime struct {
 	principal     AuditPrincipalAdapter
 	registry      *zk.ArtifactRegistry
 	identity      *types.CircuitSetIdentity
+	initialKey    types.InitialAuditKeyV4
 	nonce         [32]byte
 	initialHeight uint64
 	authority     string
@@ -51,6 +53,14 @@ func (k *Keeper) ConfigureAuditRuntime(config AuditRuntimeConfig) error {
 	if config.InitialHeight == 0 || config.InitialHeight > 1<<63-1 {
 		return fmt.Errorf("audit initial height is invalid")
 	}
+	key := config.ExpectedInitialAuditKey
+	if key.Epoch != 1 || key.Suite != 2 || len(key.KeyID) != 32 || len(key.PublicKey) != 64 {
+		return fmt.Errorf("expected initial audit key is required and must be epoch 1, suite 2")
+	}
+	key.KeyID = append([]byte(nil), key.KeyID...)
+	key.PublicKey = append([]byte(nil), key.PublicKey...)
+	// The stored PoP is verified independently; config pins the key, not its signature.
+	key.PoP = nil
 	authority, err := sdk.AccAddressFromBech32(config.Authority)
 	if err != nil || authority.String() != config.Authority {
 		return fmt.Errorf("audit authority must be canonical")
@@ -67,7 +77,7 @@ func (k *Keeper) ConfigureAuditRuntime(config AuditRuntimeConfig) error {
 	if err := registry.CheckReadiness(zk.ArtifactRoleValidator, zk.AuditFieldCircuitIDs(), identity); err != nil {
 		return err
 	}
-	k.audit = &auditRuntime{principal: config.PrincipalAdapter, registry: registry, identity: identity, nonce: config.NetworkNonce, initialHeight: config.InitialHeight, authority: config.Authority}
+	k.audit = &auditRuntime{principal: config.PrincipalAdapter, registry: registry, identity: identity, initialKey: key, nonce: config.NetworkNonce, initialHeight: config.InitialHeight, authority: config.Authority}
 	return nil
 }
 func (k Keeper) AuditRuntimeEnabled() bool { return k.audit != nil }
@@ -147,4 +157,13 @@ func (k Keeper) auditAssetExecutionOrigin(ctx sdk.Context) (auditOrigin, error) 
 		Kind: 1, Height: uint64(ctx.BlockHeight()),
 		Anchor: sha256.Sum256([]byte("clairveil/audit-asset-simulation/v1")),
 	}, nil
+}
+
+// ValidateAuditGenesisVerifier checks the configured V2 registry only within
+// the application's trusted genesis scope, before any state is imported.
+func (k Keeper) ValidateAuditGenesisVerifier(ctx sdk.Context, identity *types.CircuitSetIdentity) error {
+	if k.audit == nil || !auditinit.Active(ctx) {
+		return fmt.Errorf("audit genesis requires trusted application initialization")
+	}
+	return k.audit.registry.CheckReadiness(zk.ArtifactRoleValidator, zk.AuditFieldCircuitIDs(), identity)
 }

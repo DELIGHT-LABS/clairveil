@@ -10,8 +10,10 @@ import (
 	"cosmossdk.io/math"
 	"github.com/DELIGHT-LABS/clairveil/types"
 	privacymodule "github.com/DELIGHT-LABS/clairveil/x/privacy"
+	privacykeeper "github.com/DELIGHT-LABS/clairveil/x/privacy/keeper"
 	privacytypes "github.com/DELIGHT-LABS/clairveil/x/privacy/types"
 	abci "github.com/cometbft/cometbft/abci/types"
+	tmproto "github.com/cometbft/cometbft/proto/tendermint/types"
 	dbm "github.com/cosmos/cosmos-db"
 	"github.com/cosmos/cosmos-sdk/baseapp"
 	"github.com/cosmos/cosmos-sdk/codec"
@@ -27,6 +29,7 @@ import (
 	authkeeper "github.com/cosmos/cosmos-sdk/x/auth/keeper"
 	authtx "github.com/cosmos/cosmos-sdk/x/auth/tx"
 	authtypes "github.com/cosmos/cosmos-sdk/x/auth/types"
+	paramtypes "github.com/cosmos/cosmos-sdk/x/params/types"
 	stakingtypes "github.com/cosmos/cosmos-sdk/x/staking/types"
 	"github.com/cosmos/cosmos-sdk/x/tx/signing"
 	"github.com/cosmos/gogoproto/proto"
@@ -138,4 +141,30 @@ func TestExportedPrivacyGenesisAnchorUsesOriginalInitialHeight(t *testing.T) {
 	computed, err := privacymodule.ComputeAuditGenesisAnchor("clairveil-export-1", privacyGenesis.NetworkNonce, privacyGenesis.InitialHeight)
 	require.NoError(t, err)
 	require.Equal(t, original, computed)
+}
+
+func TestLoadedAuditStateOnlyExemptsEmptyUncommittedStore(t *testing.T) {
+	for _, committed := range []bool{false, true} {
+		for _, partial := range []bool{false, true} {
+			base := baseapp.NewBaseApp(t.Name(), log.NewNopLogger(), dbm.NewMemDB(), nil, baseapp.SetChainID("audit-loaded-1"))
+			keys := storetypes.NewKVStoreKeys(privacytypes.StoreKey)
+			base.MountKVStores(keys)
+			require.NoError(t, base.LoadLatestVersion())
+			k := privacykeeper.NewKeeper(privacytypes.ModuleCdc, runtime.NewKVStoreService(keys[privacytypes.StoreKey]), paramtypes.Subspace{}, nil)
+			a := &ClairveilApp{BaseApp: base, keys: keys, PrivacyKeeper: *k}
+			if partial {
+				a.NewUncachedContext(false, tmproto.Header{}).KVStore(keys[privacytypes.StoreKey]).Set([]byte("unexpected"), []byte{1})
+			}
+			if committed {
+				a.CommitMultiStore().Commit()
+			}
+			err := a.ValidateLoadedAuditState()
+			if !committed && !partial {
+				require.NoError(t, err)
+			} else {
+				require.Error(t, err)
+			}
+			require.NoError(t, a.Close())
+		}
+	}
 }

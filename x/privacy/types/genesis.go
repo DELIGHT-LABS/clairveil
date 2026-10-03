@@ -58,6 +58,19 @@ func DefaultGenesis(identity *CircuitSetIdentity) *GenesisState {
 
 // Validate performs basic genesis state validation returning an error upon any failure.
 func (gs GenesisState) Validate() error {
+	return gs.validate(false)
+}
+
+// ValidateAuditV4 validates the projection-only state used by the V4 audit
+// runtime. The legacy entry point always retains its event/summary contract.
+func (gs GenesisState) ValidateAuditV4() error {
+	return gs.validate(true)
+}
+
+func (gs GenesisState) validate(auditV4 bool) error {
+	if auditV4 && len(gs.PrivacyEvents) != 0 {
+		return fmt.Errorf("audit V4 privacy_events must be empty")
+	}
 	if gs.StateVersion != PrivacyStateVersionV2 {
 		return fmt.Errorf("state_version must be %d; legacy/mixed privacy state requires a fresh reset", PrivacyStateVersionV2)
 	}
@@ -105,7 +118,7 @@ func (gs GenesisState) Validate() error {
 		return fmt.Errorf("circuit_set_identity: is required")
 	}
 	validateIdentity := ValidateCircuitSetIdentity
-	if gs.CircuitSetIdentity.CircuitSetId == AuditFieldCircuitSetID {
+	if auditV4 || gs.CircuitSetIdentity.CircuitSetId == AuditFieldCircuitSetID {
 		validateIdentity = ValidateAuditCircuitSetIdentity
 	}
 	if err := validateIdentity(gs.CircuitSetIdentity); err != nil {
@@ -114,7 +127,7 @@ func (gs GenesisState) Validate() error {
 	if err := validateGenesisAssetRegistryV1(gs.AssetRegistry); err != nil {
 		return fmt.Errorf("asset_registry: %w", err)
 	}
-	if err := validateGenesisPrivacyIndexV2(gs); err != nil {
+	if err := validateGenesisPrivacyIndexV2(gs, auditV4); err != nil {
 		return err
 	}
 	if err := validateGenesisRootSnapshotsV1(gs.MerkleRootSnapshots, uint64(len(gs.Commitments))); err != nil {
@@ -200,7 +213,7 @@ type genesisScanEventKey struct {
 	sequence uint64
 }
 
-func validateGenesisPrivacyIndexV2(gs GenesisState) error {
+func validateGenesisPrivacyIndexV2(gs GenesisState, auditV4 bool) error {
 	maxSequence := uint64(0)
 	sequenceHeights := make(map[uint64]int64)
 	eventKeys := make(map[genesisScanEventKey]*PrivacyEventRecordV1, len(gs.PrivacyEvents))
@@ -246,6 +259,9 @@ func validateGenesisPrivacyIndexV2(gs GenesisState) error {
 		if (summary.CircuitSetId != ActiveCircuitSetID && summary.CircuitSetId != AuditFieldCircuitSetID) || summary.PayloadVersion != FixedPayloadVersionV1 || summary.ScanSchemaVersion != PrivacyScanSchemaVersionV2 {
 			return fmt.Errorf("privacy_scan_summaries[%d]: unsupported version identity", i)
 		}
+		if auditV4 && summary.CircuitSetId != AuditFieldCircuitSetID {
+			return fmt.Errorf("privacy_scan_summaries[%d]: audit V4 circuit set is required", i)
+		}
 		if len(summary.TxHash) != 0 && len(summary.TxHash) != 32 {
 			return fmt.Errorf("privacy_scan_summaries[%d]: tx_hash must be empty or 32 bytes", i)
 		}
@@ -266,12 +282,14 @@ func validateGenesisPrivacyIndexV2(gs GenesisState) error {
 			return fmt.Errorf("privacy_scan_summaries[%d]: duplicate cursor", i)
 		}
 		summaries[key] = summary
-		event, found := eventKeys[key]
-		if !found {
-			return fmt.Errorf("privacy_scan_summaries[%d]: matching privacy event is missing", i)
-		}
-		if event.EventType != summary.EventType || !bytes.Equal(event.TxHash, summary.TxHash) {
-			return fmt.Errorf("privacy_scan_summaries[%d]: identity does not match privacy event", i)
+		if !auditV4 {
+			event, found := eventKeys[key]
+			if !found {
+				return fmt.Errorf("privacy_scan_summaries[%d]: matching privacy event is missing", i)
+			}
+			if event.EventType != summary.EventType || !bytes.Equal(event.TxHash, summary.TxHash) {
+				return fmt.Errorf("privacy_scan_summaries[%d]: identity does not match privacy event", i)
+			}
 		}
 		if err := registerGenesisGlobalSequence(sequenceHeights, summary.GlobalSequence, summary.Height); err != nil {
 			return fmt.Errorf("privacy_scan_summaries[%d]: %w", i, err)
@@ -280,7 +298,7 @@ func validateGenesisPrivacyIndexV2(gs GenesisState) error {
 			maxSequence = summary.GlobalSequence
 		}
 	}
-	if len(summaries) != len(eventKeys) {
+	if !auditV4 && len(summaries) != len(eventKeys) {
 		return fmt.Errorf("privacy scan summaries and privacy events must be 1:1")
 	}
 

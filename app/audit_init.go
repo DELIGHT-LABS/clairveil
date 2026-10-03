@@ -7,6 +7,7 @@ import (
 	privacymodule "github.com/DELIGHT-LABS/clairveil/x/privacy"
 	privacytypes "github.com/DELIGHT-LABS/clairveil/x/privacy/types"
 	abci "github.com/cometbft/cometbft/abci/types"
+	tmproto "github.com/cometbft/cometbft/proto/tendermint/types"
 	sdk "github.com/cosmos/cosmos-sdk/types"
 )
 
@@ -35,12 +36,11 @@ func (app *ClairveilApp) initPrivacyChain(ctx sdk.Context, req *abci.RequestInit
 	if err != nil {
 		return nil, err
 	}
-	if privacy.InitialHeight != uint64(initial) {
-		if privacy.State == nil || privacy.InitialHeight != app.PrivacyKeeper.AuditInitialHeight() || privacy.RestartHeight != uint64(initial) {
-			return nil, fmt.Errorf("privacy genesis initial/restart height mismatch")
-		}
-	} else if privacy.InitialHeight != app.PrivacyKeeper.AuditInitialHeight() {
+	if privacy.InitialHeight != app.PrivacyKeeper.AuditInitialHeight() {
 		return nil, fmt.Errorf("privacy genesis initial height mismatch")
+	}
+	if (privacy.State == nil && privacy.InitialHeight != uint64(initial)) || (privacy.State != nil && privacy.RestartHeight != uint64(initial)) {
+		return nil, fmt.Errorf("privacy genesis initial/restart height mismatch")
 	}
 	// Key provenance is bound to the immutable first-chain height, not the
 	// later restart height carried by an ordinary exported genesis.
@@ -87,7 +87,9 @@ func (app *ClairveilApp) initPrivacyChain(ctx sdk.Context, req *abci.RequestInit
 			return err
 		}
 		if privacy.State == nil {
-			return app.PrivacyKeeper.ValidateFreshAudit(init, privacy, anchor)
+			if err := app.PrivacyKeeper.ValidateFreshAudit(init, privacy, anchor); err != nil {
+				return err
+			}
 		}
 		return app.PrivacyKeeper.ValidateLoadedAuditIdentity(init)
 	})
@@ -98,4 +100,22 @@ func (app *ClairveilApp) initPrivacyChain(ctx sdk.Context, req *abci.RequestInit
 	bound = false
 	publish()
 	return response, nil
+}
+
+// ValidateLoadedAuditState permits an uninitialized database only when no
+// version was committed and the entire privacy store is empty.
+func (app *ClairveilApp) ValidateLoadedAuditState() error {
+	ctx := app.NewContextLegacy(true, tmproto.Header{ChainID: app.ChainID(), Height: app.LastBlockHeight()})
+	if app.LastCommitID().Version == 0 {
+		it := ctx.KVStore(app.keys[privacytypes.StoreKey]).Iterator(nil, nil)
+		empty := !it.Valid()
+		if err := it.Close(); err != nil {
+			return err
+		}
+		if empty {
+			return nil
+		}
+		return fmt.Errorf("uncommitted privacy store must be empty")
+	}
+	return app.PrivacyKeeper.ValidateLoadedAuditIdentity(ctx)
 }

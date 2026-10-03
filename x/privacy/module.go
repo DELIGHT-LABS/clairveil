@@ -137,6 +137,9 @@ func (am AppModule) ExportGenesis(ctx sdk.Context, cdc codec.JSONCodec) json.Raw
 			panic(err)
 		}
 		metadata.State = gs
+		if err := metadata.Validate(); err != nil {
+			panic(err)
+		}
 		encoded, err := json.Marshal(metadata)
 		if err != nil {
 			panic(err)

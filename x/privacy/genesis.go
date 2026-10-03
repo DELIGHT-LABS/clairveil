@@ -12,13 +12,23 @@ import (
 
 // InitGenesis initializes the module's state from a provided genesis state.
 func InitGenesis(ctx sdk.Context, k keeper.Keeper, genState types.GenesisState) {
-	if err := genState.Validate(); err != nil {
+	validate := genState.Validate
+	if k.AuditRuntimeEnabled() {
+		validate = genState.ValidateAuditV4
+	}
+	if err := validate(); err != nil {
 		panic(fmt.Errorf("invalid privacy genesis state: %w", err))
 	}
 	if genState.CircuitSetIdentity == nil {
 		panic("invalid privacy genesis state: circuit_set_identity is required")
 	}
-	if err := zk.ValidateLocalVerifierIdentity(genState.CircuitSetIdentity); err != nil {
+	var verifierErr error
+	if k.AuditRuntimeEnabled() {
+		verifierErr = k.ValidateAuditGenesisVerifier(ctx, genState.CircuitSetIdentity)
+	} else {
+		verifierErr = zk.ValidateLocalVerifierIdentity(genState.CircuitSetIdentity)
+	}
+	if err := verifierErr; err != nil {
 		panic(fmt.Errorf("privacy circuit identity preflight failed: %w", err))
 	}
 	if err := k.SetCircuitSetIdentity(ctx, genState.CircuitSetIdentity); err != nil {
@@ -124,7 +134,11 @@ func ExportGenesis(ctx sdk.Context, k keeper.Keeper) *types.GenesisState {
 	genesis.PrivacyScanSummaries = privacyScanSummaries
 	genesis.PrivacyScanOutputs = privacyScanOutputs
 	genesis.PrivacyGlobalSequence = globalSequence
-	if err := genesis.Validate(); err != nil {
+	validate := genesis.Validate
+	if k.AuditRuntimeEnabled() {
+		validate = genesis.ValidateAuditV4
+	}
+	if err := validate(); err != nil {
 		panic(fmt.Errorf("exported privacy genesis state is invalid: %w", err))
 	}
 	return genesis

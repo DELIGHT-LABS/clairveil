@@ -227,7 +227,9 @@ if err := privacy.RunAuditGenesis(cache, func(init sdk.Context) error {
 		return err
 	}
 	if genesis.State == nil {
-		return app.PrivacyKeeper.ValidateFreshAudit(init, genesis, anchor)
+		if err := app.PrivacyKeeper.ValidateFreshAudit(init, genesis, anchor); err != nil {
+			return err
+		}
 	}
 	return app.PrivacyKeeper.ValidateLoadedAuditIdentity(init)
 }); err != nil {
@@ -291,6 +293,12 @@ Maroo should reuse its existing EthCall `commit=false`, EstimateGas candidate ca
 ## 6. V4 Audit Configuration And Key Epochs
 
 Current initialization consumes a small public V4 configuration through `--audit-config`. It contains `chain_id`, `network_nonce32`, `initial_height`, a public `initial_audit_key` (`epoch`, `key_id`, `suite`, `public_key`, `pop`), and `circuit_set_identity`. It contains no audit private key, replay archive, or runtime bundle. `clairveild init` validates and writes this public metadata; `start` and `export` require the same configuration plus `--audit-artifacts`.
+
+Hosts must pass `ExpectedInitialAuditKey: config.InitialAuditKey` to `ConfigureAuditRuntime`. The runtime copies and pins epoch 1's epoch, ID, suite, and public key. It independently verifies the stored PoP against the chain ID, network nonce, and original initial height; the config and stored PoP bytes need not be identical. Both fresh initialization and restore must pass `ValidateLoadedAuditIdentity` before publishing the cache.
+
+Immediately after successful `LoadHeight` or `LoadLatestVersion`, call `ValidateLoadedAuditIdentity` with the actual chain ID and loaded height. The sole pre-initialization exception is committed version 0 with an entirely empty privacy store. Reject partial version 0 state and committed databases missing required metadata without automatically repairing the database. The reference app implements this boundary in `ValidateLoadedAuditState`. Keep the initial key in config after normal key rotation.
+
+Also set the actual chain ID on export contexts. V4 `State` uses the explicit `ValidateAuditV4` projection-only validator and requires empty `PrivacyEvents`; legacy `GenesisState.Validate` retains its one-to-one event/summary contract. Audit import validates the configured four V2 verifiers and snapshots inside the trusted genesis scope. When restoring an export, the requested `InitialHeight` must equal `RestartHeight`. A pending activation at that height is activated once by the first `BeginAuditBlock`; later activations remain pending.
 
 After genesis, governance schedules a future key epoch, cancels a pending epoch, or changes the privacy halt through the three V2 management messages. Clients query V2 audit configuration, the key schedule, and epoch history. `show-disclosure-pubkey` is a user/self-view disclosure helper and must not be used to manufacture the initial audit key.
 

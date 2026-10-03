@@ -35,11 +35,6 @@ func TestDepositWithFunderV2VerifiesRealAuditProofAndApplies(t *testing.T) {
 	ctx = ctx.WithChainID("clairveil-p5-development")
 	var nonce [32]byte
 	nonce[0] = 0x49
-	require.NoError(t, k.ConfigureAuditRuntime(AuditRuntimeConfig{
-		PrincipalAdapter: auditApplyTestPrincipal{bank: bank}, ArtifactDir: artifactDir,
-		ExpectedIdentity: identity, NetworkNonce: nonce, InitialHeight: 1,
-		Authority: authtypes.NewModuleAddress(govtypes.ModuleName).String(),
-	}))
 
 	decode := func(encoded string, size int) []byte {
 		t.Helper()
@@ -51,6 +46,11 @@ func TestDepositWithFunderV2VerifiesRealAuditProofAndApplies(t *testing.T) {
 	keyIDBytes := decode("gvfk9xCIZNE+T+J455O13IX5f3ZPnPmWmuHpY/nFqTI=", 32)
 	publicKey := decode("AaSUhgcEfxTc3qW68e0BROW5WqZS/S+enWWcIchOV5UFV8S2M2HCiTm/znbFK2yuwRRXhqFpGSVvxgayzwRRHQ==", 64)
 	pop := decode("Lv8yvkgce8bKootpV3cJ56ASKObFQht9T+D67mfjaucNncwleCLnLgQzyPMT1Ih6x7vEzCc++D0Q0uMGTgReiAWcAkWi3Nqu+WSZiM4nyHZc+i6r08dns0qYlldwSWxB", 96)
+	require.NoError(t, k.ConfigureAuditRuntime(AuditRuntimeConfig{
+		PrincipalAdapter: auditApplyTestPrincipal{bank: bank}, ArtifactDir: artifactDir,
+		ExpectedIdentity: identity, ExpectedInitialAuditKey: privacytypes.InitialAuditKeyV4{Epoch: 1, Suite: 2, KeyID: keyIDBytes, PublicKey: publicKey}, NetworkNonce: nonce, InitialHeight: 1,
+		Authority: authtypes.NewModuleAddress(govtypes.ModuleName).String(),
+	}))
 	var keyID [32]byte
 	copy(keyID[:], keyIDBytes)
 	network, err := k.auditNetwork(ctx)

@@ -2,6 +2,8 @@ package keeper
 
 import (
 	"encoding/binary"
+	"encoding/hex"
+	"fmt"
 	"math/big"
 	"strings"
 	"testing"
@@ -10,6 +12,7 @@ import (
 	privacycrypto "github.com/DELIGHT-LABS/clairveil/x/privacy/crypto"
 	"github.com/DELIGHT-LABS/clairveil/x/privacy/types"
 	sdk "github.com/cosmos/cosmos-sdk/types"
+	authtypes "github.com/cosmos/cosmos-sdk/x/auth/types"
 	"github.com/stretchr/testify/require"
 )
 
@@ -45,9 +48,8 @@ func TestAuditGenesisExportImportRetainsKeyManagementAndPrivacyState(t *testing.
 		if err := k.InitGenesisReserveBalancesV1(init, []*types.ReserveBalanceV1{{CanonicalDenom: "uclair", TotalDeposited: "9", TotalWithdrawn: "0"}}); err != nil {
 			return err
 		}
-		event := &types.PrivacyEventRecordV1{Height: 9, GlobalSequence: 1, EventType: types.EventTypeWithdraw}
-		summary := &types.PrivacyScanSummaryV2{GlobalSequence: 1, Height: 9, EventType: types.EventTypeWithdraw, Nullifiers: [][]byte{fixedFieldBytes(7)}, CircuitSetId: types.ActiveCircuitSetID, PayloadVersion: types.FixedPayloadVersionV1, ScanSchemaVersion: types.PrivacyScanSchemaVersionV2}
-		return k.InitGenesisPrivacyIndexV2(init, 1, []*types.PrivacyEventRecordV1{event}, []*types.PrivacyScanSummaryV2{summary}, nil)
+		summary := &types.PrivacyScanSummaryV2{GlobalSequence: 1, Height: 9, EventType: types.EventTypeWithdraw, Nullifiers: [][]byte{fixedFieldBytes(7)}, AuditKeyId: hex.EncodeToString(keys[1].KeyID[:]), AuditKeyEpoch: 2, AuditTargetPubkey: keys[1].PK, EffectId: make([]byte, 32), CircuitSetId: types.AuditFieldCircuitSetID, PayloadVersion: types.FixedPayloadVersionV1, ScanSchemaVersion: types.PrivacyScanSchemaVersionV2}
+		return k.InitGenesisPrivacyIndexV2(init, 1, nil, []*types.PrivacyScanSummaryV2{summary}, nil)
 	}))
 
 	network, err := k.auditNetwork(ctx)
@@ -91,6 +93,40 @@ func TestAuditGenesisExportImportRetainsKeyManagementAndPrivacyState(t *testing.
 	metadata.State, metadata.AssetRegistry = state, state.AssetRegistry
 	require.Equal(t, uint64(11), metadata.RestartHeight)
 	require.NoError(t, metadata.Validate())
+
+	// Export at activation-1 must restore pending activation at the first
+	// BeginBlock; only an already missed activation is rejected.
+	for _, restart := range []uint64{19, 20, 21} {
+		t.Run(fmt.Sprint(restart), func(t *testing.T) {
+			candidate := metadata
+			candidate.RestartHeight = restart
+			r, c, _ := setupMsgServerKeeper()
+			c = c.WithChainID(ctx.ChainID()).WithBlockHeight(int64(restart))
+			r.audit = &auditRuntime{identity: identity, initialHeight: 1}
+			err := auditinit.Run(c, func(init sdk.Context) error {
+				if err := r.SetCircuitSetIdentity(init, identity); err != nil {
+					return err
+				}
+				return r.InitializeAuditMetadata(init, candidate, anchor)
+			})
+			if restart > 20 {
+				require.ErrorContains(t, err, "pending audit activation")
+				return
+			}
+			require.NoError(t, err)
+			require.NoError(t, r.BeginAuditBlock(c))
+			active, err := r.activeAuditKey(c)
+			require.NoError(t, err)
+			if restart == 20 {
+				require.EqualValues(t, 4, active.Epoch)
+				require.Len(t, c.EventManager().Events(), 1)
+				require.NoError(t, r.BeginAuditBlock(c))
+				require.Len(t, c.EventManager().Events(), 1)
+			} else {
+				require.EqualValues(t, 2, active.Epoch)
+			}
+		})
+	}
 
 	restored, restoredCtx, _ := setupMsgServerKeeper()
 	restoredCtx = restoredCtx.WithChainID(ctx.ChainID()).WithBlockHeight(int64(metadata.RestartHeight))
@@ -159,4 +195,44 @@ func auditGenesisTestKey(t *testing.T, k *Keeper, ctx sdk.Context, scalar int64,
 	point := key.Point()
 	pointBytes := point.Bytes()
 	return &auditKeyRecord{Epoch: epoch, KeyID: key.ID(), Suite: 2, PK: pointBytes, PoP: popBytes, ActivationHeight: activation, RegisteredHeight: registered, Origin: origin}
+}
+
+func TestValidateLoadedAuditIdentityPinsInitialKey(t *testing.T) {
+	k, ctx, _ := setupMsgServerKeeper()
+	ctx = ctx.WithChainID("loaded-identity-1").WithBlockHeight(10)
+	identity := auditGenesisTestIdentity()
+	k.audit = &auditRuntime{identity: identity, initialHeight: 1}
+	key := auditGenesisTestKey(t, k, ctx, 31, 1, 0, 0, auditOrigin{Kind: 3})
+	k.audit.initialKey = types.InitialAuditKeyV4{Epoch: 1, Suite: 2, KeyID: append([]byte(nil), key.KeyID[:]...), PublicKey: append([]byte(nil), key.PK...)}
+	network, err := k.auditNetwork(ctx)
+	require.NoError(t, err)
+	raw, err := encodeAuditKey(key, network, 1)
+	require.NoError(t, err)
+	require.NoError(t, auditinit.Run(ctx, func(init sdk.Context) error { return k.SetCircuitSetIdentity(init, identity) }))
+	store := k.storeService.OpenKVStore(ctx)
+	require.NoError(t, store.Set(auditEpochKey(auditEpochPrefix, 1), raw))
+	require.NoError(t, k.ValidateLoadedAuditIdentity(ctx))
+	require.Error(t, k.ValidateLoadedAuditIdentity(ctx.WithChainID("another-chain")))
+	k.audit.nonce[0] = 1
+	require.Error(t, k.ValidateLoadedAuditIdentity(ctx))
+	k.audit.nonce[0] = 0
+	k.audit.initialHeight = 2
+	require.Error(t, k.ValidateLoadedAuditIdentity(ctx))
+	k.audit.initialHeight = 1
+	k.audit.initialKey.PublicKey[0] ^= 1
+	require.ErrorContains(t, k.ValidateLoadedAuditIdentity(ctx), "initial audit key mismatch")
+	k.audit.initialKey.PublicKey[0] ^= 1
+	k.audit.identity = types.CloneCircuitSetIdentity(identity)
+	k.audit.identity.Circuits[0].VerifyingKeySha256 = strings.Repeat("c", 64)
+	require.ErrorContains(t, k.ValidateLoadedAuditIdentity(ctx), "circuit identity mismatch")
+	k.audit.identity = identity
+	require.NoError(t, store.Delete(auditEpochKey(auditEpochPrefix, 1)))
+	require.Error(t, k.ValidateLoadedAuditIdentity(ctx))
+}
+
+func TestAuditRuntimeRequiresExpectedInitialKey(t *testing.T) {
+	k, _, bank := setupCacheAwareDepositKeeper(t)
+	err := k.ConfigureAuditRuntime(AuditRuntimeConfig{PrincipalAdapter: auditApplyTestPrincipal{bank: bank}, InitialHeight: 1, Authority: authtypes.NewModuleAddress("gov").String()})
+	require.ErrorContains(t, err, "expected initial audit key is required")
+	require.False(t, k.AuditRuntimeEnabled())
 }

@@ -301,7 +301,7 @@ func (k Keeper) RebuildMerkleRootSnapshotIndexV1(ctx sdk.Context) error {
 }
 
 func (k Keeper) InitGenesisMerkleRootSnapshotsV1(ctx sdk.Context, snapshots []*types.MerkleRootSnapshotV1) error {
-	if k.audit != nil {
+	if !k.allowsGenesisStateImport(ctx) {
 		return fmt.Errorf("legacy state mutation is disabled")
 	}
 	count := k.GetLeafCount(ctx)
