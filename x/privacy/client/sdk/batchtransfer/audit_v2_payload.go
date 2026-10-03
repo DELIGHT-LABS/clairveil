@@ -7,9 +7,9 @@ import (
 	"encoding/json"
 	"fmt"
 	"math/big"
-	"os"
 	"time"
 
+	"github.com/DELIGHT-LABS/clairveil/internal/inputlimit"
 	privacyfield "github.com/DELIGHT-LABS/clairveil/x/privacy/client/sdk/field"
 	privacycrypto "github.com/DELIGHT-LABS/clairveil/x/privacy/crypto"
 	privacytypes "github.com/DELIGHT-LABS/clairveil/x/privacy/types"
@@ -226,7 +226,7 @@ func WritePreparedAuditV2BatchTransferPayload(path string, payload *PreparedAudi
 	return writePrivateBatchFile(path, bz)
 }
 func ReadPreparedAuditV2BatchTransferPayload(path string) (*PreparedAuditV2BatchTransferPayload, error) {
-	bz, err := os.ReadFile(path)
+	bz, err := inputlimit.ReadFile(path, inputlimit.RequestBytes)
 	if err != nil {
 		return nil, err
 	}
@@ -253,7 +253,7 @@ func WritePreparedAuditV2BatchTransferProof(path string, proof *PreparedAuditV2B
 	return writePrivateBatchFile(path, bz)
 }
 func ReadPreparedAuditV2BatchTransferProof(path string) (*PreparedAuditV2BatchTransferProof, error) {
-	bz, err := os.ReadFile(path)
+	bz, err := inputlimit.ReadFile(path, inputlimit.ResponseBytes)
 	if err != nil {
 		return nil, err
 	}

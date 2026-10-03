@@ -254,7 +254,7 @@ clairveild tx privacy transfer-batch "$(cat out/bob-shielded-address.txt)" \
 
 `transfer-batch-16x32`는 `MsgBatchTransfer` 하나와 `BatchJoinSplit16x32` proof 하나를 실행합니다. `--payment 'shielded-address,coin[,policy,mode,target-key]'`를 1..32회 반복해 output별 독립 disclosure를 지정하고, 필요하면 `--input-index`로 wallet note 1..16개를 고정하며, `--output-mode compact|exact32`를 선택합니다. Broadcast 전에 private prepared payload와 proof를 mode `0600`으로 저장합니다.
 
-재시작 가능한 batch command와 `/v1/proofs/batch-transfer` endpoint는 legacy-only입니다. `--prover-url`은 `/v2/prover/audit-field` V2 alias로 유지되며 failover나 redirect follow를 하지 않습니다. [legacy reference 경계](clairveil-getting-started-kr.md#8-legacy-batchjoinsplit16x32-reference)를 참고하세요.
+단계별 `prepare-batch-transfer`·`prove-batch-transfer`·`broadcast-batch-transfer` 명령은 V2 payload/proof 파일을 사용하며, 과거 `/v1/proofs/batch-transfer` endpoint는 legacy-only입니다. 읽기 입력은 regular file이어야 하고 전체 payload JSON의 상한은 8 MiB, 전체 proof JSON의 상한은 1 MiB입니다. `--prover-url`은 `/v2/prover/audit-field` V2 alias로 유지되며 failover나 redirect follow를 하지 않습니다. [legacy reference 경계](clairveil-getting-started-kr.md#8-legacy-batchjoinsplit16x32-reference)를 참고하세요.
 
 ## 6. Disclosure decode
 
@@ -388,7 +388,7 @@ clairveild tx privacy relay-withdraw out/withdraw-payload.json \
 | `--auto-plan`  | `true`         | exact-match note 자동 준비         |
 | `--auto-dummy` | `true`         | 같은 denom의 0 금액 V2 deposit으로 dummy 생성; 거래 수수료 발생 |
 
-Summary가 resolved absolute expiry와 chain ID를 출력하고 JSON도 같은 `expires_at_unix`를 사용합니다. 해당 second 이상에서는 제출이 실패하고 relayer는 연장할 수 없습니다. Prepared payload/proof JSON은 privacy-sensitive하며 output/recipient/chain/expiry를 바꿀 수 없어도 prover payload에는 private note witness가 남습니다. Production wallet은 암호화 저장과 만료/삭제 정책을 가져야 합니다.
+Summary가 resolved absolute expiry와 chain ID를 출력하며 relay artifact는 같은 expiry를 `message.expires_at_unix`에 저장합니다. 해당 second 이상에서는 제출이 실패하고 relayer는 연장할 수 없습니다. Relay artifact에는 final message/proof·public input·artifact hash가 들어가며 private proving witness는 포함되지 않습니다. `relay-withdraw`는 1 MiB 이하 regular file만 읽습니다. Proving request에는 여전히 private witness가 포함되며 production wallet은 암호화 저장과 만료/삭제 정책을 가져야 합니다.
 
 현재 CLI handoff version은 transfer payload `v5`, transfer proof/prover contract `v2`, withdraw prover/final payload와 proof/prover/relay contract `v2`, disclosure plaintext/query `privacy-fixed-v2`입니다. Legacy file은 다시 생성합니다.
 

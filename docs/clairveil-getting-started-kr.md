@@ -32,6 +32,8 @@ clairveild start \
 
 `clairveil-proverd`의 기본 `127.0.0.1:8080` bind는 빈 bearer token을 허용합니다. 다른 bind는 명시적 loopback IP인 경우를 제외하고 `CLAIRVEIL_PRIVACY_PROVER_BEARER_TOKEN`이 필수이며 공백만 있는 token은 거부됩니다. Token 설정 시 health/readiness/metrics probe도 `Authorization: Bearer <token>`을 전달해야 합니다. Docker Compose는 token을 필수로 받고 healthcheck에 전달합니다. [Prover 운영](clairveil-operations-guide-kr.md#6-prover-운영)을 참고합니다.
 
+로컬 V2 batch payload 파일의 상한은 8 MiB, V2 batch/withdraw proof artifact는 1 MiB, audit collector cache는 256 MiB입니다. 입력은 읽는 동안 크기가 유지되는 regular file이어야 합니다.
+
 ## 검증
 
 ```bash

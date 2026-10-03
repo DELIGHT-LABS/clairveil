@@ -9,6 +9,7 @@ import (
 	"os"
 	"path/filepath"
 
+	"github.com/DELIGHT-LABS/clairveil/internal/inputlimit"
 	"github.com/DELIGHT-LABS/clairveil/internal/strictjson"
 	abci "github.com/cometbft/cometbft/abci/types"
 	"github.com/cosmos/gogoproto/proto"
@@ -56,7 +57,7 @@ func (c *CosmosFileCache) LoadExisting() (CosmosCacheState, bool, error) {
 	if c == nil || c.Path == "" {
 		return CosmosCacheState{}, false, fmt.Errorf("audit collector cache path is required")
 	}
-	raw, err := os.ReadFile(c.Path)
+	raw, err := inputlimit.ReadFile(c.Path, maxCosmosCacheSize)
 	if os.IsNotExist(err) {
 		return CosmosCacheState{}, false, nil
 	}
@@ -85,7 +86,7 @@ func (c *CosmosFileCache) Load(identity CosmosCacheIdentity) (CosmosCacheState, 
 		return CosmosCacheState{}, fmt.Errorf("audit collector cache path is required")
 	}
 	want := newCosmosCacheState(identity)
-	raw, err := os.ReadFile(c.Path)
+	raw, err := inputlimit.ReadFile(c.Path, maxCosmosCacheSize)
 	if os.IsNotExist(err) {
 		return want, nil
 	}

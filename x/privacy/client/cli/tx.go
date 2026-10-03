@@ -13,6 +13,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/DELIGHT-LABS/clairveil/internal/inputlimit"
 	"github.com/spf13/cobra"
 
 	"github.com/cosmos/cosmos-sdk/client"
@@ -939,7 +940,7 @@ func CmdRelayWithdraw() *cobra.Command {
 			}
 
 			prepareStartedAt := time.Now()
-			raw, err := os.ReadFile(args[0])
+			raw, err := inputlimit.ReadFile(args[0], inputlimit.ResponseBytes)
 			if err != nil {
 				return err
 			}

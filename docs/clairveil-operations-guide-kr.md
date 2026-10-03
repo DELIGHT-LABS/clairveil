@@ -95,7 +95,7 @@ Remote prover를 private network 또는 edge proxy 뒤에 둡니다. Non-loopbac
 
 Docker Compose 서비스는 컨테이너 안에서 `0.0.0.0`에 bind하므로 host port가 loopback에 연결되어도 token이 필수입니다. 저장소 root에서 `docker compose -f build/clairveil-proverd/compose.yaml up`을 실행하기 전에 token과 `CLAIRVEIL_PRIVACY_ZK_ARTIFACT_HOST_DIR`을 설정합니다. 후자는 일치하는 prover artifact가 든 절대 경로입니다. 내장 healthcheck는 같은 bearer token을 전달하며 외부 health/readiness/metrics probe도 이를 전달해야 합니다.
 
-Edge와 application body limit을 맞춥니다. `max_request_bytes=8388608`(8 MiB)이 reference default이며 반드시 positive여야 합니다. `0`은 invalid이고 unlimited가 아닙니다. Gzip wire와 decompressed-body limit을 모두 두고 read-header/read/idle/write timeout 정책, worker 수, queue depth를 설정합니다. Long synchronous proof에는 benchmark한 finite write timeout 또는 async job id 반환을 선택합니다. `/healthz`, `/readyz`, `/debug/vars`는 loopback, private network, 인증된 operations plane으로 제한합니다.
+Edge와 application body limit을 맞춥니다. `-max-request-bytes 8388608`(8 MiB)이 reference default이며 반드시 positive여야 합니다. `0`은 invalid이고 unlimited가 아닙니다. Gzip wire와 decompressed-body limit을 모두 두고 read-header/read/idle/write timeout 정책, worker 수, queue depth를 설정합니다. Long synchronous proof에는 benchmark한 finite write timeout 또는 async job id 반환을 선택합니다. `/healthz`, `/readyz`, `/debug/vars`는 loopback, private network, 인증된 operations plane으로 제한합니다.
 
 `x/privacy/client/sdk/provertransport.HTTPHandler`는 낮은 수준의 transport handler입니다. Admission 전 positive request limit은 적용하지만 production bearer authorization, gzip dual limit, readiness policy, server timeout이 없습니다. Bounded `x/privacy/client/sdk/proverservice.Handler`를 노출하거나 raw limit을 보존하면서 authorization, outer `http.MaxBytesReader`, timeout, 운영 policy를 추가한 wrapper를 사용합니다. Proxy body limit만으로는 충분하지 않습니다.
 

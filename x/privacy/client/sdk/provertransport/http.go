@@ -14,6 +14,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/DELIGHT-LABS/clairveil/internal/inputlimit"
 	privacybatchtransfer "github.com/DELIGHT-LABS/clairveil/x/privacy/client/sdk/batchtransfer"
 	privacydeposit "github.com/DELIGHT-LABS/clairveil/x/privacy/client/sdk/deposit"
 	privacytransfer "github.com/DELIGHT-LABS/clairveil/x/privacy/client/sdk/transfer"
@@ -36,8 +37,8 @@ const (
 	AuditFieldProofCircuitID       = "audit-field-v1"
 	BearerTokenEnv                 = "CLAIRVEIL_PRIVACY_PROVER_BEARER_TOKEN"
 	ErrorResponseVersion           = "v1"
-	DefaultMaxResponseBytes  int64 = 1 << 20
-	DefaultMaxRequestBytes   int64 = 8 << 20
+	DefaultMaxResponseBytes  int64 = inputlimit.ResponseBytes
+	DefaultMaxRequestBytes   int64 = inputlimit.RequestBytes
 )
 
 const (

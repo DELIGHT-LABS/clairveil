@@ -256,7 +256,7 @@ Current limitations:
 
 `transfer-batch-16x32` runs one `MsgBatchTransfer` with one `BatchJoinSplit16x32` proof. Repeat `--payment 'shielded-address,coin[,policy,mode,target-key]'` for 1..32 independent payment policies, optionally pin 1..16 wallet notes with `--input-index`, and choose `--output-mode compact|exact32`. The command persists the private prepared payload and proof with mode `0600` before broadcast.
 
-The restartable batch commands and `/v1/proofs/batch-transfer` endpoint are legacy-only. `--prover-url` is retained as a V2 alias for `/v2/prover/audit-field`; it never fails over or follows redirects. See the [legacy reference boundary](clairveil-getting-started.md#8-legacy-batchjoinsplit16x32-reference).
+The staged `prepare-batch-transfer`, `prove-batch-transfer`, and `broadcast-batch-transfer` commands use V2 payload/proof files; the former `/v1/proofs/batch-transfer` endpoint is legacy-only. Reads accept regular files up to 8 MiB for the complete payload JSON and 1 MiB for the complete proof JSON. `--prover-url` is retained as a V2 alias for `/v2/prover/audit-field`; it never fails over or follows redirects. See the [legacy reference boundary](clairveil-getting-started.md#8-legacy-batchjoinsplit16x32-reference).
 
 ## 6. Disclosure Decode
 
@@ -390,7 +390,7 @@ clairveild tx privacy relay-withdraw out/withdraw-payload.json \
 | `--auto-plan` | `true` | create an exact-match note automatically |
 | `--auto-dummy` | `true` | create a zero-value dummy via a same-denom V2 deposit; transaction fees still apply |
 
-The summary prints the resolved absolute expiry and chain ID, and JSON uses the same `expires_at_unix`. Submission at or after that second fails; the relayer cannot extend it. Prepared payload/proof JSON is privacy-sensitive, and the prover payload still contains private note witness even though output/recipient/chain/expiry cannot be changed. Production wallets need encrypted storage and expiry/deletion policy.
+The summary prints the resolved absolute expiry and chain ID; the relay artifact stores that expiry at `message.expires_at_unix`. Submission at or after that second fails; the relayer cannot extend it. The relay artifact contains the final message/proof, public inputs, and artifact hash, not the private proving witness. `relay-withdraw` accepts only a regular file up to 1 MiB. Proving requests still contain private witness material; production wallets need encrypted storage and expiry/deletion policy.
 
 Current CLI handoff versions are transfer payload `v5`, transfer proof/prover contract `v2`, withdraw prover/final payload and proof/prover/relay contract `v2`, and disclosure plaintext/query `privacy-fixed-v2`. Regenerate legacy files.
 
