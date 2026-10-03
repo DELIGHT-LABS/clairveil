@@ -33,8 +33,10 @@ func (c *joinSplitDisclosureBlindingLegacyControl) Define(api frontend.API) erro
 func TestJoinSplitCircuitEnforcesDisclosureBlindingSeparationV1(t *testing.T) {
 	legacyControlCCS := compileJoinSplitCircuitForFeasibility(t, &joinSplitDisclosureBlindingLegacyControl{})
 	productionCCS := compileJoinSplitCircuitForFeasibility(t, &JoinSplitCircuit{})
-	require.Equal(t, 100_150, legacyControlCCS.GetNbConstraints())
-	require.Equal(t, 100_160, productionCCS.GetNbConstraints())
+	// Pinned gnark v0.16.3 and fixed-q subgroup checks change absolute counts;
+	// disclosure-blinding separation must still add exactly 10 constraints.
+	require.Equal(t, 96_014, legacyControlCCS.GetNbConstraints())
+	require.Equal(t, 96_024, productionCCS.GetNbConstraints())
 	require.Equal(t, 10, productionCCS.GetNbConstraints()-legacyControlCCS.GetNbConstraints())
 	t.Logf(
 		"JOIN_SPLIT_DISCLOSURE_CONSTRAINT_DELTA legacy_control=%d production=%d delta=%d",
@@ -164,16 +166,16 @@ func TestJoinSplitDisclosureBlindingSeparationResourceGate(t *testing.T) {
 		GOOS:             runtime.GOOS,
 		GOARCH:           runtime.GOARCH,
 		GoVersion:        runtime.Version(),
-		GnarkVersion:     "v0.14.0",
+		GnarkVersion:     "v0.16.3",
 		Curve:            "BN254",
 		Backend:          "Groth16 development setup",
 		LegacyControl:    legacyControl,
 		Production:       production,
 		ConstraintDelta:  production.ConstraintCount - legacyControl.ConstraintCount,
-		BatchConstraints: 1_111_837,
+		BatchConstraints: 1_083_642,
 	}
 	require.Equal(t, 10, report.ConstraintDelta)
-	require.Equal(t, 100_160, report.Production.ConstraintCount)
+	require.Equal(t, 96_024, report.Production.ConstraintCount)
 	require.Equal(t, int64(164), report.LegacyControl.ProofBytes)
 	require.Equal(t, int64(164), report.Production.ProofBytes)
 
