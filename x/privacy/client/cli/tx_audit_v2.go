@@ -124,7 +124,9 @@ func (r *auditV2Runtime) prove(cmd *cobra.Command, prepared *privacyaudit.Prepar
 		return nil, fmt.Errorf("audit-field runtime is required")
 	}
 	if strings.TrimSpace(r.prover.BaseURL) != "" {
-		return privacyprovertransport.ProvePreparedAuditField(cmd.Context(), r.prover, prepared, full, r.snapshotSource, r.registry, r.identity)
+		return withGnarkLoggerOutput(privacyCommandLogWriter(cmd), func() (sdk.Msg, error) {
+			return privacyprovertransport.ProvePreparedAuditField(cmd.Context(), r.prover, prepared, full, r.snapshotSource, r.registry, r.identity)
+		})
 	}
 	defer prepared.Clear()
 	defer privacyprovertransport.ClearAuditWitness(full)
@@ -150,7 +152,9 @@ func (r *auditV2Runtime) prove(cmd *cobra.Command, prepared *privacyaudit.Prepar
 	if err != nil {
 		return nil, err
 	}
-	proof, err := groth16.Prove(r1cs, pk, full)
+	proof, err := withGnarkLoggerOutput(privacyCommandLogWriter(cmd), func() (groth16.Proof, error) {
+		return groth16.Prove(r1cs, pk, full)
+	})
 	if err != nil {
 		return nil, err
 	}
@@ -165,7 +169,10 @@ func (r *auditV2Runtime) prove(cmd *cobra.Command, prepared *privacyaudit.Prepar
 	if !prepared.ValidFor(snapshot, time.Now()) {
 		return nil, fmt.Errorf("prepared audit transaction is stale after local proving")
 	}
-	if err := prepared.VerifyProofForArtifact(r.registry, r.identity, snapshot.ArtifactHash, encoded.Bytes()); err != nil {
+	_, err = withGnarkLoggerOutput(privacyCommandLogWriter(cmd), func() (struct{}, error) {
+		return struct{}{}, prepared.VerifyProofForArtifact(r.registry, r.identity, snapshot.ArtifactHash, encoded.Bytes())
+	})
+	if err != nil {
 		return nil, err
 	}
 	return prepared.BuildMessage(encoded.Bytes())

@@ -978,7 +978,9 @@ func CmdRelayWithdraw() *cobra.Command {
 			if err := privacyaudit.VerifyFinalMessageBinding(snapshot, artifact.Message, artifact.PublicInputs); err != nil {
 				return fmt.Errorf("prepared withdraw message/proof binding failed: %w", err)
 			}
-			err = privacyaudit.VerifyFinalProof(2, artifact.PublicInputs, artifact.Message.Proof, runtime.registry, runtime.identity)
+			_, err = withGnarkLoggerOutput(privacyCommandLogWriter(cmd), func() (struct{}, error) {
+				return struct{}{}, privacyaudit.VerifyFinalProof(2, artifact.PublicInputs, artifact.Message.Proof, runtime.registry, runtime.identity)
+			})
 			latencyFlow.recordPhase("prepare", prepareStartedAt, err)
 			if err != nil {
 				runErr = err

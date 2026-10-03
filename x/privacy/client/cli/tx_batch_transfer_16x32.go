@@ -487,7 +487,10 @@ func validateAuditV2BatchProof(cmd *cobra.Command, clientCtx client.Context, pay
 	if err := privacyaudit.VerifyFinalMessageBinding(snapshot, proof.Message, proof.PublicInputs); err != nil {
 		return fmt.Errorf("v2 batch message/proof binding failed: %w", err)
 	}
-	return privacyaudit.VerifyFinalProof(4, proof.PublicInputs, proof.Message.Proof, runtime.registry, runtime.identity)
+	_, err = withGnarkLoggerOutput(privacyCommandLogWriter(cmd), func() (struct{}, error) {
+		return struct{}{}, privacyaudit.VerifyFinalProof(4, proof.PublicInputs, proof.Message.Proof, runtime.registry, runtime.identity)
+	})
+	return err
 }
 
 func parseBatchTransferPayments(rawPayments []string) ([]privacybatchtransfer.Payment, string, *big.Int, error) {
