@@ -3,9 +3,11 @@ package provertransport
 import (
 	"bytes"
 	"context"
+	"encoding/binary"
 	"fmt"
 	"time"
 
+	privacycircuit "github.com/DELIGHT-LABS/clairveil/x/privacy/circuit"
 	privacyaudit "github.com/DELIGHT-LABS/clairveil/x/privacy/client/sdk/audit"
 	"github.com/DELIGHT-LABS/clairveil/x/privacy/crypto/auditfield"
 	privacytypes "github.com/DELIGHT-LABS/clairveil/x/privacy/types"
@@ -15,6 +17,8 @@ import (
 	"github.com/consensys/gnark/backend/groth16"
 	"github.com/consensys/gnark/backend/witness"
 	"github.com/consensys/gnark/constraint"
+	"github.com/consensys/gnark/frontend"
+	"github.com/consensys/gnark/frontend/schema"
 	sdk "github.com/cosmos/cosmos-sdk/types"
 )
 
@@ -77,6 +81,14 @@ func (p ReferenceAuditFieldProver) ProveAuditField(request AuditFieldProofReques
 	if err != nil {
 		return nil, err
 	}
+	schema, err := auditFieldWitnessSchema(circuitID)
+	if err != nil {
+		return nil, err
+	}
+	// R1CS includes the constant wire; the serialized public witness does not.
+	if r1cs == nil || r1cs.GetNbPublicVariables()-1 != schema.NbPublic || r1cs.GetNbSecretVariables() != schema.NbSecret {
+		return nil, fmt.Errorf("audit-field R1CS witness counts do not match local circuit schema")
+	}
 	provingKey, err := p.Artifacts.AuditFieldProvingKey(circuitID)
 	if err != nil {
 		return nil, err
@@ -98,9 +110,6 @@ func NewAuditFieldProofRequest(prepared *privacyaudit.Prepared, full witness.Wit
 	}
 	inputs := prepared.PublicInputs()
 	publicBytes := fieldBytes(inputs)
-	if err := validateWitnessPublicInputs(full, inputs); err != nil {
-		return nil, err
-	}
 	var encoded bytes.Buffer
 	if _, err := full.WriteTo(&encoded); err != nil {
 		return nil, fmt.Errorf("encode audit full witness: %w", err)
@@ -126,6 +135,9 @@ func NewAuditFieldProofRequest(prepared *privacyaudit.Prepared, full witness.Wit
 func DecodeAuditFieldProofWitness(request AuditFieldProofRequest) (witness.Witness, error) {
 	inputs, err := validateAuditFieldProofRequest(request)
 	if err != nil {
+		return nil, err
+	}
+	if err := validateAuditWitnessHeader(privacyzk.CircuitID(request.CircuitID), request.Witness); err != nil {
 		return nil, err
 	}
 	full, err := witness.New(ecc.BN254.ScalarField())
@@ -302,6 +314,42 @@ func validateAuditFieldProofRequest(request AuditFieldProofRequest) ([]auditfiel
 		result[i] = field
 	}
 	return result, nil
+}
+
+// Counts come from local fixed-size declarations, never from active batch counts
+// or untrusted witness headers. NewSchema does not compile the circuit.
+func auditFieldWitnessSchema(id privacyzk.CircuitID) (*schema.Schema, error) {
+	var circuit frontend.Circuit
+	switch id {
+	case privacyzk.CircuitDepositAuditField:
+		circuit = &privacycircuit.DepositAuditFieldV1{}
+	case privacyzk.CircuitSpendAuditField:
+		circuit = &privacycircuit.SpendAuditFieldV1{}
+	case privacyzk.CircuitJoinSplitAuditField:
+		circuit = &privacycircuit.JoinSplitAuditFieldV1{}
+	case privacyzk.CircuitBatchJoinSplitAuditField:
+		circuit = &privacycircuit.BatchJoinSplitAuditFieldV1{}
+	default:
+		return nil, fmt.Errorf("unsupported audit-field circuit")
+	}
+	return frontend.NewSchema(ecc.BN254.ScalarField(), circuit)
+}
+
+func validateAuditWitnessHeader(id privacyzk.CircuitID, encoded []byte) error {
+	if len(encoded) < 12 {
+		return fmt.Errorf("invalid audit full witness header")
+	}
+	schema, err := auditFieldWitnessSchema(id)
+	if err != nil {
+		return err
+	}
+	public := uint64(binary.BigEndian.Uint32(encoded[:4]))
+	secret := uint64(binary.BigEndian.Uint32(encoded[4:8]))
+	vector := uint64(binary.BigEndian.Uint32(encoded[8:12]))
+	if public != 23 || public != uint64(schema.NbPublic) || secret != uint64(schema.NbSecret) || vector != public+secret || uint64(len(encoded)) != 12+32*vector {
+		return fmt.Errorf("audit full witness counts or size do not match local circuit schema")
+	}
+	return nil
 }
 
 func validateWitnessPublicInputs(full witness.Witness, expected []auditfield.Field32) error {
