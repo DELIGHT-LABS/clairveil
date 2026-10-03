@@ -68,8 +68,8 @@ deleting it.
 
 ## 8. Legacy BatchJoinSplit16x32 reference
 
-The retained restartable multi-message batch/payroll code, V1 contract text,
-and fixtures are compatibility and regression references. The former
+The retained V1 contract text and fixtures are compatibility and regression
+references. The former
 `/v1/proofs/batch-transfer` route is not served by the current prover and is not
 a fallback endpoint. Current V2 uses `clairveil.privacy.v2.MsgBatchTransfer`
 and `POST /v2/prover/audit-field`. Do not use legacy fixture output as V2 audit

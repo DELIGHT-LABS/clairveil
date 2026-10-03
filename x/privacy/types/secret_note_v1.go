@@ -81,8 +81,12 @@ func ComputeSecretAssetIDV1(canonicalDenom string) privacycrypto.FieldValue {
 }
 
 // NewSecretNoteV1 constructs a wallet note from already-typed private
-// material. Randomness must come from the fixed-field wallet RNG; this
-// constructor intentionally does not accept legacy-integer compatibility values.
+// material. Callers must supply fresh, independent CSPRNG randomness with
+// sufficient entropy; canonical encoding and C/N nonzero checks cannot establish
+// entropy. Sample randomness independently for each new note; wallet spend/view
+// keys may be reused across notes. Do not reuse the same note secret material,
+// including its randomness, on another network. This constructor intentionally
+// does not accept legacy-integer compatibility values.
 func NewSecretNoteV1(
 	spendX, spendY, viewX, viewY privacycrypto.FieldValue,
 	amount amount.Amount128,
@@ -138,7 +142,9 @@ func (note SecretNoteV1) ValidateV1() error {
 // NewRandomSecretNoteV1 samples canonical Fr randomness directly into the
 // fixed transport. Rejection only depends on a fresh independent draw. It
 // additionally rejects the negligible C/N zero cases required for an active
-// note without exposing a legacy-integer fallback.
+// note without exposing a legacy-integer fallback. The caller must provide a
+// CSPRNG reader (normally crypto/rand.Reader) with fresh independent draws;
+// rejection sampling cannot make a predictable or reused stream secure.
 func NewRandomSecretNoteV1(
 	reader io.Reader,
 	spendX, spendY, viewX, viewY privacycrypto.FieldValue,

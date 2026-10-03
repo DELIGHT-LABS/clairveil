@@ -42,7 +42,7 @@ PI23 순서와 개수를 유지하며 `PublicAmount`는 uint128, `KeyEpoch`와 `
 
 `params_literals.go`는 80개 round constants와 9개 tag 객체(18 F32)를 BE32 literal로 저장한다. Accessor는 배열 복사본을 반환한다. Runtime에 상수 생성기나 임의 domain/AD 암호 API를 제공하지 않는다.
 
-Poseidon2는 t=3, rate=1, capacity=2, x^5, RF=8, RP=56이다. External matrix는 대각2/비대각1, internal matrix는 전체1에 대각 `(1,1,2)`를 더한 행렬이다. Round 0..3 및 60..63은 각각 상수3개, 나머지 round는 각각1개다. Public seed `Poseidon2-BN254[t=3,rF=8,rP=56,d=5]`의 LegacyKeccak256 hash를 먼저 구하고, 다음 hash부터 순차적으로 big-endian mod p하여 80개를 얻는다. pinned gnark 0.14.0 / gnark-crypto 0.19.2와 대응하며 공식 Grain 생성 상수라는 주장은 하지 않는다.
+Poseidon2는 t=3, rate=1, capacity=2, x^5, RF=8, RP=56이다. External matrix는 대각2/비대각1, internal matrix는 전체1에 대각 `(1,1,2)`를 더한 행렬이다. Round 0..3 및 60..63은 각각 상수3개, 나머지 round는 각각1개다. Public seed `Poseidon2-BN254[t=3,rF=8,rP=56,d=5]`의 LegacyKeccak256 hash를 먼저 구하고, 다음 hash부터 순차적으로 big-endian mod p하여 80개를 얻는다. 이 상수의 최초 고정 당시 의존성은 gnark `v0.14.0` / gnark-crypto `v0.19.2`였으며, 당시 gnark-crypto의 Keccak 기반 생성 절차에 대응한다. 현재 `go.mod` pin은 gnark `v0.16.3` / gnark-crypto `v0.21.0`이다. 의존성 갱신과 무관하게 이 패키지의 literal·hash·출력은 유지하며 공식 Grain 생성 상수라는 주장은 하지 않는다.
 
 80개 BE32 연결 SHA256: `798b5a6caa6424ba671230365e197d380a329f84eb153d750ddc03aaeebdb92d`.
 

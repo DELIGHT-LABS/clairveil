@@ -1,10 +1,14 @@
 # Clairveil Circuit Guide
 
-> Current runtime: `x/privacy/circuit/audit_field.go` and four audit-field descriptors use the development-only V2 identity. Each request binds its exact artifact hash and final PI23; see [Proverd HTTP API](clairveil-proverd-http-api.md#current-route). NoteV1/BatchJoinSplit relations below are legacy specifications, not live-route guidance.
+> Current runtime: `x/privacy/circuit/audit_circuits.go` and four audit-field descriptors use the development-only V2 identity. Each request binds its exact artifact hash and final PI23; see [Proverd HTTP API](clairveil-proverd-http-api.md#current-route). NoteV1/BatchJoinSplit relations below are legacy specifications, not live-route guidance.
 
 This document explains the retained inner NoteV1 relations that the audit-field wrappers build on and what those relations do not prove. The current external contract is the audit-field descriptor set and PI23 framing above. The intended readers are core chain developers, prover operators, JS/TS SDK developers, and security reviewers.
 
-The circuits use `gnark` + Groth16 + BN254. Circuit-internal hashing uses MiMC, and note ownership signatures are verified with the gnark twisted-Edwards EdDSA verifier.
+The circuits use `gnark` + Groth16 + BN254. Note relations and owner intent use MiMC; Suite 2 audit KDF/AE uses Poseidon2. Note ownership signatures use the gnark twisted-Edwards EdDSA verifier.
+
+Current Suite 2 uses fixed Poseidon2 constants expanded from a public seed with Keccak; it does not claim equivalence to the reference Grain-generated constants. SAFE initializes `[0, tag0, tag1]` with a tag occupying two Fr fields. Expert review must determine whether the reference analysis that maps a tag to one field for a BN254-sized field applies. The fixed-constant contract in `x/privacy/crypto/auditfield/CONTRACT.md` remains unchanged; these differences are not evidence of a successful attack.
+
+Review must cover KDF/AE, SAFE initialization, and authorization binding together. Owner intent is `MiMC(ownerDomain || T || CipherRoot0 || CipherRoot1)`, where `T = version || suite || kind || PI[0:21] || nonce`. Recovery/disclosure bytes are bound through `AuxHi/Lo`, derived from SHA-256 of canonical Aux. This binding does not prove recipient decryptability. Expert review remains incomplete; current Suite 2 outputs, constants, and encodings are retained. Any output-changing revision requires a suite/protocol version and coordinated native, circuit, KAT, envelope/SDK, and artifact updates; existing suite bytes must not acquire new semantics.
 
 Korean version: [clairveil-circuits-kr.md](clairveil-circuits-kr.md)
 
@@ -12,7 +16,7 @@ Korean version: [clairveil-circuits-kr.md](clairveil-circuits-kr.md)
 
 | File | Circuit | Usage |
 | --- | --- | --- |
-| `x/privacy/circuit/audit_field.go` | four audit-field wrappers | Current V2 descriptor/PI23 boundary for deposit, spend, 2x2, and 16x32 |
+| `x/privacy/circuit/audit_circuits.go` | four audit-field wrappers | Current V2 descriptor/PI23 boundary for deposit, spend, 2x2, and 16x32 |
 | `x/privacy/circuit/deposit.go` | `DepositCircuit` | Retained inner relation binding a transparent coin amount/asset to a shielded note commitment |
 | `x/privacy/circuit/spend.go` | `SpendCircuit` | Used when withdrawing a shielded note to a transparent account |
 | `x/privacy/circuit/joinsplit.go` | `JoinSplitCircuit` | Used by shielded transfer to turn 2 input notes into 2 output notes |
@@ -117,7 +121,7 @@ The `SpendIntentV2` public-input order is consensus-critical:
 1. The commitment computed from the secret note data is included in `MerkleRoot`.
 2. `Signature` is valid for `ReceiverSpendPubKey` and authenticates the chain domain, root, nullifier, amount, asset, recipient digest, and expiry in `SpendIntentV2`.
 3. The recipient digest is `SHA-256("clairveil.withdraw-recipient.v1" || u32be(len(raw_recipient_bytes)) || raw_recipient_bytes)`, split into two non-reduced big-endian 128-bit limbs. Leading-zero byte strings therefore cannot alias another recipient.
-4. `Nullifier = MiMC(Randomness, spend_pubkey_x, spend_pubkey_y)`.
+4. `Nullifier = MiMC(domain_field("clairveil.note-nullifier.v1"), commitment, Randomness, spend_pubkey_x, spend_pubkey_y)`.
 5. `Amount` fits the 128-bit shielded amount bound.
 6. Reusing the same note yields the same nullifier, which lets the keeper reject double spend.
 
@@ -189,7 +193,7 @@ The `TransferIntentV2` public-input order is consensus-critical:
 9. Audit/self-view full disclosure uses a non-zero blinding and is bound into `FullDisclosureDigest`.
 10. Ordered nullifiers, commitments, ciphertexts, view tags, all disclosure envelopes, and expiry are finalized before signing and are bound through the canonical payload digest. `creator`, proof bytes, fee, gas, memo, sequence, and tx signature are excluded so a relayer may replace only `creator`.
 
-The `DISCLOSURE-BLINDING-SEPARATION` invariant requires the following for recipient output `0`: enabled user blinding differs from `OutputRandomness[0]`; full blinding differs from `OutputRandomness[0]`; and full blinding differs from user blinding. Policy `all-private` canonicalizes user blinding to zero and gates off only the first relation. JoinSplit2x2 has no disabled output slot, and output `1` is an active change note without a disclosure witness. The production `JoinSplitCircuit`, shared native/prepared validator, and structured pre-sign boundary now enforce this exact contract at `99,775` constraints. Implementation of `DISCLOSURE-BLINDING-SEPARATION` is complete, and the security, protocol, chain-core, client-integration, and independent-publication-validation gates are closed; the resulting source is `PUBLICATION_READY_EXPERIMENTAL` but not production-release ready.
+The `DISCLOSURE-BLINDING-SEPARATION` invariant requires the following for recipient output `0`: enabled user blinding differs from `OutputRandomness[0]`; full blinding differs from `OutputRandomness[0]`; and full blinding differs from user blinding. Policy `all-private` canonicalizes user blinding to zero and gates off only the first relation. JoinSplit2x2 has no disabled output slot, and output `1` is an active change note without a disclosure witness. The retained `JoinSplitCircuit`, shared native/prepared validator, and structured pre-sign boundary enforce this exact contract. With gnark `v0.16.3`, the inner `JoinSplitCircuit` has `96,024` constraints (`96,014` without separation, plus `10`); this is not the active PI23 audit-field wrapper count. Implementation of `DISCLOSURE-BLINDING-SEPARATION` is complete, and the security, protocol, chain-core, client-integration, and independent-publication-validation gates are closed; the resulting source is `PUBLICATION_READY_EXPERIMENTAL` but not production-release ready.
 
 Transfer view tags are not separate `JoinSplitCircuit` public inputs. They are ordered public scan hints carried by `MsgTransfer` and events and are included in the canonical payload digest, but must still not be treated as note-ownership signals.
 
@@ -226,18 +230,19 @@ This means:
 
 ## 6. Artifacts And Maintenance
 
-`clairveil-setup` produces R1CS, proving-key and verifying-key files for each of `deposit`, `spend`, `joinsplit` and `batch-joinsplit-16x32-v1`, plus `privacy_zk_manifest.json` and `privacy_zk_checksums.env`. The manifest's ordered identity must match consensus; checksum environment variables cannot override it. Validators load required VKs, while provers lazily load selected R1CS/PK pairs. Generated binaries and secrets are not committed.
+`clairveil-setup --development` produces R1CS, proving-key and verifying-key files for all four V2 descriptors in `zk.AuditFieldCircuitIDs()`, plus `privacy_zk_manifest.json` and `privacy_zk_checksums.env`. The output directory must not already exist; the current command does not support selective legacy rotation. The manifest's ordered identity must match consensus; checksum environment variables cannot override it. Validators load required VKs, while provers lazily load selected R1CS/PK pairs. Generated binaries and secrets are not committed.
 
-Use the [operations guide](clairveil-operations-guide.md) for generation, strict preflight, selective development rotation and deployment. The [protocol contract](clairveil-batch-joinsplit-16x32.md) records artifact identity, compatibility and development hashes. These are development artifacts, not a formal trusted setup or signed production release.
+Use the [operations guide](clairveil-operations-guide.md) for generation, strict preflight and deployment. The [protocol contract](clairveil-batch-joinsplit-16x32.md) records artifact identity, compatibility and development hashes. These are development artifacts, not a formal trusted setup or signed production release.
 
 Circuit changes must also update proof builders/verifiers, affected proto/CLI/schema, conformance fixtures and release impact. Follow the [contributor checklist](../CONTRIBUTING.md) and [testing guide](clairveil-testing-guide.md), including shared native/prepared/structured-signer invariant tests.
 
 ## 7. Important Limits
 
 - The native `JoinSplitCircuit` remains fixed at 2 inputs and 2 outputs; `BatchJoinSplit16x32` is a separate 1..16 input / 1..32 output circuit and artifact.
-- Ciphertext delivery itself is not proven directly by the circuit; it is verified with digest binding and off-chain verification.
-- Production deployment still needs artifact signing, reproducible generation, and release provenance.
-- Proof verification is precharged by the keeper after cheap canonical Groth16 framing succeeds and before decoding, VK loading, or pairing work. Deposit, spend, and joinsplit each currently charge `1,000,000` gas per verification attempt; invalid cryptographic proofs still consume the full precharge, while malformed framing does not.
+- Mark receipt complete only after decryption, a commitment match against an authenticated, finalized on-chain output, and a wallet update. Aux byte binding or audit decryption alone does not guarantee recipient recovery.
+- Note randomness/readers and enabled disclosure blindings require independent CSPRNG input with sufficient entropy. Format, nonzero, and non-reuse checks do not prove entropy; retain the inactive user-disclosure zero sentinel.
+- Production MPC ceremony, artifact signing, and source→R1CS→PK/VK provenance remain unmet deployment requirements. Development setup or matching checksums do not establish audited-source equivalence. Circuit changes require a new bundle, manifest, and consensus identity; do not overwrite existing DB identity automatically. State-preserving identity migration remains separate, unfinished work.
+- The active V2 keeper checks message shape/byte bounds, then precharges `ComputeAuditGasV1` before full message validation and proof verification. Its `1,000,000` verify base is only one component; input/output counts, Aux/envelope bytes, projected state, tree writes, lookups, point validation, and root permutations also contribute. A later validation or proof failure does not refund that precharge.
 
 ## 8. BatchJoinSplit16x32
 

@@ -19,6 +19,10 @@ Current runtime integration은 V2 asset message, V2 audit configuration/key quer
 - direct withdraw와 relayed withdraw payload 흐름을 지원합니다.
 - prover를 브라우저 내 wasm으로 붙일지, local/remote companion prover로 붙일지 선택할 수 있게 추상화합니다.
 
+현재 V2 proof는 audit plaintext와 note 관계 및 Aux를 통한 recovery/disclosure bytes의 결속을 검증하지만, 수신자가 recovery ciphertext를 복호화할 수 있는지는 증명하지 않습니다. 체인 거래 성공이나 audit 복호화 성공만으로 수신 완료를 표시하지 말고 6절의 복호화, 출처가 인증된 on-chain commitment 대조, wallet 반영을 완료해야 합니다. 송신자가 복구 불가능한 ciphertext를 제공할 가능성은 남습니다.
+
+커스텀 note randomness, `NewRandomSecretNoteV1` reader, 활성 `PreparedBatchTransferOutput.UserDisclosureBlinding` / `FullDisclosureBlinding`은 충분한 entropy를 가진 CSPRNG에서 새 값을 독립적으로 생성해야 합니다. 공식 builder는 `crypto/rand.Reader`를 사용하며 canonical·nonzero·inequality·비재사용 검사는 entropy를 증명하지 않습니다. 비활성 user disclosure의 zero sentinel은 유지합니다. 낮은 entropy의 note 데이터에서 blinding을 유도하면 안 됩니다. 새 note마다 randomness와 활성 disclosure blinding을 새로 독립적으로 생성해야 하지만 wallet spend/view key는 여러 note에 재사용할 수 있습니다. Randomness를 포함한 동일 note의 비밀 데이터를 다른 network에 재사용하면 안 됩니다. 거래의 network binding은 note commitment/nullifier에 chain domain을 추가하지 않으며, 이를 변경하려면 별도 note-version migration이 필요합니다.
+
 ## 2. 네트워크 상수
 
 Clairveil standalone reference chain 기준 상수는 아래입니다.
@@ -191,7 +195,7 @@ x/privacy/client/sdk/scan/wallet.go
 4. zero-output withdrawal을 포함하여 summary를 event boundary로 취급합니다. Multi-output event는 `output_count`개의 output을 모두 모으고 그 event가 `has_more=false`에 도달하기 전에는 complete 처리하지 않습니다. `next_cursor` advance마다 summary를 검증하여 output-bearing event를 건너뛸 수 없게 합니다.
 5. `PrivacyScanV2` query, validation, decoding failure는 terminal입니다. Batch ciphertext가 조용히 누락될 수 있으므로 `ScanEvents`, `PrivacyEvents`, ABCI transaction/event search로 fallback하지 않습니다. Legacy fallback은 typed capability 자체를 구현하지 않은 환경에서만 허용됩니다.
 6. Transfer와 batch output에서는 local 2-byte view tag를 파생합니다. Ordered tag는 signed이지만 ownership 증거가 아닙니다. `view_tag`는 untrusted optimization이며, 안전한 기본값은 tag mismatch, missing tag, malformed tag에서도 full trial decrypt를 수행하는 것입니다. Mismatch를 건너뛰려면 recovery 또는 forced-rescan을 갖춘 명시적 fast-mode policy가 필요합니다.
-7. wallet root seed와 viewing key로 복호화를 시도하고 Go-compatible spend-key compatibility/recovery attempt를 유지합니다. 복호화에 성공한 note만 commitment와 nullifier를 함께 저장합니다.
+7. wallet root seed와 viewing key로 복호화를 시도하고 Go-compatible spend-key compatibility/recovery attempt를 유지합니다. 복호화한 note의 commitment를 재계산하고 출처가 인증된 확정 on-chain output과 정확히 일치하는지 확인한 뒤에만 note와 nullifier를 저장하고 수신 완료로 표시합니다. Chain data source가 해당 output의 출처를 인증해야 하며 로컬 복호화만으로 체인 출처가 입증되지는 않습니다.
 8. `CheckNullifiers`로 spent 상태를 갱신하고 요청당 1000개로 chunk합니다. Batch path를 쓸 수 없을 때만 `CheckNullifier`를 사용합니다.
 9. note update와 함께 결과 full cursor, output height, global sequence, output index, tx hash를 atomically 저장하여 rollback/reorg에 대응합니다.
 

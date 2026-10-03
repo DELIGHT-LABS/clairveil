@@ -21,6 +21,10 @@ A web wallet should ultimately provide the following privacy features.
 - Support direct withdraw and relayed withdraw payload flows.
 - Abstract whether proving uses browser WASM, a local companion prover, or a remote companion prover.
 
+Current V2 proofs bind audit plaintext to the note relation and bind recovery/disclosure bytes through Aux, but do not prove that the recipient can decrypt the recovery ciphertext. Chain transaction success or audit decryption success is insufficient for recipient receipt; use the decrypt, authenticated on-chain commitment match, and wallet-update steps in section 6. A sender can still provide an unrecoverable ciphertext.
+
+Custom note randomness, `NewRandomSecretNoteV1` readers, and enabled `PreparedBatchTransferOutput.UserDisclosureBlinding` / `FullDisclosureBlinding` must use fresh, independent CSPRNG draws with sufficient entropy. Official builders use `crypto/rand.Reader`; canonical, nonzero, inequality, and non-reuse checks do not prove entropy. Keep the inactive user-disclosure zero sentinel. Never derive blindings from low-entropy note data. Generate fresh, independent randomness and enabled disclosure blindings for each new note; wallet spend/view keys may be reused across notes. Do not reuse the same note secret material, including its randomness, on another network. Transaction network binding does not add a chain domain to the note commitment/nullifier; changing that requires a separate note-version migration.
+
 ## 2. Network Constants
 
 The Clairveil standalone reference chain constants are:
@@ -193,7 +197,7 @@ The preferred scan flow is `PrivacyScanV2` (the typed `PrivacyScan` query), not 
 4. Treat summaries as event boundaries, including zero-output withdrawals. Do not mark a multi-output event complete until all `output_count` outputs have been collected and that event has reached `has_more=false`; validate every `next_cursor` advance against the summaries so it cannot skip an output-bearing event.
 5. A `PrivacyScanV2` query, validation, or decoding failure is terminal: do not fall back to `ScanEvents`, `PrivacyEvents`, or ABCI transaction/event search, because those paths can silently omit batch ciphertexts. Legacy fallback is only for an environment that does not implement the typed capability at all.
 6. For transfer and batch outputs, derive the local 2-byte view tag. The ordered tag is signed but is not ownership evidence: `view_tag` is an untrusted optimization, and the safe default performs full trial decrypt even on a mismatch, missing tag, or malformed tag. Skipping mismatches requires an explicit fast-mode policy with recovery or forced-rescan support.
-7. Try decryption with the wallet root seed and viewing key; retain the Go-compatible spend-key compatibility/recovery attempt. Store only successfully decrypted notes, with their commitment and nullifier.
+7. Try decryption with the wallet root seed and viewing key; retain the Go-compatible spend-key compatibility/recovery attempt. Recompute the decrypted note commitment and require an exact match with an authenticated, finalized on-chain output before storing the note and nullifier or marking receipt complete. The chain-data source must authenticate that output; local decryption alone does not establish chain provenance.
 8. Refresh spent state with `CheckNullifiers`, chunked to 1000 nullifiers per request; use `CheckNullifier` only when the batch path is unavailable.
 9. Atomically store the resulting full cursor with note updates, plus output height, global sequence, output index, and tx hash for rollback/reorg handling.
 

@@ -90,7 +90,11 @@ flowchart LR
 
 ## 7. Residual Risk
 
-- Groth16 artifact provenance and trusted setup ceremony are outside this repo's current security boundary. Downstream production should define artifact release, signing, reproducibility, and audit process.
+- 현재 V2 proof의 audit plaintext/note 관계 및 Aux bytes 결속은 수신자 recovery ciphertext의 복호화 가능성을 보장하지 않습니다. 수신 완료는 수신자가 복호화한 note의 commitment를 출처가 인증된 확정 on-chain output과 대조하고 wallet에 반영한 뒤에만 표시합니다. 체인 거래 성공이나 audit 복호화 성공만으로 이 조건을 대체할 수 없습니다.
+- 커스텀 note randomness/reader와 활성 user/full disclosure blinding에는 충분한 entropy의 독립적인 CSPRNG 입력이 필요합니다. 형식·nonzero·inequality·비재사용 검사는 entropy를 입증하지 않으며 비활성 user disclosure의 zero sentinel은 유지합니다. Note secret/randomness를 network 사이에 재사용하면 안 됩니다. 거래의 network binding과 달리 note commitment/nullifier에는 chain domain이 없으며 변경에는 별도 note-version migration이 필요합니다.
+- Suite 2의 Keccak 유도 Poseidon2 상수와 두 field tag를 쓰는 SAFE 초기화는 전문 암호 검토가 미완료입니다. 차이 자체가 공격 성공의 증거는 아니며 기존 단위 테스트도 보안 분석을 대신하지 않습니다. 정확한 검토·version 경계는 [회로 가이드](clairveil-circuits-kr.md)에 있습니다.
+- 회로 변경으로 R1CS/PK/VK가 바뀌면 bundle·manifest·consensus identity를 함께 갱신해야 합니다. 기존 상태의 identity를 보존하며 전환하는 절차는 미완료이며 `audit_upgrade.go`의 PreBlocker 연결은 identity rotation 구현이 아닙니다. DB identity를 자동 덮어쓰지 말고 기존 체인 전환은 별도 합의된 migration을 요구합니다.
+- Production MPC ceremony와 source→R1CS→PK/VK provenance 검증은 미완료 배포 조건입니다. `clairveil-setup --development`의 single-party setup과 manifest checksum 일치는 이를 대신하거나 audited-source 동등성을 증명하지 않습니다.
 - BatchJoinSplit16x32를 포함해 repo가 생성하는 artifact는 development 전용이며 formal trusted setup, production artifact release, external audit를 수행하지 않았습니다.
 - `clairveil-proverd` is a reference service. Remote production deployment still needs TLS termination, mandatory authentication, rate limits, abuse monitoring, and secret management.
 - Local wallet files and prepared payloads are plaintext JSON with restrictive file permissions. This is acceptable for reference CLI/development, but production wallets should encrypt at rest.

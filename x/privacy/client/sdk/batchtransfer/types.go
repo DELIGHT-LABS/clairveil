@@ -107,8 +107,13 @@ type PreparedBatchTransferOutput struct {
 	PrivacyPolicy          uint32                          `json:"privacy_policy"`
 	DisclosureMode         privacytypes.UserDisclosureMode `json:"disclosure_mode"`
 	DisclosureTargetPubKey []byte                          `json:"disclosure_target_pubkey,omitempty"`
-	UserDisclosureBlinding privacycrypto.FieldValue        `json:"user_disclosure_blinding"`
-	FullDisclosureBlinding privacycrypto.FieldValue        `json:"full_disclosure_blinding"`
+	// UserDisclosureBlinding must be fresh independent CSPRNG output when enabled.
+	// Canonical/nonzero/non-reuse checks cannot establish entropy. Keep the zero
+	// sentinel for inactive user disclosure.
+	UserDisclosureBlinding privacycrypto.FieldValue `json:"user_disclosure_blinding"`
+	// FullDisclosureBlinding must be fresh CSPRNG output, independent of note
+	// randomness and user/other disclosure blindings. Validation cannot establish entropy.
+	FullDisclosureBlinding privacycrypto.FieldValue `json:"full_disclosure_blinding"`
 }
 
 type PreparedBatchTransfer struct {

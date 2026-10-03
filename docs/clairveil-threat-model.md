@@ -92,7 +92,11 @@ flowchart LR
 
 ## 7. Residual Risk
 
-- Groth16 artifact provenance and trusted setup ceremony are outside this repo's current security boundary. Downstream production should define artifact release, signing, reproducibility, and audit process.
+- Current V2 audit plaintext/note relations and Aux byte binding do not guarantee recipient recovery-ciphertext decryptability. Mark receipt complete only after recipient decryption, an exact commitment match against an authenticated, finalized on-chain output, and a wallet update. Chain transaction success or audit decryption success cannot substitute for those steps.
+- Custom note randomness/readers and enabled user/full disclosure blindings require independent CSPRNG input with sufficient entropy. Format, nonzero, inequality, and non-reuse checks cannot establish entropy; keep the inactive user-disclosure zero sentinel. Do not reuse note secrets/randomness across networks. Unlike transaction network binding, note commitments/nullifiers have no chain domain; changing that requires a separate note-version migration.
+- Expert cryptographic review of Suite 2's Keccak-derived Poseidon2 constants and two-field SAFE initialization tag remains incomplete. These differences alone are not evidence of a successful attack, and unit tests do not replace security analysis. See the [circuit guide](clairveil-circuits.md) for the review and version boundaries.
+- A circuit change that changes R1CS/PK/VK requires a new bundle, manifest, and consensus identity together. A transition preserving existing state is not implemented; the PreBlocker hook in `audit_upgrade.go` is not identity rotation. Do not overwrite DB identity automatically; existing chains require a separately agreed migration.
+- Production MPC ceremony and source→R1CS→PK/VK provenance verification remain unmet deployment requirements. The single-party `clairveil-setup --development` flow and matching manifest checksums neither replace them nor establish audited-source equivalence.
 - Repository-generated artifacts, including BatchJoinSplit16x32, are development-only; no formal trusted setup, production artifact release, or external audit has been performed.
 - `clairveil-proverd` is a reference service. Remote production deployment still needs TLS termination, mandatory authentication, rate limits, abuse monitoring, and secret management.
 - Local wallet files and prepared payloads are plaintext JSON with restrictive file permissions. This is acceptable for reference CLI/development, but production wallets should encrypt at rest.

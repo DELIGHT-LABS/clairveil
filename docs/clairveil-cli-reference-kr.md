@@ -390,7 +390,7 @@ clairveild tx privacy relay-withdraw out/withdraw-payload.json \
 
 Summary가 resolved absolute expiry와 chain ID를 출력하며 relay artifact는 같은 expiry를 `message.expires_at_unix`에 저장합니다. 해당 second 이상에서는 제출이 실패하고 relayer는 연장할 수 없습니다. Relay artifact에는 final message/proof·public input·artifact hash가 들어가며 private proving witness는 포함되지 않습니다. `relay-withdraw`는 1 MiB 이하 regular file만 읽습니다. Proving request에는 여전히 private witness가 포함되며 production wallet은 암호화 저장과 만료/삭제 정책을 가져야 합니다.
 
-현재 CLI handoff version은 transfer payload `v5`, transfer proof/prover contract `v2`, withdraw prover/final payload와 proof/prover/relay contract `v2`, disclosure plaintext/query `privacy-fixed-v2`입니다. Legacy file은 다시 생성합니다.
+현재 파일 version은 withdraw relay의 `audit-withdraw-v2`, batch 준비의 `batch-transfer-audit-v2-payload-v1`, batch proof artifact의 `batch-transfer-audit-v2-proof-v1`입니다. 과거 transfer payload `v5`와 operation별 prover contract는 보존 legacy 형식이며 현재 V2 명령용 파일은 다시 생성합니다.
 
 ## 9. Query
 

@@ -392,7 +392,7 @@ clairveild tx privacy relay-withdraw out/withdraw-payload.json \
 
 The summary prints the resolved absolute expiry and chain ID; the relay artifact stores that expiry at `message.expires_at_unix`. Submission at or after that second fails; the relayer cannot extend it. The relay artifact contains the final message/proof, public inputs, and artifact hash, not the private proving witness. `relay-withdraw` accepts only a regular file up to 1 MiB. Proving requests still contain private witness material; production wallets need encrypted storage and expiry/deletion policy.
 
-Current CLI handoff versions are transfer payload `v5`, transfer proof/prover contract `v2`, withdraw prover/final payload and proof/prover/relay contract `v2`, and disclosure plaintext/query `privacy-fixed-v2`. Regenerate legacy files.
+Current file versions are `audit-withdraw-v2` for withdraw relay, `batch-transfer-audit-v2-payload-v1` for batch preparation, and `batch-transfer-audit-v2-proof-v1` for batch proof artifacts. The older transfer payload `v5` and per-operation prover contracts are retained legacy formats; regenerate legacy files for the current V2 commands.
 
 ## 9. Query
 

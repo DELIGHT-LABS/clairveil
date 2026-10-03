@@ -1,16 +1,20 @@
 # Clairveil 회로 설명
 
-> 현재 runtime: `x/privacy/circuit/audit_field.go`와 네 audit-field descriptor가 development-only V2 identity를 사용합니다. 각 request는 exact artifact hash와 final PI23을 bind하며 [Proverd HTTP API](clairveil-proverd-http-api-kr.md#현재-route)를 참고합니다. 아래 NoteV1/BatchJoinSplit relation은 live-route 안내가 아닌 legacy specification입니다.
+> 현재 runtime: `x/privacy/circuit/audit_circuits.go`와 네 audit-field descriptor가 development-only V2 identity를 사용합니다. 각 request는 exact artifact hash와 final PI23을 bind하며 [Proverd HTTP API](clairveil-proverd-http-api-kr.md#현재-route)를 참고합니다. 아래 NoteV1/BatchJoinSplit relation은 live-route 안내가 아닌 legacy specification입니다.
 
 이 문서는 audit-field wrapper가 사용하는 보존 inner NoteV1 relation이 무엇을 증명하고 증명하지 않는지 설명합니다. Current external contract는 위 audit-field descriptor set과 PI23 framing입니다. 대상 독자는 core chain 개발자, prover 운영자, JS/TS SDK 개발자, 보안 리뷰어입니다.
 
-회로는 `gnark` + Groth16 + BN254를 사용합니다. Hash는 circuit 내부에서 MiMC를 사용하고, note 소유권 서명 검증에는 gnark twisted Edwards EdDSA verifier를 사용합니다.
+회로는 `gnark` + Groth16 + BN254를 사용합니다. Note 관계와 owner intent는 MiMC를, Suite 2 audit KDF/AE는 Poseidon2를 사용하며 note 소유권 서명은 gnark twisted-Edwards EdDSA verifier로 검증합니다.
+
+현재 Suite 2는 공개 seed를 Keccak으로 전개한 고정 Poseidon2 상수를 사용하며 참조 Grain 생성 상수와 동일하다고 주장하지 않습니다. SAFE 초기화는 `[0, tag0, tag1]`로 두 Fr에 tag를 배치하므로 BN254 크기의 field에서 tag를 한 field로 변환하는 참조 분석을 그대로 적용할 수 있는지는 전문 암호 검토가 필요합니다. `x/privacy/crypto/auditfield/CONTRACT.md`의 고정 상수 계약을 유지하며 이 차이는 현재 공격 성공을 입증한 결과가 아닙니다.
+
+검토 대상에는 KDF/AE, SAFE 초기화, 승인 결속이 함께 포함됩니다. Owner intent는 `MiMC(ownerDomain || T || CipherRoot0 || CipherRoot1)`이며 `T = version || suite || kind || PI[0:21] || nonce`입니다. Recovery/disclosure bytes는 canonical Aux의 SHA-256을 통한 `AuxHi/Lo`로 결속됩니다. 이 결속은 수신자의 복호화 가능성을 증명하지 않습니다. 전문 검토는 미완료이며 현재 Suite 2 출력·상수·인코딩은 유지합니다. 검토 후 출력이 바뀌면 suite/protocol version과 native·회로·KAT·envelope/SDK·artifact를 함께 갱신해야 하며 기존 suite bytes에 새 의미를 부여하면 안 됩니다.
 
 ## 1. 회로 파일
 
 | 파일                             | 회로               | 사용처                                                                |
 | -------------------------------- | ------------------ | --------------------------------------------------------------------- |
-| `x/privacy/circuit/audit_field.go` | four audit-field wrappers | deposit, spend, 2x2, 16x32의 current V2 descriptor/PI23 boundary |
+| `x/privacy/circuit/audit_circuits.go` | four audit-field wrappers | deposit, spend, 2x2, 16x32의 current V2 descriptor/PI23 boundary |
 | `x/privacy/circuit/deposit.go`   | `DepositCircuit`   | transparent coin amount/asset을 shielded note commitment에 binding하는 보존 inner relation |
 | `x/privacy/circuit/spend.go`     | `SpendCircuit`     | shielded note를 transparent account로 withdraw할 때 사용              |
 | `x/privacy/circuit/joinsplit.go` | `JoinSplitCircuit` | shielded transfer에서 input note 2개를 output note 2개로 바꿀 때 사용 |
@@ -115,7 +119,7 @@ Domain label 파생과 정확한 argument 순서는 [BatchJoinSplit16x32 계약]
 1. secret note data로 계산한 commitment가 `MerkleRoot` 안에 포함됩니다.
 2. `Signature`가 `ReceiverSpendPubKey`에 대해 유효하고 `SpendIntentV2`의 chain domain, root, nullifier, amount, asset, recipient digest, expiry를 인증합니다.
 3. Recipient digest는 `SHA-256("clairveil.withdraw-recipient.v1" || u32be(len(raw_recipient_bytes)) || raw_recipient_bytes)`이며 field reduction 없이 big-endian 128-bit limb 두 개로 나눕니다. 따라서 leading-zero byte string이 다른 recipient와 alias되지 않습니다.
-4. `Nullifier = MiMC(Randomness, spend_pubkey_x, spend_pubkey_y)`입니다.
+4. `Nullifier = MiMC(domain_field("clairveil.note-nullifier.v1"), commitment, Randomness, spend_pubkey_x, spend_pubkey_y)`입니다.
 5. `Amount`가 128-bit shielded amount bound 안에 있습니다.
 6. 즉 같은 note를 다시 쓰면 같은 nullifier가 나오고 keeper가 재사용을 거부할 수 있습니다.
 
@@ -187,7 +191,7 @@ outputs = 2
 9. audit/self-view full disclosure는 non-zero blinding을 사용하고 `FullDisclosureDigest`에 묶입니다.
 10. Ordered nullifier, commitment, ciphertext, view tag, 모든 disclosure envelope, expiry는 서명 전에 확정되고 canonical payload digest를 통해 묶입니다. Relayer가 `creator`만 바꿀 수 있도록 `creator`, proof bytes, fee, gas, memo, sequence, tx signature는 제외됩니다.
 
-`DISCLOSURE-BLINDING-SEPARATION` invariant는 recipient output `0`에 다음 조건을 요구합니다. Enabled user blinding은 `OutputRandomness[0]`과 달라야 하고, full blinding은 `OutputRandomness[0]` 및 user blinding과 각각 달라야 합니다. Policy `all-private`는 user blinding을 zero로 canonicalize하고 첫 번째 관계만 gate off합니다. JoinSplit2x2에는 disabled output slot이 없고 output `1`은 disclosure witness가 없는 active change note입니다. Production `JoinSplitCircuit`, shared native/prepared validator와 structured pre-sign boundary가 이 exact contract를 `99,775` constraints로 강제합니다. `DISCLOSURE-BLINDING-SEPARATION` 구현과 security, protocol, chain-core, client-integration, 독립 공개 검증 gate는 완료됐으며 source는 `PUBLICATION_READY_EXPERIMENTAL`이지만 production-release ready는 아닙니다.
+`DISCLOSURE-BLINDING-SEPARATION` invariant는 recipient output `0`에 다음 조건을 요구합니다. Enabled user blinding은 `OutputRandomness[0]`과 달라야 하고, full blinding은 `OutputRandomness[0]` 및 user blinding과 각각 달라야 합니다. Policy `all-private`는 user blinding을 zero로 canonicalize하고 첫 번째 관계만 gate off합니다. JoinSplit2x2에는 disabled output slot이 없고 output `1`은 disclosure witness가 없는 active change note입니다. 보존된 `JoinSplitCircuit`, shared native/prepared validator와 structured pre-sign boundary가 이 exact contract를 강제합니다. gnark `v0.16.3`에서 inner `JoinSplitCircuit`의 제약 수는 `96,024`개(separation 없는 `96,014`개 + `10`개)이며, 활성 PI23 audit-field wrapper의 제약 수와는 다릅니다. `DISCLOSURE-BLINDING-SEPARATION` 구현과 security, protocol, chain-core, client-integration, 독립 공개 검증 gate는 완료됐으며 source는 `PUBLICATION_READY_EXPERIMENTAL`이지만 production-release ready는 아닙니다.
 
 Transfer view tag는 별도 `JoinSplitCircuit` public input은 아니지만 ordered canonical payload digest에는 포함됩니다. `MsgTransfer`와 event에 실리는 public scan hint이며 note ownership signal로 취급하면 안 됩니다.
 
@@ -224,18 +228,19 @@ transfer는 mandatory audit disclosure를 항상 포함해야 합니다. 회로�
 
 ## 6. Artifact와 유지보수
 
-`clairveil-setup`은 `deposit`, `spend`, `joinsplit`, `batch-joinsplit-16x32-v1` 각각의 R1CS, proving key, verifying key와 `privacy_zk_manifest.json`, `privacy_zk_checksums.env`를 생성합니다. Manifest의 순서 있는 identity는 consensus와 같아야 하며 checksum 환경변수로 덮어쓸 수 없습니다. Validator는 필요한 VK를, prover는 선택한 R1CS/PK pair를 lazy load합니다. 생성한 binary와 secret은 commit하지 않습니다.
+`clairveil-setup --development`는 `zk.AuditFieldCircuitIDs()`의 네 V2 descriptor 전체의 R1CS, proving key, verifying key와 `privacy_zk_manifest.json`, `privacy_zk_checksums.env`를 생성합니다. Output directory는 기존에 존재하면 안 되며 현재 명령은 legacy 선택 회전을 지원하지 않습니다. Manifest의 순서 있는 identity는 consensus와 같아야 하며 checksum 환경변수로 덮어쓸 수 없습니다. Validator는 필요한 VK를, prover는 선택한 R1CS/PK pair를 lazy load합니다. 생성한 binary와 secret은 commit하지 않습니다.
 
-생성, strict preflight, 선택적 development rotation과 배포는 [운영 가이드](clairveil-operations-guide-kr.md)를 따릅니다. Artifact identity, compatibility, development hash는 [프로토콜 계약](clairveil-batch-joinsplit-16x32-kr.md)에 있습니다. Development artifact는 formal trusted setup이나 signed production release가 아닙니다.
+생성, strict preflight와 배포는 [운영 가이드](clairveil-operations-guide-kr.md)를 따릅니다. Artifact identity, compatibility, development hash는 [프로토콜 계약](clairveil-batch-joinsplit-16x32-kr.md)에 있습니다. Development artifact는 formal trusted setup이나 signed production release가 아닙니다.
 
 회로 변경 시 proof builder/verifier, 영향받는 proto/CLI/schema, conformance fixture, release 영향도 함께 갱신합니다. [기여 체크리스트](../CONTRIBUTING-kr.md)와 [테스트 가이드](clairveil-testing-guide-kr.md)를 따르고 shared native/prepared/structured-signer invariant test도 실행합니다.
 
 ## 7. 주의할 한계
 
 - Native `JoinSplitCircuit`은 fixed 2-input/2-output 모델을 유지하고, `BatchJoinSplit16x32`는 별도 1..16-input/1..32-output 회로와 artifact입니다.
-- ciphertext delivery 자체는 회로가 직접 증명하지 않고 digest binding과 off-chain verification으로 검증합니다.
-- production 배포에서는 artifact signing, reproducible generation, release provenance가 추가로 필요합니다.
-- Keeper는 cheap canonical Groth16 framing이 통과한 뒤 decode, VK load, pairing 전에 proof verification gas를 precharge합니다. Deposit/spend/joinsplit은 현재 attempt당 각각 `1,000,000` gas를 charge합니다. Cryptographically invalid proof도 full precharge를 소비하고 malformed framing은 소비하지 않습니다.
+- 수신 완료는 복호화한 note의 commitment를 출처가 인증된 확정 on-chain output과 대조하고 wallet에 반영한 뒤에만 표시합니다. Aux bytes 결속이나 audit 복호화 성공만으로 recipient recovery를 보장하지 않습니다.
+- Note randomness/reader와 활성 disclosure blinding은 충분한 entropy의 독립적인 CSPRNG 입력을 요구합니다. 형식·nonzero·비재사용 검사는 entropy를 증명하지 않으며 비활성 user disclosure의 zero sentinel은 유지합니다.
+- Production MPC ceremony, artifact signing과 source→R1CS→PK/VK provenance는 미완료 배포 조건입니다. Development setup이나 checksum 일치는 audited-source 동등성을 증명하지 않습니다. 회로 변경에는 새 bundle·manifest·consensus identity가 필요하며 기존 DB의 identity를 자동 덮어쓰지 않습니다. 상태를 보존하는 identity migration은 별도 미완료 과제입니다.
+- 활성 V2 keeper는 message shape/byte bound를 검사한 뒤 전체 message validation과 proof verification 전에 `ComputeAuditGasV1` gas를 precharge합니다. `1,000,000` verify base 외에도 input/output 수, Aux/envelope bytes, projected state, tree write, lookup, point validation, root permutation 비용을 합산합니다. 이후 validation이나 proof가 실패해도 precharge는 반환하지 않습니다.
 
 ## 8. BatchJoinSplit16x32
 
