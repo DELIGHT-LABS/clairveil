@@ -51,6 +51,8 @@ resumes its atomic original-tx/result cache, verifies and decrypts the collected
 messages, and reports collection completeness separately from lineage
 completeness. See the [CLI reference](clairveil-cli-reference.md#collect-and-verify-audit-provenance).
 
+For `clairveil-proverd`, the default `127.0.0.1:8080` bind permits an empty bearer token. Other binds require `CLAIRVEIL_PRIVACY_PROVER_BEARER_TOKEN` unless they are also literal loopback IPs; whitespace-only tokens are rejected. With a token configured, health/readiness/metrics probes also need `Authorization: Bearer <token>`. Docker Compose requires the token and supplies it to its healthcheck. See [prover operations](clairveil-operations-guide.md#6-prover-operations).
+
 ## Verification
 
 ```bash

@@ -41,7 +41,7 @@ flowchart LR
 | ZK proving/verifying artifacts | Trust base for proof generation/verification | Consensus pins circuit set, VK hashes, and public-input schema digests; local verifier identity must match before startup/readiness |
 | On-chain privacy state | commitments, historical roots, nullifiers, indexed privacy events | Keeper performs canonical field validation, nullifier replay checks, and Merkle capacity/corrupt-state guards |
 | Audit epoch private keys | Can decrypt the V2 envelopes addressed to their epochs | Private-key custody is downstream responsibility; repo accepts public key/PoP configuration and provides external provenance verification |
-| Prover bearer token | Access control for remote proof API | Provides env-var based optional bearer auth; production auth policy is downstream responsibility |
+| Prover bearer token | Access control for remote proof API | Requires an env-var bearer token except for literal loopback IP binds; production auth policy remains downstream responsibility |
 
 ## 4. Trust Boundary
 
@@ -49,7 +49,7 @@ flowchart LR
 | --- | --- | --- |
 | Wallet/CLI to chain tx | malformed proof/point/signature, duplicate or reused nullifier/commitment, wrong root/chain/expiry/recipient/output/disclosure | canonical decoders, local/global uniqueness checks, historical-root recomputation, `TransferIntentV2`/`SpendIntentV2`, gas-precharged Groth16 verification |
 | Query client to chain | invalid hex, missing commitment, corrupted tree state, malformed scan cursor/nullifier batch | query validation, `Internal` error for invalid Merkle state, bounded event pagination, cursor projection versioning |
-| Wallet to prover | oversized JSON, stale/tampered authority-equivalent witness payload, endpoint correlation | payload/proof hash validation, body limit, optional bearer auth, single endpoint/no failover by default; failover requires explicit opt-in |
+| Wallet to prover | oversized JSON, stale/tampered authority-equivalent witness payload, endpoint correlation | payload/proof hash validation, body limit, bearer auth required except for literal loopback IP binds, single endpoint/no failover by default; failover requires explicit opt-in |
 | Prover/validator to artifact files | missing/tampered/stale R1CS/PK/VK | exact consensus identity comparison; validators require VK only, provers lazily load R1CS/PK; environment checksums cannot override identity |
 | Restore/migration to Merkle state | partial `MerkleNode/*`, missing leaf, oversized rebuild | fixed-capacity guard, missing leaf/node explicit failure, `docs/clairveil-operations-guide.md#5-merkle-restore-validation` requiring sampled path verification |
 | Downstream chain integration | wrong public initial audit key/PoP, wrong denom/prefix, missing V1/V2 query routes, custom policy conflict | integration guide, reference app, conformance fixture, walkthrough |
@@ -70,7 +70,7 @@ flowchart LR
 | Dictionary-attack a small disclosure space or violate disclosure/note secret separation | Recover metadata offline or create later linkability | versioned plaintext carries CSPRNG blindings; `DISCLOSURE-BLINDING-SEPARATION` V1 defines per-slot user-vs-note, full-vs-note, and full-vs-user inequalities plus exact sentinels; production circuit/native/prepared/structured pre-sign validation rejects `DBS_*` vectors | Wallets verify after decryption and before signing/proving; pin the rotated JoinSplit VK identity and discard old proof jobs (implementation of `DISCLOSURE-BLINDING-SEPARATION` is complete) |
 | Expose sender self-view target pubkey | Observers can cluster sender transactions | self-view events omit the target pubkey and store only digest/payload | Do not add static sender disclosure pubkeys to downstream event/indexer schemas |
 | Treat view tag mismatch as authoritative | Wallet may miss an owned note if a tx/event carries a tag whose exact bytes are authenticated but whose ownership derivation is not circuit-constrained | SDK safe default full-decrypts on tag mismatch and only allows skip behavior as explicit fast mode | Web/mobile wallets must keep recovery/rescan support before enabling any skip-on-mismatch mode |
-| Expose remote prover without auth/rate limit | DoS, cost abuse, metadata leakage | sample service supports body limits, read timeouts, optional bearer auth | Put remote prover behind TLS, mandatory auth, network ACL, quota/rate limit, monitoring |
+| Expose remote prover without auth/rate limit | DoS, cost abuse, metadata leakage | sample service supports body limits, read timeouts, bearer auth required except for literal loopback IP binds | Put remote prover behind TLS, mandatory auth, network ACL, quota/rate limit, monitoring |
 | Remote prover learns proof payload data | Privacy metadata exposure to prover operator | architecture keeps proof generation separable but payload is still sensitive | Prefer local prover for high privacy, or treat remote prover as a trusted service with contractual/logging controls |
 | Tamper or substitute ZK artifacts | Consensus split or attacker-controlled verifier/prover setup | genesis/state pins exact ordered descriptors, VK SHA-256, and public-input schema SHA-256; mismatch blocks startup/readiness | Also use signed releases and reproducible generation/provenance policy |
 | Compromise an audit epoch private key | Envelopes for that retained epoch become readable by attacker | repo does not custody production private keys | Use HSM/KMS or equivalent, least privilege, governance rotation, break-glass, audit logs |
@@ -87,7 +87,7 @@ flowchart LR
 - `x/privacy/client/sdk/scan/service.go`: treats view tags as non-authoritative scan hints and supports cursor/batch query fallback.
 - `x/privacy/client/sdk/withdraw/prover_payload.go`: validates withdraw prover payload metadata, asset denom/hash, recipient bytes, expiry, and payload hash.
 - `x/privacy/client/sdk/disclosure/disclosure.go`: recomputes disclosure digest and verifies asset denom against asset id.
-- `x/privacy/client/sdk/proverservice/service.go`: provides reference HTTP service with health/readiness, optional bearer auth, request body limit, and server timeouts.
+- `x/privacy/client/sdk/proverservice/service.go`: provides a reference HTTP service with health/readiness, bearer auth (an empty token is allowed only for literal loopback IP binds), request body limits, and server timeouts.
 - `x/privacy/zk/identity.go`, `manifest.go`, and `schema.go`: compare local VK-only verifier identity to consensus and pin exact public-input schemas.
 
 ## 7. Residual Risk

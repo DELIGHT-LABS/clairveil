@@ -30,12 +30,13 @@ func main() {
 	flag.Int64Var(&config.MaxRequestBytes, "max-request-bytes", config.MaxRequestBytes, "maximum accepted JSON request body size in bytes (must be positive)")
 	flag.Parse()
 
+	config.BearerToken = os.Getenv(privacyproverservice.BearerTokenEnv)
 	if err := config.Validate(); err != nil {
 		fmt.Fprintf(os.Stderr, "invalid clairveil-proverd configuration: %v\n", err)
 		os.Exit(1)
 	}
 
-	bearerToken := strings.TrimSpace(os.Getenv(privacyproverservice.BearerTokenEnv))
+	bearerToken := strings.TrimSpace(config.BearerToken)
 	artifactDir := strings.TrimSpace(os.Getenv(privacyzk.ZKArtifactDirEnv))
 	if artifactDir == "" {
 		fmt.Fprintln(os.Stderr, "CLAIRVEIL_PRIVACY_ZK_ARTIFACT_DIR is required for the audit-field V2 runtime")

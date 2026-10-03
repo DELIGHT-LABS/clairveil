@@ -484,7 +484,7 @@ clairveil-proverd \
 
 Remote production profile은 [clairveil-operations-guide-kr.md](clairveil-operations-guide-kr.md#6-prover-운영)를 따릅니다.
 
-`clairveil-proverd`는 audit-field V2만 제공하며 artifact directory가 필요합니다. local VK/public-input schema hash를 runtime `CircuitSetIdentity`와 비교하고 checksum env로 override할 수 없습니다. Validator는 VK만 필요하고 `clairveil-proverd`는 proof 생성 시 R1CS/PK를 lazy load합니다. Bearer token 검사는 이 production-oriented 예시처럼 `CLAIRVEIL_PRIVACY_PROVER_BEARER_TOKEN`을 설정한 경우에만 강제됩니다. Bundle은 development-grade로 남으며 prover endpoint failover는 기본 off이고 explicit privacy opt-in이 필요합니다.
+`clairveil-proverd`는 audit-field V2만 제공하며 artifact directory가 필요합니다. local VK/public-input schema hash를 runtime `CircuitSetIdentity`와 비교하고 checksum env로 override할 수 없습니다. Validator는 VK만 필요하고 `clairveil-proverd`는 proof 생성 시 R1CS/PK를 lazy load합니다. 빈 `CLAIRVEIL_PRIVACY_PROVER_BEARER_TOKEN`은 명시적 loopback IP bind에서만 허용됩니다. Wildcard·비-loopback·hostname bind에는 token이 필수이고 공백만 있는 값은 거부합니다. Token이 설정되면 health/readiness/metrics probe를 포함한 모든 route에서 이를 요구합니다. Bundle은 development-grade로 남으며 prover endpoint failover는 기본 off이고 explicit privacy opt-in이 필요합니다.
 
 ### clairveil-payroll
 

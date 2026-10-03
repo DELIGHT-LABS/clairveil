@@ -486,7 +486,7 @@ clairveil-proverd \
 
 Follow the remote production profile in [clairveil-operations-guide.md](clairveil-operations-guide.md#6-prover-operations).
 
-`clairveil-proverd` serves only audit-field V2 and requires its artifact directory. It compares local VK/public-input schema hashes to the runtime `CircuitSetIdentity`; checksum env values cannot override it. Validators need VK only, while `clairveil-proverd` lazily loads R1CS/PK for proof generation. The bearer token check is enforced only when `CLAIRVEIL_PRIVACY_PROVER_BEARER_TOKEN` is configured, as in this production-oriented example. The bundle remains development-grade, and prover endpoint failover is off by default and requires explicit privacy opt-in.
+`clairveil-proverd` serves only audit-field V2 and requires its artifact directory. It compares local VK/public-input schema hashes to the runtime `CircuitSetIdentity`; checksum env values cannot override it. Validators need VK only, while `clairveil-proverd` lazily loads R1CS/PK for proof generation. An empty `CLAIRVEIL_PRIVACY_PROVER_BEARER_TOKEN` is allowed only for a literal loopback IP bind; wildcard, non-loopback, and hostname binds require a token, and whitespace-only values are invalid. When configured, the token is required for every route, including health/readiness/metrics probes. The bundle remains development-grade, and prover endpoint failover is off by default and requires explicit privacy opt-in.
 
 ### clairveil-payroll
 

@@ -118,7 +118,9 @@ func TestHandlerRuntimeInventoryMatchesConfiguredProvers(t *testing.T) {
 		handler := NewHandler(stubTransferProver{}, nil, nil, nil, RuntimeInfo{}, "secret-token", DefaultMaxRequestBz)
 
 		recorder := httptest.NewRecorder()
-		handler.ServeHTTP(recorder, newServiceRequest(http.MethodGet, ReadinessPath, nil))
+		request := newServiceRequest(http.MethodGet, ReadinessPath, nil)
+		request.Header.Set("Authorization", "Bearer secret-token")
+		handler.ServeHTTP(recorder, request)
 		require.Equal(t, http.StatusOK, recorder.Code)
 
 		var response StatusResponse
@@ -515,4 +517,45 @@ func TestGnarkLogSuppressionDoesNotSerializeProofFunctions(t *testing.T) {
 	close(release)
 	<-done
 	<-done
+}
+
+func TestServerConfigBindAuthentication(t *testing.T) {
+	for _, address := range []string{"127.0.0.1:8080", "[::1]:8080", "0.0.0.0:8080", "[::]:8080", ":8080", "192.0.2.1:8080", "localhost:8080"} {
+		for _, token := range []string{"", "secret-token", " \t "} {
+			t.Run(address+"/"+token, func(t *testing.T) {
+				config := DefaultServerConfig()
+				config.ListenAddress, config.BearerToken = address, token
+				err := config.Validate()
+				if token == "secret-token" || token == "" && (address == "127.0.0.1:8080" || address == "[::1]:8080") {
+					require.NoError(t, err)
+				} else {
+					require.Error(t, err)
+				}
+			})
+		}
+	}
+}
+
+func TestHandlerAuthenticationPrecedesDiagnostics(t *testing.T) {
+	checks := 0
+	handler := NewHandler(stubTransferProver{}, nil, nil, func() error { checks++; return nil }, RuntimeInfo{}, "secret-token", DefaultMaxRequestBz)
+	for _, path := range []string{HealthPath, ReadinessPath, MetricsPath, privacyprovertransport.TransferProofPath} {
+		for _, token := range []string{"", "Bearer wrong"} {
+			request := newServiceRequest(http.MethodGet, path, nil)
+			request.Header.Set("Authorization", token)
+			recorder := httptest.NewRecorder()
+			handler.ServeHTTP(recorder, request)
+			require.Equal(t, http.StatusUnauthorized, recorder.Code)
+			require.Zero(t, checks)
+			require.NotContains(t, recorder.Body.String(), "artifact_dir")
+		}
+	}
+	for _, path := range []string{HealthPath, ReadinessPath, MetricsPath} {
+		request := newServiceRequest(http.MethodGet, path, nil)
+		request.Header.Set("Authorization", "Bearer secret-token")
+		recorder := httptest.NewRecorder()
+		handler.ServeHTTP(recorder, request)
+		require.Equal(t, http.StatusOK, recorder.Code)
+	}
+	require.Equal(t, 1, checks)
 }

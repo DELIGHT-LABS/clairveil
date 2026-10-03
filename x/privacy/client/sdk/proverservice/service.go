@@ -2,9 +2,11 @@ package proverservice
 
 import (
 	"compress/gzip"
+	"crypto/subtle"
 	"encoding/json"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
 	"os"
 	"runtime"
@@ -40,6 +42,7 @@ var gnarkLoggerDisableOnce sync.Once
 
 type ServerConfig struct {
 	ListenAddress     string
+	BearerToken       string
 	ReadHeaderTimeout time.Duration
 	ReadTimeout       time.Duration
 	WriteTimeout      time.Duration
@@ -111,6 +114,17 @@ func DefaultServerConfig() ServerConfig {
 func (c ServerConfig) Validate() error {
 	if strings.TrimSpace(c.ListenAddress) == "" {
 		return fmt.Errorf("listen address is required")
+	}
+	host, _, err := net.SplitHostPort(c.ListenAddress)
+	if err != nil {
+		return fmt.Errorf("invalid listen address: %w", err)
+	}
+	token := strings.TrimSpace(c.BearerToken)
+	if c.BearerToken != "" && token == "" {
+		return fmt.Errorf("bearer token cannot contain only whitespace")
+	}
+	if ip := net.ParseIP(host); token == "" && (ip == nil || !ip.IsLoopback()) {
+		return fmt.Errorf("bearer token is required unless listen address is a literal loopback IP")
 	}
 	if c.ReadHeaderTimeout <= 0 {
 		return fmt.Errorf("read header timeout must be positive")
@@ -330,6 +344,13 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	if h.bearerToken != "" && !authorized(r, h.bearerToken) {
+		if isProofRoute(r.URL.Path) {
+			privacyprovertransport.SetProofResponseHeaders(w)
+		}
+		writeErrorResponse(w, http.StatusUnauthorized, privacyprovertransport.ErrorCodeUnauthorized, "missing or invalid bearer token")
+		return
+	}
 	switch r.URL.Path {
 	case HealthPath:
 		h.serveHealth(w, r)
@@ -340,10 +361,6 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	default:
 		if isProofRoute(r.URL.Path) {
 			privacyprovertransport.SetProofResponseHeaders(w)
-		}
-		if isProofRoute(r.URL.Path) && h.bearerToken != "" && !authorized(r, h.bearerToken) {
-			writeErrorResponse(w, http.StatusUnauthorized, privacyprovertransport.ErrorCodeUnauthorized, "missing or invalid bearer token")
-			return
 		}
 		if isProofRoute(r.URL.Path) && r.Method == http.MethodPost {
 			if err := privacyprovertransport.ValidateProofRequestMediaType(r.Header.Get("Content-Type")); err != nil {
@@ -642,7 +659,7 @@ func authorized(r *http.Request, bearerToken string) bool {
 		return false
 	}
 
-	return strings.TrimSpace(strings.TrimPrefix(authHeader, prefix)) == bearerToken
+	return subtle.ConstantTimeCompare([]byte(strings.TrimSpace(strings.TrimPrefix(authHeader, prefix))), []byte(bearerToken)) == 1
 }
 
 func writeStatusJSON(w http.ResponseWriter, statusCode int, payload StatusResponse) {

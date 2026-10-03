@@ -91,7 +91,9 @@ Configured prover endpoint 하나를 사용하고 automatic failover를 비활�
 
 ### Production HTTP 경계
 
-Remote prover를 private network 또는 edge proxy 뒤에 둡니다. Non-loopback witness traffic은 HTTPS를 사용해야 하며 TLS는 edge proxy, load balancer, service mesh, mTLS에서 terminate해도 됩니다. Reference prover는 bearer token을 설정한 경우에만 이를 강제하며 token 미설정 상태에서는 해당 검사가 비활성화됩니다. Production remote deployment는 bearer authentication을 설정하거나 동등한 mTLS/session-bound control 뒤에 두고 user, wallet, IP, API token별 quota를 둡니다. Bearer token은 최소 128-bit random entropy를 사용하고 secret manager 또는 동등한 injection path로 제공하며 rotation 절차를 문서화합니다.
+Remote prover를 private network 또는 edge proxy 뒤에 둡니다. Non-loopback witness traffic은 HTTPS를 사용해야 하며 TLS는 edge proxy, load balancer, service mesh, mTLS에서 terminate해도 됩니다. Reference prover는 명시적 loopback IP bind에서만 빈 token을 허용합니다. Wildcard·비-loopback·hostname bind는 비어 있지 않은 `CLAIRVEIL_PRIVACY_PROVER_BEARER_TOKEN`이 필수이며 공백만 있는 값은 artifact 로딩 전에 기동을 거부합니다. Token이 설정되면 `/healthz`, `/readyz`, `/debug/vars`를 포함한 모든 route에서 bearer 인증을 적용합니다. Production remote deployment에는 user, wallet, IP, API token별 quota도 적용합니다. Bearer token은 최소 128-bit random entropy를 사용하고 secret manager 또는 동등한 injection path로 제공하며 rotation 절차를 문서화합니다. TLS·token entropy/rotation·사용자별 quota는 배포 정책이며 daemon이 강제하는 검사는 아닙니다.
+
+Docker Compose 서비스는 컨테이너 안에서 `0.0.0.0`에 bind하므로 host port가 loopback에 연결되어도 token이 필수입니다. 저장소 root에서 `docker compose -f build/clairveil-proverd/compose.yaml up`을 실행하기 전에 token과 `CLAIRVEIL_PRIVACY_ZK_ARTIFACT_HOST_DIR`을 설정합니다. 후자는 일치하는 prover artifact가 든 절대 경로입니다. 내장 healthcheck는 같은 bearer token을 전달하며 외부 health/readiness/metrics probe도 이를 전달해야 합니다.
 
 Edge와 application body limit을 맞춥니다. `max_request_bytes=8388608`(8 MiB)이 reference default이며 반드시 positive여야 합니다. `0`은 invalid이고 unlimited가 아닙니다. Gzip wire와 decompressed-body limit을 모두 두고 read-header/read/idle/write timeout 정책, worker 수, queue depth를 설정합니다. Long synchronous proof에는 benchmark한 finite write timeout 또는 async job id 반환을 선택합니다. `/healthz`, `/readyz`, `/debug/vars`는 loopback, private network, 인증된 operations plane으로 제한합니다.
 

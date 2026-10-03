@@ -56,7 +56,7 @@ Clients must reject a response unless all repeated fields equal their prepared r
 
 ## Transport and errors
 
-The route accepts `POST` JSON, supports `identity` or `gzip` body encoding, and applies the configured raw and decompressed body limit (8 MiB by default). When a bearer token is configured, every proof request must present it; an unset token disables this authentication check. Responses use `Content-Type: application/json` and `Cache-Control: no-store`; callers set a finite timeout and must not automatically fail over to another prover.
+The route accepts `POST` JSON, supports `identity` or `gzip` body encoding, and applies the configured raw and decompressed body limit (8 MiB by default). An empty bearer token is allowed only when `-listen` uses a literal loopback IP (`127.0.0.1` or `::1`, for example). Wildcard, non-loopback, and hostname binds require `CLAIRVEIL_PRIVACY_PROVER_BEARER_TOKEN`; whitespace-only tokens are invalid. When configured, bearer authentication runs before routing, including `/healthz`, `/readyz`, and `/debug/vars`; missing or invalid credentials return `401 unauthorized` before readiness or proving runs. Responses use `Content-Type: application/json` and `Cache-Control: no-store`; callers set a finite timeout and must not automatically fail over to another prover.
 
 Errors use the strict `v1` envelope below. Unknown fields, duplicate fields, trailing JSON, an unsupported version, invalid base64/framing, a non-canonical field element, or witness/PI23 mismatch return `400 invalid_request`. A prover failure after a valid request returns `500 proof_failed`.
 

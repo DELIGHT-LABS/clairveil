@@ -30,6 +30,8 @@ clairveild start \
 
 `clairveil-auditor`에 닫힌 block 범위, 일반 Cosmos chain ID, owner-only retained audit-key JSON file, reviewed verifier artifact directory를 전달합니다. Tool은 작은 public configuration과 key history를 query하고 atomic original-tx/result cache에서 재개한 뒤, 수집한 message를 검증·복호화하며 collection completeness와 lineage completeness를 분리해 보고합니다. 자세한 내용은 [CLI reference](clairveil-cli-reference-kr.md#audit-provenance-수집과-검증)를 참고하세요.
 
+`clairveil-proverd`의 기본 `127.0.0.1:8080` bind는 빈 bearer token을 허용합니다. 다른 bind는 명시적 loopback IP인 경우를 제외하고 `CLAIRVEIL_PRIVACY_PROVER_BEARER_TOKEN`이 필수이며 공백만 있는 token은 거부됩니다. Token 설정 시 health/readiness/metrics probe도 `Authorization: Bearer <token>`을 전달해야 합니다. Docker Compose는 token을 필수로 받고 healthcheck에 전달합니다. [Prover 운영](clairveil-operations-guide-kr.md#6-prover-운영)을 참고합니다.
+
 ## 검증
 
 ```bash

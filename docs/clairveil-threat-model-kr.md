@@ -39,7 +39,7 @@ flowchart LR
 | ZK proving/verifying artifacts               | proof 생성/검증 신뢰 기반 | consensus가 circuit set, VK hash, public-input schema digest를 고정하며 local verifier identity가 startup/readiness 전에 일치해야 함 |
 | On-chain privacy state                       | commitments, historical roots, nullifiers, indexed privacy events                  | keeper가 canonical field validation, nullifier replay check, Merkle capacity/corrupt-state guard 수행 |
 | Audit epoch private key                      | 해당 retained epoch의 V2 envelope 복호화 가능                                       | private-key custody는 downstream 책임, repo는 public key/PoP configuration과 external provenance verification 제공 |
-| Prover bearer token                          | remote proof API 접근 제어                                                         | env var 기반 optional bearer auth 제공, production auth policy는 downstream 책임                      |
+| Prover bearer token                          | remote proof API 접근 제어                                                         | 명시적 loopback IP bind 외에는 env var bearer token 필수, production auth policy는 downstream 책임                      |
 
 ## 4. Trust Boundary
 
@@ -47,7 +47,7 @@ flowchart LR
 | --------------------------------- | ------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------- |
 | Wallet/CLI to chain tx            | malformed proof/point/signature, duplicate/reused nullifier/commitment, wrong root/chain/expiry/recipient/output/disclosure | canonical decoder, local/global uniqueness, historical-root 재계산, `TransferIntentV2`/`SpendIntentV2`, gas-precharged Groth16 verification |
 | Query client to chain             | invalid hex, missing commitment, corrupted tree state, malformed scan cursor/nullifier batch                          | query validation, `Internal` error for invalid Merkle state, bounded event pagination, cursor projection versioning                     |
-| Wallet to prover                  | oversized JSON, stale/tampered authority-equivalent witness payload, endpoint correlation | payload/proof hash, body limit, optional bearer auth, default single endpoint/no failover; failover는 explicit opt-in |
+| Wallet to prover                  | oversized JSON, stale/tampered authority-equivalent witness payload, endpoint correlation | payload/proof hash, body limit, 명시적 loopback IP bind 외에는 bearer auth 필수, default single endpoint/no failover; failover는 explicit opt-in |
 | Prover/validator to artifact files | missing/tampered/stale R1CS/PK/VK | exact consensus identity 비교; validator는 VK만 필요하고 prover는 R1CS/PK를 lazy load하며 env checksum은 identity를 override하지 못함 |
 | Restore/migration to Merkle state | partial `MerkleNode/*`, missing leaf, oversized rebuild                                                 | fixed-capacity guard, missing leaf/node explicit failure, `docs/clairveil-operations-guide-kr.md#5-merkle-복구-검증` requiring sampled path verification |
 | Downstream chain integration      | wrong public initial audit key/PoP, wrong denom/prefix, missing V1/V2 query routes, custom policy conflict | integration guide, reference app, conformance fixture, walkthrough |
@@ -68,7 +68,7 @@ flowchart LR
 | 작은 disclosure space dictionary attack 또는 disclosure/note secret separation 위반 | offline metadata recovery 또는 이후 linkability | versioned plaintext가 CSPRNG blinding을 전달하고 `DISCLOSURE-BLINDING-SEPARATION` V1이 slot별 user-vs-note, full-vs-note, full-vs-user inequality와 exact sentinel을 정의하며 production circuit/native/prepared/structured pre-sign validation이 `DBS_*` vector를 거부 | decrypt 후와 signing/proving 전에 검증하고 rotated JoinSplit VK identity를 pin하며 old proof job을 폐기함 (`DISCLOSURE-BLINDING-SEPARATION` 구현 완료) |
 | Expose sender self-view target pubkey        | Observers can cluster sender transactions                         | self-view event omits target pubkey and stores only digest/payload                                                              | Do not add static sender disclosure pubkey to downstream event/indexer schemas                                      |
 | Treat view tag mismatch as authoritative     | exact byte는 인증되지만 ownership derivation은 circuit constraint가 없는 tag 때문에 wallet이 자기 note를 놓칠 수 있음 | SDK safe default는 tag mismatch에서도 full decrypt하고 skip 동작은 explicit fast mode로만 허용                                  | Web/mobile wallet은 skip-on-mismatch mode를 켜기 전에 recovery/rescan 지원을 유지해야 함                           |
-| Expose remote prover without auth/rate limit | DoS, cost abuse, metadata leakage                                | sample service supports body limits, read timeouts, optional bearer auth                                                        | Put remote prover behind TLS, mandatory auth, network ACL, quota/rate limit, monitoring                             |
+| Expose remote prover without auth/rate limit | DoS, cost abuse, metadata leakage                                | sample service supports body limits, read timeouts, 명시적 loopback IP bind 외에는 bearer auth 필수                                                        | Put remote prover behind TLS, mandatory auth, network ACL, quota/rate limit, monitoring                             |
 | Remote prover learns proof payload data      | Privacy metadata exposure to prover operator                     | architecture keeps proof generation separable but payload is still sensitive                                                    | Prefer local prover for high privacy, or treat remote prover as a trusted service with contractual/logging controls |
 | ZK artifact tamper/substitution | consensus split 또는 attacker-controlled setup | genesis/state가 ordered descriptor, VK SHA-256, public-input schema SHA-256을 고정하고 mismatch startup/readiness 차단 | signed release와 reproducible provenance도 추가 |
 | Compromise audit epoch private key           | 해당 retained epoch envelope를 attacker가 읽을 수 있음            | repo does not custody production private keys | Use HSM/KMS or equivalent, least privilege, governance rotation, break-glass, audit logs |
@@ -85,7 +85,7 @@ flowchart LR
 - `x/privacy/client/sdk/scan/service.go`: view tag를 non-authoritative scan hint로 취급하고 cursor/batch query fallback을 지원합니다.
 - `x/privacy/client/sdk/withdraw/prover_payload.go`: validates withdraw prover payload metadata, asset denom/hash, recipient bytes, expiry, and payload hash.
 - `x/privacy/client/sdk/disclosure/disclosure.go`: recomputes disclosure digest and verifies asset denom against asset id.
-- `x/privacy/client/sdk/proverservice/service.go`: provides reference HTTP service with health/readiness, optional bearer auth, request body limit, and server timeouts.
+- `x/privacy/client/sdk/proverservice/service.go`: health/readiness, bearer auth(빈 token은 명시적 loopback IP bind에서만 허용), request body limit, server timeout을 제공하는 reference HTTP service입니다.
 - `x/privacy/zk/identity.go`, `manifest.go`, `schema.go`: local VK-only verifier identity와 consensus 비교, exact public-input schema 고정
 
 ## 7. Residual Risk

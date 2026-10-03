@@ -10,7 +10,7 @@ services:
     environment:
       # Audit artifact preflight is mandatory; startup fails if artifacts are not ready.
       CLAIRVEIL_PRIVACY_ZK_ARTIFACT_DIR: /artifacts
-      CLAIRVEIL_PRIVACY_PROVER_BEARER_TOKEN: ${CLAIRVEIL_PRIVACY_PROVER_BEARER_TOKEN:-}
+      CLAIRVEIL_PRIVACY_PROVER_BEARER_TOKEN: ${CLAIRVEIL_PRIVACY_PROVER_BEARER_TOKEN:?set a non-empty prover bearer token}
     volumes:
       - ${CLAIRVEIL_PRIVACY_ZK_ARTIFACT_HOST_DIR:-./artifacts}:/artifacts:ro
     command:
@@ -27,7 +27,7 @@ services:
       - -max-request-bytes
       - "8388608"
     healthcheck:
-      test: ["CMD", "wget", "-qO-", "http://127.0.0.1:8080/healthz"]
+      test: ["CMD-SHELL", "wget -qO- --header=\"Authorization: Bearer $$CLAIRVEIL_PRIVACY_PROVER_BEARER_TOKEN\" http://127.0.0.1:8080/healthz"]
       interval: 30s
       timeout: 5s
       retries: 3
