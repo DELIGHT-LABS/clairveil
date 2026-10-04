@@ -30,27 +30,38 @@ func TestFindingActionability(t *testing.T) {
 }
 
 func TestAcceptedActionableReasonIsScopedToNoFixedVulnerableModule(t *testing.T) {
-	accepted := govulncheckFinding{
+	removedException := govulncheckFinding{
 		OSV: "GO-2026-4479",
 		Trace: []govulncheckTraceRef{
 			{Module: "github.com/pion/dtls/v2", Package: "github.com/pion/dtls/v2/pkg/protocol/extension", Function: "Marshal"},
 			{Module: "github.com/pion/dtls/v3", Package: "github.com/pion/dtls/v3", Function: "Close", Receiver: "*Conn"},
 		},
 	}
+	if _, ok := removedException.acceptedActionableReason(); ok {
+		t.Fatalf("expected dtls/v2 vulnerable symbol finding to be disallowed after removing its exception")
+	}
+
+	accepted := govulncheckFinding{
+		OSV: "GO-2024-2584",
+		Trace: []govulncheckTraceRef{
+			{Module: "github.com/cosmos/cosmos-sdk", Package: "github.com/cosmos/cosmos-sdk/x/slashing/keeper", Function: "HandleValidatorSignature"},
+		},
+	}
 	if _, ok := accepted.acceptedActionableReason(); !ok {
-		t.Fatalf("expected no-fixed dtls/v2 vulnerable symbol finding to be accepted")
+		t.Fatalf("expected no-fixed Cosmos SDK vulnerable symbol finding to be accepted")
 	}
 
 	fixed := accepted
-	fixed.FixedVersion = "v3.1.2"
+	fixed.FixedVersion = "v0.54.4"
 	if _, ok := fixed.acceptedActionableReason(); ok {
 		t.Fatalf("expected finding with a fixed version to be disallowed")
 	}
 
 	wrongModule := accepted
-	wrongModule.Trace[0].Module = "github.com/pion/dtls/v3"
+	wrongModule.Trace = append([]govulncheckTraceRef(nil), accepted.Trace...)
+	wrongModule.Trace[0].Module = "example.com/cosmos-sdk"
 	if _, ok := wrongModule.acceptedActionableReason(); ok {
-		t.Fatalf("expected dtls/v3 vulnerable symbol finding to be disallowed")
+		t.Fatalf("expected Cosmos SDK finding from another module to be disallowed")
 	}
 }
 
