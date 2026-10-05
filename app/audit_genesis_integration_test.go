@@ -77,7 +77,7 @@ func TestAuditAppExportRestoreRealProofIntegration(t *testing.T) {
 			// this lifecycle test; the normal app EndBlocker still runs.
 			a.SetEndBlocker(func(ctx sdk.Context) (sdk.EndBlock, error) {
 				if ctx.BlockHeight() == 2 {
-					_, err := privacykeeper.NewAuditMsgServerImpl(a.PrivacyKeeper).ScheduleAuditKeyEpoch(ctx, &privacyv2.MsgScheduleAuditKeyEpoch{Authority: config.Authority, Epoch: 2, Suite: 2, PublicKey: next.PublicKey, PossessionProof: next.PoP, ActivationHeight: 3})
+					_, err := privacykeeper.NewAuditMsgServerImpl(a.PrivacyKeeper).ScheduleAuditKeyEpoch(ctx, &privacyv2.MsgScheduleAuditKeyEpoch{Authority: config.Authority, Epoch: 2, Suite: uint32(auditfield.AuditSuite), PublicKey: next.PublicKey, PossessionProof: next.PoP, ActivationHeight: 3})
 					if err != nil {
 						return sdk.EndBlock{}, err
 					}
@@ -310,7 +310,7 @@ func auditAppTestKey(t *testing.T, network [32]byte, scalar int64, epoch, activa
 	proof, err := pop.Bytes()
 	require.NoError(t, err)
 	id := key.ID()
-	return privacytypes.InitialAuditKeyV4{Epoch: epoch, Suite: 2, KeyID: append([]byte(nil), id[:]...), PublicKey: key.Point().Bytes(), PoP: proof}
+	return privacytypes.InitialAuditKeyV4{Epoch: epoch, Suite: auditfield.AuditSuite, KeyID: append([]byte(nil), id[:]...), PublicKey: key.Point().Bytes(), PoP: proof}
 }
 
 func auditAppProve(t *testing.T, registry *privacyzk.ArtifactRegistry, identity *privacytypes.CircuitSetIdentity, prepared *privacyaudit.Prepared, full witness.Witness, id privacyzk.CircuitID) sdk.Msg {

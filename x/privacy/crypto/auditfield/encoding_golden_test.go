@@ -16,10 +16,10 @@ func TestT01EnvelopeEncodingGolden(t *testing.T) {
 		n               int
 		digest          string
 	}{
-		{KindDeposit, 0, 1, 6, "fe6e4431f84d1df9af4dd2a3d67772a237310440bb79b134196e3f849d6865f1"},
-		{KindWithdraw, 1, 0, 2, "7d36cf36da4f6b5b0cc96e52c207204376025c500b0e8913a95513a5a7826176"},
-		{KindTransfer2x2, 2, 2, 13, "363a8f49c25cbfee00969636757c210dc7f3f4c1cdac98bb5c25310c77b6434b"},
-		{KindBatch16x32, 16, 32, 177, "9e426dfa26c5a4ab4a1c21d31849377d6e13948781ed3bf5db53adc6d7eeef7d"},
+		{KindDeposit, 0, 1, 6, "9774e2d93891ac1d8f45267863f500cf8c286a55d35f24ec677468df4d97fd27"},
+		{KindWithdraw, 1, 0, 2, "e7a99ca9d9ba43eff316a2ee21e18e2f83125631696e9855383c2f2b09990026"},
+		{KindTransfer2x2, 2, 2, 13, "666b5afd6a9e8c5dae2e80fed6acdd90ce992da2d1fb483515c6947c91031d2d"},
+		{KindBatch16x32, 16, 32, 177, "2e12fbbb2ee957fc5cfec3fabc620e0e78a481d5222bcd414c893a5af2cf60be"},
 	}
 	for _, tc := range cases {
 		fields := make([]Field32, tc.n)
@@ -46,6 +46,11 @@ func TestT01EnvelopeEncodingGolden(t *testing.T) {
 		decoded, err := ParseEnvelopeFrame(tc.kind, tc.inputs, tc.outputs, raw)
 		if err != nil {
 			t.Fatal(err)
+		}
+		oldSuite, _ := e.Bytes()
+		oldSuite[19] = 2
+		if _, err := ParseEnvelopeFrame(tc.kind, tc.inputs, tc.outputs, oldSuite); err == nil {
+			t.Fatal("suite 2 envelope accepted")
 		}
 		// Mutations must neither alias the decoder's state nor bypass validation.
 		raw[len(raw)-1] ^= 1

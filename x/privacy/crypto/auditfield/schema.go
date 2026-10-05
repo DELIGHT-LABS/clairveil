@@ -21,10 +21,10 @@ const (
 	NonceSize          = 16
 	EnvelopeHeaderSize = 32
 	AuditVersion       = uint16(2)
-	AuditSuite         = uint16(2)
+	AuditSuite         = uint16(3)
 	AuditPlainSchema   = uint16(1)
 
-	CircuitSetID = "privacy-note-v1-u128-audit-field-v1"
+	CircuitSetID = "privacy-note-v1-u128-audit-field-v2"
 
 	AuditEnvelopeDomain     = "clairveil.audit.envelope.v1"
 	AuditKDFDomain          = "clairveil.audit.field.kdf.v1"

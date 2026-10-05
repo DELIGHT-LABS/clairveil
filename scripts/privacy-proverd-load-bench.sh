@@ -125,7 +125,7 @@ report_args=(
   -claim-steady-state-seconds "$claim_steady_state_seconds"
 )
 if [[ "$profile" == "audit_field_only" ]]; then
-  report_args+=(-active-set-id "privacy-note-v1-u128-audit-field-v1")
+  report_args+=(-active-set-id "privacy-note-v1-u128-audit-field-v2")
 fi
 if [[ -n "$claim_types" ]]; then
   report_args+=(-claim-types "$claim_types")

@@ -103,7 +103,7 @@ func newAuditApplyBoundaryFixture(t testing.TB, kind auditfield.Kind) auditApply
 	require.NoError(t, err)
 	record := &auditTransitionRecord{
 		Height: uint64(ctx.BlockHeight()), Origin: origin, Kind: kind, Network: network,
-		SetID: auditfield.CircuitSetID, Proof: validated.Proof(), KeyID: keyID, Epoch: 1, Suite: 2,
+		SetID: auditfield.CircuitSetID, Proof: validated.Proof(), KeyID: keyID, Epoch: 1, Suite: auditfield.AuditSuite,
 		PK: key.Point().Bytes(), Envelope: validated.Envelope(), Root: validated.Root(), Inputs: validated.Nullifiers(),
 	}
 	record.PI[7] = auditfield.Field32FromUint64(uint64(validated.Expiry()))
@@ -294,7 +294,7 @@ func installAuditBoundaryInitialKey(t testing.TB, fixture auditApplyBoundaryFixt
 	require.NoError(t, err)
 	popBytes, err := pop.Bytes()
 	require.NoError(t, err)
-	record := &auditKeyRecord{Epoch: 1, KeyID: key.ID(), Suite: 2, PK: key.Point().Bytes(), ActivationHeight: 0, RegisteredHeight: 0, Origin: auditOrigin{Kind: 3}, PoP: popBytes}
+	record := &auditKeyRecord{Epoch: 1, KeyID: key.ID(), Suite: auditfield.AuditSuite, PK: key.Point().Bytes(), ActivationHeight: 0, RegisteredHeight: 0, Origin: auditOrigin{Kind: 3}, PoP: popBytes}
 	encoded, err := encodeAuditKey(record, network, 1)
 	require.NoError(t, err)
 	store := fixture.k.storeService.OpenKVStore(fixture.ctx)
@@ -419,7 +419,11 @@ func TestAuditManagementCommandsRemainAllowed(t *testing.T) {
 	require.NoError(t, err)
 	initialPoPBytes, err := initialPoP.Bytes()
 	require.NoError(t, err)
-	initial := &auditKeyRecord{Epoch: 1, KeyID: initialKey.ID(), Suite: 2, PK: initialKey.Point().Bytes(), ActivationHeight: 0, RegisteredHeight: 0, Origin: auditOrigin{Kind: 3}, PoP: initialPoPBytes}
+	initial := &auditKeyRecord{Epoch: 1, KeyID: initialKey.ID(), Suite: auditfield.AuditSuite, PK: initialKey.Point().Bytes(), ActivationHeight: 0, RegisteredHeight: 0, Origin: auditOrigin{Kind: 3}, PoP: initialPoPBytes}
+	initial.Suite = 2
+	_, err = encodeAuditKey(initial, network, 1)
+	require.Error(t, err)
+	initial.Suite = auditfield.AuditSuite
 	encoded, err := encodeAuditKey(initial, network, 1)
 	require.NoError(t, err)
 	store := k.storeService.OpenKVStore(ctx)
@@ -440,6 +444,8 @@ func TestAuditManagementCommandsRemainAllowed(t *testing.T) {
 	server := auditMsgServer{Keeper: *k}
 	authority := k.audit.authority
 	_, err = server.ScheduleAuditKeyEpoch(sdk.WrapSDKContext(ctx), &privacyv2.MsgScheduleAuditKeyEpoch{Authority: authority, Epoch: 2, ActivationHeight: 80, PublicKey: nextKey.Point().Bytes(), Suite: 2, PossessionProof: nextPoPBytes})
+	require.ErrorContains(t, err, "suite 3")
+	_, err = server.ScheduleAuditKeyEpoch(sdk.WrapSDKContext(ctx), &privacyv2.MsgScheduleAuditKeyEpoch{Authority: authority, Epoch: 2, ActivationHeight: 80, PublicKey: nextKey.Point().Bytes(), Suite: uint32(auditfield.AuditSuite), PossessionProof: nextPoPBytes})
 	require.NoError(t, err)
 	_, err = server.CancelPendingAuditEpoch(sdk.WrapSDKContext(ctx), &privacyv2.MsgCancelPendingAuditEpoch{Authority: authority, Epoch: 2})
 	require.NoError(t, err)

@@ -2,7 +2,7 @@
 
 > Legacy archive: this NoteV1/16x32 specification and its fixed fixtures are preserved conformance history. They are not the current V2 runtime or a live prover contract. For the current shared route, use [Proverd HTTP API](clairveil-proverd-http-api.md).
 
-> The current uint128 contract uses `privacy-note-v1-u128-audit-field-v1`, `privacy-fixed-v2`, and 16-byte amounts. The frozen legacy widths, offsets, and hashes below are historical; see the [current HTTP API amount contract](clairveil-proverd-http-api.md#uint128-amount-contract) for current sizes and bounds.
+> The current uint128 contract uses `privacy-note-v1-u128-audit-field-v2`, `privacy-fixed-v2`, and 16-byte amounts. The frozen legacy widths, offsets, and hashes below are historical; see the [current HTTP API amount contract](clairveil-proverd-http-api.md#uint128-amount-contract) for current sizes and bounds.
 
 ## 1. Status and scope
 

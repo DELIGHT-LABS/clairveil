@@ -3,6 +3,7 @@ package types
 import (
 	"testing"
 
+	"github.com/DELIGHT-LABS/clairveil/x/privacy/crypto/auditfield"
 	"github.com/stretchr/testify/require"
 )
 
@@ -13,7 +14,7 @@ func TestGenesisV4ExportRetainsAuditManagementState(t *testing.T) {
 		identity.Circuits[index].CircuitId = circuitID
 	}
 	state := DefaultGenesis(identity)
-	initialKey := InitialAuditKeyV4{Epoch: 1, KeyID: make([]byte, 32), Suite: 2, PublicKey: make([]byte, 64), PoP: make([]byte, 96)}
+	initialKey := InitialAuditKeyV4{Epoch: 1, KeyID: make([]byte, 32), Suite: auditfield.AuditSuite, PublicKey: make([]byte, 64), PoP: make([]byte, 96)}
 	genesis := GenesisStateV4{
 		FormatVersion:      4,
 		Mode:               "FRESH",
@@ -25,7 +26,7 @@ func TestGenesisV4ExportRetainsAuditManagementState(t *testing.T) {
 		State:              state,
 		AssetRegistry:      state.AssetRegistry,
 		AuditKeyHistory: []*AuditKeyHistoryV4{{
-			Epoch: 1, KeyID: make([]byte, 32), Suite: 2, PublicKey: make([]byte, 64), PoP: make([]byte, 96),
+			Epoch: 1, KeyID: make([]byte, 32), Suite: auditfield.AuditSuite, PublicKey: make([]byte, 64), PoP: make([]byte, 96),
 			ActivationHeight: 0, RegisteredHeight: 0,
 			Origin: &AuditOriginV4{Kind: 3, Anchor: make([]byte, 32), Height: 0},
 		}},
@@ -34,6 +35,13 @@ func TestGenesisV4ExportRetainsAuditManagementState(t *testing.T) {
 		TreeCapacity:     1 << 32,
 	}
 	require.NoError(t, genesis.Validate())
+
+	genesis.InitialAuditKey.Suite = 2
+	require.Error(t, genesis.Validate())
+	genesis.InitialAuditKey.Suite = auditfield.AuditSuite
+	genesis.AuditKeyHistory[0].Suite = 2
+	require.Error(t, genesis.Validate())
+	genesis.AuditKeyHistory[0].Suite = auditfield.AuditSuite
 
 	genesis.RestartHeight = 0
 	require.ErrorContains(t, genesis.Validate(), "restart height")

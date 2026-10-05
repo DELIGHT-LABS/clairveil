@@ -9,8 +9,8 @@ import (
 	"testing"
 )
 
-// These immutable expected values come from the independently prepared native
-// handoff vectors. The product implementation never regenerates expectations.
+// These immutable expected values come from the independent Python integer
+// reference using the upstream constants pinned in CONTRACT.md. The product implementation never regenerates expectations.
 func TestFourKindNativeKAT(t *testing.T) {
 	for _, name := range []string{"final_deposit", "final_spend", "final_join", "final_batch"} {
 		t.Run(name, func(t *testing.T) {

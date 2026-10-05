@@ -109,8 +109,8 @@ func (k auditMsgServer) ScheduleAuditKeyEpoch(goCtx context.Context, msg *privac
 	if err := k.checkAuditAuthority(ctx, msg.Authority); err != nil {
 		return nil, err
 	}
-	if msg.Suite != 2 || msg.Epoch == 0 || msg.ActivationHeight > math.MaxInt64 || msg.ActivationHeight <= uint64(ctx.BlockHeight()) {
-		return nil, fmt.Errorf("audit epoch activation must be future with suite2")
+	if msg.Suite != uint32(auditfield.AuditSuite) || msg.Epoch == 0 || msg.ActivationHeight > math.MaxInt64 || msg.ActivationHeight <= uint64(ctx.BlockHeight()) {
+		return nil, fmt.Errorf("audit epoch activation must be future with suite 3")
 	}
 	ctx.GasMeter().ConsumeGas(400000+uint64(len(msg.PublicKey)+len(msg.PossessionProof))*4, "audit key validation")
 	if msg.PublicKey == nil || len(msg.PublicKey) != 64 || len(msg.PossessionProof) != 96 {
@@ -142,7 +142,7 @@ func (k auditMsgServer) ScheduleAuditKeyEpoch(goCtx context.Context, msg *privac
 	if err != nil {
 		return nil, err
 	}
-	record := &auditKeyRecord{Epoch: msg.Epoch, KeyID: key.ID(), Suite: 2, PK: append([]byte(nil), msg.PublicKey...), ActivationHeight: msg.ActivationHeight, RegisteredHeight: uint64(ctx.BlockHeight()), Origin: origin, PoP: append([]byte(nil), msg.PossessionProof...)}
+	record := &auditKeyRecord{Epoch: msg.Epoch, KeyID: key.ID(), Suite: auditfield.AuditSuite, PK: append([]byte(nil), msg.PublicKey...), ActivationHeight: msg.ActivationHeight, RegisteredHeight: uint64(ctx.BlockHeight()), Origin: origin, PoP: append([]byte(nil), msg.PossessionProof...)}
 	encoded, err := encodeAuditKey(record, network, k.audit.initialHeight)
 	if err != nil {
 		return nil, err

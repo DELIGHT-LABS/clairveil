@@ -8,29 +8,20 @@ import (
 	"math/big"
 	"testing"
 
+	frct "github.com/DELIGHT-LABS/clairveil/x/privacy/crypto/internal/ctbn254/frct"
 	"golang.org/x/crypto/sha3"
 )
 
-// Regeneration is test-only: upgrading dependencies must not silently change
-// the suite's runtime constants. The seed is public, not cryptographic entropy.
+// Digest and permutation KAT pinned to the upstream commit in CONTRACT.md.
+// No dependency-generated constants are used as an oracle.
 func TestT13Poseidon2PinnedConstants(t *testing.T) {
-	p, _ := new(big.Int).SetString("21888242871839275222246405745257275088548364400416034343698204186575808495617", 10)
-	h := sha3.NewLegacyKeccak256()
-	h.Write([]byte("Poseidon2-BN254[t=3,rF=8,rP=56,d=5]"))
-	rnd := h.Sum(nil)
 	constants := Poseidon2RoundConstants()
 	digest := sha256.New()
-	for i, want := range constants {
-		h.Reset()
-		h.Write(rnd)
-		rnd = h.Sum(nil)
-		var got [32]byte
-		v := new(big.Int).SetBytes(rnd)
-		v.Mod(v, p).FillBytes(got[:])
-		if got != want {
-			t.Fatalf("round constant %d changed", i)
+	for i, value := range constants {
+		if _, err := ParseField32(value[:]); err != nil {
+			t.Fatalf("constant %d: %v", i, err)
 		}
-		digest.Write(want[:])
+		digest.Write(value[:])
 	}
 	if hex.EncodeToString(digest.Sum(nil)) != Poseidon2RoundConstantsSHA256 {
 		t.Fatal("round constants hash mismatch")
@@ -38,6 +29,19 @@ func TestT13Poseidon2PinnedConstants(t *testing.T) {
 	constants[0][0] ^= 1
 	if constants == Poseidon2RoundConstants() {
 		t.Fatal("mutable constant alias")
+	}
+	// HorizenLabs poseidon2.rs, poseidon2_tests_bn256::kats: input [0,1,2].
+	s := sponge{state: [3]frct.Element{frct.Uint64(0), frct.Uint64(1), frct.Uint64(2)}}
+	s.permute()
+	for i, want := range []string{
+		"0bb61d24daca55eebcb1929a82650f328134334da98ea4f847f760054f4a3033",
+		"303b6f7c86d043bfcbcc80214f26a30277a15d3f74ca654992defe7ff8d03570",
+		"1ed25194542b12eef8617361c3ba7c52e660b145994427cc86296242cf766ec8",
+	} {
+		got, err := fieldFromElement(s.state[i])
+		if err != nil || hex.EncodeToString(got[:]) != want {
+			t.Fatalf("upstream permutation KAT lane %d: %x (%v)", i, got, err)
+		}
 	}
 }
 

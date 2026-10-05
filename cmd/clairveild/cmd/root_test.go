@@ -75,7 +75,7 @@ func TestNewPrivacyAppValidatesLoadedState(t *testing.T) {
 		proof, err := pop.Bytes()
 		require.NoError(t, err)
 		id := key.ID()
-		return privacytypes.InitialAuditKeyV4{Epoch: 1, Suite: 2, KeyID: id[:], PublicKey: key.Point().Bytes(), PoP: proof}
+		return privacytypes.InitialAuditKeyV4{Epoch: 1, Suite: auditfield.AuditSuite, KeyID: id[:], PublicKey: key.Point().Bytes(), PoP: proof}
 	}
 	config := auditNodeConfig{ChainID: chainID, NetworkNonce: nonce[:], InitialHeight: 1, InitialAuditKey: initialKey(23), CircuitSetIdentity: identity}
 	options := func(c auditNodeConfig) *viper.Viper {

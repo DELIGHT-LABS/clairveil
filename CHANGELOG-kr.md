@@ -4,6 +4,10 @@ Clairveil의 주요 변경 사항은 이 파일에 기록합니다.
 
 [Release versioning rules](CONTRIBUTING-kr.md#release-versioning-rules)는 repository maintainer instructions에서 관리합니다. Release 내용과 검증 범위는 [selected-path manifest](scripts/release-pack-paths.txt)와 [required-file manifest](scripts/release-pack-required-files.txt)가 정의합니다.
 
+## Unreleased
+
+- AuditSuite=3과 `privacy-note-v1-u128-audit-field-v2`에서 Poseidon2 상수를 고정된 HorizenLabs BN254 reference로 교체했습니다. 새 개발 체인용 fresh genesis, 새 key ID/PoP 및 네 회로 artifact 재생성이 필요합니다. 기존 suite 2/artifact 혼용은 거부하며 V2 API, envelope version/layout, 개별 circuit ID와 PI23 schema는 유지합니다. [운영 절차](docs/clairveil-operations-guide-kr.md)를 참고하세요.
+
 ## v0.6.1 - 2026-09-27
 
 ### Changed

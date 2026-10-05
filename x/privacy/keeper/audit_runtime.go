@@ -54,8 +54,8 @@ func (k *Keeper) ConfigureAuditRuntime(config AuditRuntimeConfig) error {
 		return fmt.Errorf("audit initial height is invalid")
 	}
 	key := config.ExpectedInitialAuditKey
-	if key.Epoch != 1 || key.Suite != 2 || len(key.KeyID) != 32 || len(key.PublicKey) != 64 {
-		return fmt.Errorf("expected initial audit key is required and must be epoch 1, suite 2")
+	if key.Epoch != 1 || key.Suite != auditfield.AuditSuite || len(key.KeyID) != 32 || len(key.PublicKey) != 64 {
+		return fmt.Errorf("expected initial audit key is required and must be epoch 1, suite 3")
 	}
 	key.KeyID = append([]byte(nil), key.KeyID...)
 	key.PublicKey = append([]byte(nil), key.PublicKey...)

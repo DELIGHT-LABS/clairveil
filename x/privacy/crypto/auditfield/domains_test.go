@@ -12,7 +12,7 @@ func TestT03DomainEncodingGolden(t *testing.T) {
 		nonce[i] = byte(i)
 	}
 	network, err := NetworkDigest("clairveil-test-1", nonce)
-	if err != nil || hex.EncodeToString(network[:]) != "f716881994be624ec522af811e8ff2da16fa90e4aa0207a247cd9842d033217a" {
+	if err != nil || hex.EncodeToString(network[:]) != "aaabe2621d41b43242ae029c90fbe30a385fe10e669780a9d47494cb662f035b" {
 		t.Fatalf("network golden mismatch: %x %v", network, err)
 	}
 	changed, _ := NetworkDigest("clairveil-test-2", nonce)

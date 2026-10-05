@@ -1,15 +1,15 @@
-# Suite 2 독립 계약
+# Suite 3 독립 계약
 
 이 패키지는 감사용 canonical DTO와 codec의 단일 소유자다. 상위 `crypto`, `types`, SDK를 import하지 않는다. 이 문서는 P0 독립 계약과 P1 native 암호 API의 경계를 설명한다. 체인 출처 인증은 상위 계층의 책임이다.
 
 ## 형식과 의존 경계
 
 - `F32`는 BN254 Fr의 정확한 32-byte big-endian 값이며 `0 <= x < 21888242871839275222246405745257275088548364400416034343698204186575808495617`이다. 비정규 값을 reduction하여 수용하지 않는다.
-- 감사 version 2, suite 2, plaintext schema 1, context version 2를 사용한다. kind는 deposit=1, withdraw=2, transfer2x2=3, batch16x32=4뿐이다.
+- 감사 version 2, suite 3, plaintext schema 1, context version 2를 사용한다. kind는 deposit=1, withdraw=2, transfer2x2=3, batch16x32=4뿐이다.
 - 각 kind의 input/output capacity는 0/1, 1/0, 2/2, 16/32다. Batch의 활성 count는 각각 1..16, 1..32이고 나머지는 capacity와 정확히 같다.
-- Envelope는 `Header32 || Nonce16 || E.X32 || E.Y32 || cipher[n] || tag32`다. Header는 `SHA256("clairveil.audit.envelope.v1")[0:16] || u16be(2) || u16be(2) || kind || inputs || outputs || zero[9]`이다. plaintext field 수와 frame byte 수는 각각 6/336, 2/208, 13/560, 177/5808이다.
+- Envelope는 `Header32 || Nonce16 || E.X32 || E.Y32 || cipher[n] || tag32`다. Header는 `SHA256("clairveil.audit.envelope.v1")[0:16] || u16be(2) || u16be(3) || kind || inputs || outputs || zero[9]`이다. plaintext field 수와 frame byte 수는 각각 6/336, 2/208, 13/560, 177/5808이다.
 - `EnvelopeFrame`/`ParseEnvelopeFrame`은 길이, header, count, 예약 바이트, Fr 정규성과 E의 on-curve·prime subgroup·nonidentity를 검사한다. `Point64`는 검증된 점만 보유하고 `AuditKey`는 정규 Point64로 KeyID를 재계산한다.
-- Context는 nonce-free Kind와 PI0..20을 소유한다. T는 `[2,2,kind] || PI0..20 || nonce128`의 25 fields다. nonce는 실제 frame에서 얻는다. Context 구조 검사는 registry, 메시지, proof 또는 체인 출처 인증을 대신하지 않는다.
+- Context는 nonce-free Kind와 PI0..20을 소유한다. T는 `[2,3,kind] || PI0..20 || nonce128`의 25 fields다. nonce는 실제 frame에서 얻는다. Context 구조 검사는 registry, 메시지, proof 또는 체인 출처 인증을 대신하지 않는다.
 - `EncodeAuxFrame`은 독립 구조 encoder다. 중첩 recovery/disclosure envelope header·plaintext metadata 검증은 완료하지 않았으며, 중첩 payload의 완전한 message 의미 검증은 P4 adapter와 결합해야 한다. Aux는 `u16be(1)||kind||activeOutputCount` 뒤에 output 순서대로 recovery ciphertext, view tag, policy, mode, user digest, user target, user payload, self digest, self payload를 인코딩한다. 가변 bytes는 `u32be(length)||bytes`, policy는 u32be, mode는 u8, digest는 F32다. Audit envelope, commitment, proof, creator, fee는 Aux에 넣지 않는다. Recipient-encrypted target은 정규 compressed point와 subgroup을 검증하며 mode/policy/digest 일관성을 검사한다. Fixed payload 길이는 deposit recovery 406, transfer/batch recovery 438, view tag 2, public disclosure 400, encrypted disclosure 480 bytes다. 실제 generated `OutputEffect` adapter는 P4 소유다.
 
 공개 domain helper는 다음 정확한 식을 제공한다. LP는 u32be 길이 prefix다.
@@ -23,7 +23,7 @@
 
 ## 공개 schema와 manifest
 
-Set ID는 `privacy-note-v1-u128-audit-field-v1`이다. `zk.AuditFieldCircuitIDs`는 다음 네 descriptor만 반환한다.
+Set ID는 `privacy-note-v1-u128-audit-field-v2`이다. `zk.AuditFieldCircuitIDs`는 다음 네 descriptor만 반환한다.
 
 | Circuit ID | PI23 schema SHA256 |
 |---|---|
@@ -42,9 +42,13 @@ PI23 순서와 개수를 유지하며 `PublicAmount`는 uint128, `KeyEpoch`와 `
 
 `params_literals.go`는 80개 round constants와 9개 tag 객체(18 F32)를 BE32 literal로 저장한다. Accessor는 배열 복사본을 반환한다. Runtime에 상수 생성기나 임의 domain/AD 암호 API를 제공하지 않는다.
 
-Poseidon2는 t=3, rate=1, capacity=2, x^5, RF=8, RP=56이다. External matrix는 대각2/비대각1, internal matrix는 전체1에 대각 `(1,1,2)`를 더한 행렬이다. Round 0..3 및 60..63은 각각 상수3개, 나머지 round는 각각1개다. Public seed `Poseidon2-BN254[t=3,rF=8,rP=56,d=5]`의 LegacyKeccak256 hash를 먼저 구하고, 다음 hash부터 순차적으로 big-endian mod p하여 80개를 얻는다. 이 상수의 최초 고정 당시 의존성은 gnark `v0.14.0` / gnark-crypto `v0.19.2`였으며, 당시 gnark-crypto의 Keccak 기반 생성 절차에 대응한다. 현재 `go.mod` pin은 gnark `v0.16.3` / gnark-crypto `v0.21.0`이다. 의존성 갱신과 무관하게 이 패키지의 literal·hash·출력은 유지하며 공식 Grain 생성 상수라는 주장은 하지 않는다.
+Poseidon2는 t=3, rate=1, capacity=2, x^5, RF=8, RP=56이다. 공개 reference는 [HorizenLabs/poseidon2 commit `055bde3f4782731ba5f5ce5888a440a94327eaf3`](https://github.com/HorizenLabs/poseidon2/tree/055bde3f4782731ba5f5ce5888a440a94327eaf3)의 `plain_implementations/src/poseidon2/poseidon2_instance_bn256.rs` 내 `RC3`다. 해당 원본 파일 SHA256은 `7b34cc6574424ea4ea56af1a8b568f99c449e092ceaa372e5226c4308937e7ac`이다. 64행 중 full round 0..3 및 60..63은 각 3개 값을 lane 순으로, partial round 4..59는 lane 0 값만 취한다. Partial 행의 lane 1/2는 모두 0이다. 이 순서의 80개 값을 reduction 없이 canonical BE32로 저장한다.
 
-80개 BE32 연결 SHA256: `798b5a6caa6424ba671230365e197d380a329f84eb153d750ddc03aaeebdb92d`.
+초기 external matrix를 한 번 적용한 뒤 4 full → 56 partial → 4 full round를 실행한다. 각 round는 상수 덧셈 → x^5 → matrix 순서다. External matrix는 대각2/비대각1, internal matrix는 전체1에 대각 `(1,1,2)`를 더한 행렬이다. Partial round는 lane 0에만 상수와 S-box를 적용한다. 같은 commit의 `poseidon2.rs` SHA256은 `09e1e033ca02ca9c136510cb4ffc619d4dc869b7cc97b0c3ee06152b1793360c`이며 `poseidon2_tests_bn256::kats`의 `[0,1,2]` 벡터를 native와 circuit 테스트가 각각 검증한다. 네 종류 암호화 KAT는 Rust 원본 RC3를 직접 읽는 독립 Python 정수 연산 reference로 계산했으며, SAFE tag는 SHAKE256으로 별도 재생성하고 DH는 affine Edwards 연산으로 대조했다. Runtime과 테스트는 네트워크나 upstream checkout을 요구하지 않는다.
+
+80개 BE32 연결 SHA256: `f58a02b261e94419e962e7b72d759d7b4df69f02e25f56aea90f263dc4b03b37`.
+
+Suite 2의 기존 Keccak 기반 상수와 출력은 새 의미로 재정의하지 않는다. Suite 3과 새 set ID는 새 개발 체인 전용이며 dual-suite decode나 이관을 제공하지 않는다. Fresh genesis, 새 network digest/KeyID/PoP, 네 회로의 새 R1CS/PK/VK와 manifest가 필요하다. 개별 circuit ID, PI23 schema/hash, artifact 파일명, AuditVersion=2 envelope 배치, V2 API 이름, MiMC/EdDSA 및 아래 SAFE tag는 유지한다.
 
 Static tag preimage는 `clairveil.audit.static-tag.v1 || u32be(word_count) || words_u32be || LP(domain)`이다. Absorb(n)은 `0x80000000|n`, Squeeze(n)은 n이다. 인접 동일 operation은 tag 생성에서만 병합한다. SHAKE256 stream에서 32-byte BE 후보 `<p`인 값 두 개를 순서대로 채택하며 reduction하지 않는다.
 
@@ -58,4 +62,4 @@ Static tag preimage는 `clairveil.audit.static-tag.v1 || u32be(word_count) || wo
 
 실제 H2는 Squeeze(1)을 두 번 호출하며 두 번째 호출 전에 permutation이 필요하다. 위 S2는 tag preimage의 병합 표현이다. Initialization tag 2 Fr와 final authentication tag 1 Fr를 구분한다. Sponge/KDF/AE는 fixed native 산술로 실행한다. 공개 EncryptAudit는 fresh scalar/nonce를 샘플하며 DecryptAudit는 context/key/root/own-key/tag를 모두 확인한 뒤에만 plaintext를 반환한다.
 
-상수 재생성과 해시 대조는 `go test ./x/privacy/crypto/auditfield -run T13`에서 실행한다. 제품 build는 외부 인계 경로나 네트워크에 의존하지 않는다. Fr/q 산술 provenance와 생성물 license는 `../internal/ctbn254`에 보존한다. T01/T19 전체 및 전문 암호검토 T20은 후속 수락 항목이다.
+상수 해시 및 upstream KAT 대조는 `go test ./x/privacy/crypto/auditfield -run T13`에서 실행한다. 제품 build는 외부 인계 경로나 네트워크에 의존하지 않는다. Fr/q 산술 provenance와 생성물 license는 `../internal/ctbn254`에 보존한다. 전문 암호검토 T20은 후속 수락 항목이다. Reference permutation 일치는 두-field SAFE 초기화 및 전체 구성의 안전성 검토를 대신하지 않는다.

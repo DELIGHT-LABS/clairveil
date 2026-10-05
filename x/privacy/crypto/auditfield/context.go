@@ -42,13 +42,13 @@ func (c AuditContext) Kind() Kind              { return c.kind }
 func (c AuditContext) PublicInputs() []Field32 { return append([]Field32(nil), c.pi[:]...) }
 func (c AuditContext) AuditKey() AuditKey      { return c.key }
 
-// T returns [2, 2, kind] || PI[0..20] || [nonce128].
+// T returns [2, 3, kind] || PI[0..20] || [nonce128].
 func (c AuditContext) T(nonce Nonce128) ([25]Field32, error) {
 	if err := c.validate(); err != nil {
 		return [25]Field32{}, err
 	}
 	var values [25]Field32
-	values[0], values[1], values[2] = Field32FromUint64(2), Field32FromUint64(2), Field32FromUint64(uint64(c.kind))
+	values[0], values[1], values[2] = Field32FromUint64(uint64(AuditVersion)), Field32FromUint64(uint64(AuditSuite)), Field32FromUint64(uint64(c.kind))
 	copy(values[3:24], c.pi[:])
 	copy(values[24][FieldSize-NonceSize:], nonce[:])
 	return values, nil

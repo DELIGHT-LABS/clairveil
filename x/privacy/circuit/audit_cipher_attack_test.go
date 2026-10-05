@@ -54,7 +54,7 @@ func TestP2CipherRehashResign(t *testing.T) {
 					case "version":
 						values[0] = 3
 					case "suite":
-						values[1] = 3
+						values[1] = 2
 					case "nonce":
 						values[24] = 0
 					case "ephemeral":

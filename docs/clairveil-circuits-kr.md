@@ -4,11 +4,11 @@
 
 이 문서는 audit-field wrapper가 사용하는 보존 inner NoteV1 relation이 무엇을 증명하고 증명하지 않는지 설명합니다. Current external contract는 위 audit-field descriptor set과 PI23 framing입니다. 대상 독자는 core chain 개발자, prover 운영자, JS/TS SDK 개발자, 보안 리뷰어입니다.
 
-회로는 `gnark` + Groth16 + BN254를 사용합니다. Note 관계와 owner intent는 MiMC를, Suite 2 audit KDF/AE는 Poseidon2를 사용하며 note 소유권 서명은 gnark twisted-Edwards EdDSA verifier로 검증합니다.
+회로는 `gnark` + Groth16 + BN254를 사용합니다. Note 관계와 owner intent는 MiMC를, Suite 3 audit KDF/AE는 Poseidon2를 사용하며 note 소유권 서명은 gnark twisted-Edwards EdDSA verifier로 검증합니다.
 
-현재 Suite 2는 공개 seed를 Keccak으로 전개한 고정 Poseidon2 상수를 사용하며 참조 Grain 생성 상수와 동일하다고 주장하지 않습니다. SAFE 초기화는 `[0, tag0, tag1]`로 두 Fr에 tag를 배치하므로 BN254 크기의 field에서 tag를 한 field로 변환하는 참조 분석을 그대로 적용할 수 있는지는 전문 암호 검토가 필요합니다. `x/privacy/crypto/auditfield/CONTRACT.md`의 고정 상수 계약을 유지하며 이 차이는 현재 공격 성공을 입증한 결과가 아닙니다.
+Suite 3는 HorizenLabs/poseidon2의 BN254 Fr width3 alpha5 RF8 RP56 reference 상수를 고정해 사용합니다. 정확한 commit, source hash, 배열 배치 및 native/circuit KAT는 `x/privacy/crypto/auditfield/CONTRACT.md`에 있습니다. SAFE는 `[0, tag0, tag1]` 초기화와 기존 두 Fr tag를 유지하며, 전체 구성에 대한 전문 암호 검토는 여전히 필요합니다.
 
-검토 대상에는 KDF/AE, SAFE 초기화, 승인 결속이 함께 포함됩니다. Owner intent는 `MiMC(ownerDomain || T || CipherRoot0 || CipherRoot1)`이며 `T = version || suite || kind || PI[0:21] || nonce`입니다. Recovery/disclosure bytes는 canonical Aux의 SHA-256을 통한 `AuxHi/Lo`로 결속됩니다. 이 결속은 수신자의 복호화 가능성을 증명하지 않습니다. 전문 검토는 미완료이며 현재 Suite 2 출력·상수·인코딩은 유지합니다. 검토 후 출력이 바뀌면 suite/protocol version과 native·회로·KAT·envelope/SDK·artifact를 함께 갱신해야 하며 기존 suite bytes에 새 의미를 부여하면 안 됩니다.
+검토 대상에는 KDF/AE, SAFE 초기화, 승인 결속이 함께 포함됩니다. Owner intent는 `MiMC(ownerDomain || T || CipherRoot0 || CipherRoot1)`이며 `T = version || suite || kind || PI[0:21] || nonce`입니다. Recovery/disclosure bytes는 canonical Aux의 SHA-256을 통한 `AuxHi/Lo`로 결속됩니다. 이 결속은 수신자의 복호화 가능성을 증명하지 않습니다. 전문 검토는 미완료입니다. Suite 3는 새 circuit set으로 상수를 교체하며 AuditVersion=2 배치와 V2 API 이름은 유지합니다. 검토 후 출력이 바뀌면 suite/protocol version과 native·회로·KAT·envelope/SDK·artifact를 함께 갱신해야 하며 기존 suite bytes에 새 의미를 부여하면 안 됩니다.
 
 ## 1. 회로 파일
 

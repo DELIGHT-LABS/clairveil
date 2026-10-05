@@ -69,6 +69,13 @@ func TestT13AuditFieldManifestContract(t *testing.T) {
 		t.Fatal("nil accepted")
 	}
 	cases := map[string]func(*RuntimeArtifactManifest){
+		"suite 2 set": func(m *RuntimeArtifactManifest) {
+			m.ActiveSetID = "privacy-note-v1-u128-audit-field-v1"
+			m.CircuitSetIdentity.CircuitSetId = m.ActiveSetID
+		},
+		"suite 2 identity": func(m *RuntimeArtifactManifest) {
+			m.CircuitSetIdentity.CircuitSetId = "privacy-note-v1-u128-audit-field-v1"
+		},
 		"old set":        func(m *RuntimeArtifactManifest) { m.ActiveSetID = ActiveCircuitSetID },
 		"version":        func(m *RuntimeArtifactManifest) { m.SchemaVersion = "v1" },
 		"curve":          func(m *RuntimeArtifactManifest) { m.Curve = "BLS12-381" },

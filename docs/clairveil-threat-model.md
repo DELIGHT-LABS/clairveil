@@ -94,7 +94,7 @@ flowchart LR
 
 - Current V2 audit plaintext/note relations and Aux byte binding do not guarantee recipient recovery-ciphertext decryptability. Mark receipt complete only after recipient decryption, an exact commitment match against an authenticated, finalized on-chain output, and a wallet update. Chain transaction success or audit decryption success cannot substitute for those steps.
 - Custom note randomness/readers and enabled user/full disclosure blindings require independent CSPRNG input with sufficient entropy. Format, nonzero, inequality, and non-reuse checks cannot establish entropy; keep the inactive user-disclosure zero sentinel. Do not reuse note secrets/randomness across networks. Unlike transaction network binding, note commitments/nullifiers have no chain domain; changing that requires a separate note-version migration.
-- Expert cryptographic review of Suite 2's Keccak-derived Poseidon2 constants and two-field SAFE initialization tag remains incomplete. These differences alone are not evidence of a successful attack, and unit tests do not replace security analysis. See the [circuit guide](clairveil-circuits.md) for the review and version boundaries.
+- Suite 3 pins the public reference Poseidon2 constants; expert cryptographic review of its two-field SAFE initialization and complete KDF/AE construction remains incomplete. Reference KATs and unit tests do not replace security analysis. See the [circuit guide](clairveil-circuits.md) for the review and version boundaries.
 - A circuit change that changes R1CS/PK/VK requires a new bundle, manifest, and consensus identity together. A transition preserving existing state is not implemented; the PreBlocker hook in `audit_upgrade.go` is not identity rotation. Do not overwrite DB identity automatically; existing chains require a separately agreed migration.
 - Production MPC ceremony and source→R1CS→PK/VK provenance verification remain unmet deployment requirements. The single-party `clairveil-setup --development` flow and matching manifest checksums neither replace them nor establish audited-source equivalence.
 - Repository-generated artifacts, including BatchJoinSplit16x32, are development-only; no formal trusted setup, production artifact release, or external audit has been performed.
@@ -111,7 +111,7 @@ Before a downstream project treats Clairveil as production-ready, it should at m
 2. Define remote prover authentication, TLS, rate limit, timeout, logging, and data-retention policy.
 3. Define wallet storage encryption and seed/key derivation custody policy.
 4. Define audit epoch private-key custody, governance rotation, and incident response.
-5. Pin and verify the consensus `privacy-note-v1-u128-audit-field-v1` identity through the manifest/startup checks, and add signed artifact release metadata.
+5. Pin and verify the consensus `privacy-note-v1-u128-audit-field-v2` identity through the manifest/startup checks, and add signed artifact release metadata.
 6. Run Clairveil conformance fixtures against the downstream JS/TS SDK.
 7. Run local node e2e with downstream prefixes, denoms, public V4 audit configuration, and V1 wallet/V2 audit query routes.
 8. Add chain-specific threat model for EVM, policy module, precompile, relayer, and frontend integrations.
@@ -123,7 +123,7 @@ Before a downstream project treats Clairveil as production-ready, it should at m
 
 For `POST /v1/prover/deposit`, the wallet-to-prover trust boundary includes the receiver public keys, amount, asset ID, randomness, and commitment. The encrypted note, creator, denom, memo, seed, and chain ID remain outside it. A remote prover can correlate this witness metadata, so its body logs, telemetry, retention, authentication, admission, and readiness are security controls; automatic failover expands the protected-asset exposure. The route's exact contract is the [deposit API](clairveil-proverd-http-api.md#deposit), with shared transport controls in the [general HTTP API](clairveil-proverd-http-api.md).
 
-The active identity is `privacy-note-v1-u128-audit-field-v1`, with required descriptors `deposit-audit-field-u128-v1`, `spend-audit-field-u128-v1`, `joinsplit-2x2-audit-field-u128-v1`, and `batch-joinsplit-16x32-audit-field-u128-v1`; the canonical payload contract is `privacy-fixed-v2`. Earlier state, raw ciphertext, JSON note/disclosure plaintext, three-circuit artifacts, proof jobs, and wallet caches are deliberately incompatible. Reusing them creates cross-version aliasing and stale-root risks, so the supported transition is fresh genesis plus artifact/cache deletion and full rescan.
+The active identity is `privacy-note-v1-u128-audit-field-v2`, with required descriptors `deposit-audit-field-u128-v1`, `spend-audit-field-u128-v1`, `joinsplit-2x2-audit-field-u128-v1`, and `batch-joinsplit-16x32-audit-field-u128-v1`; the canonical payload contract is `privacy-fixed-v2`. Earlier state, raw ciphertext, JSON note/disclosure plaintext, three-circuit artifacts, proof jobs, and wallet caches are deliberately incompatible. Reusing them creates cross-version aliasing and stale-root risks, so the supported transition is fresh genesis plus artifact/cache deletion and full rescan.
 
 New or clarified trust-boundary threats are:
 

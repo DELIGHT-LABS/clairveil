@@ -465,7 +465,7 @@ The JS SDK handoff is complete when the following work.
 ## 14. What The JS SDK Can Treat As Stable From The Go Core
 
 The JS SDK can currently treat these as stable contracts.
-- Current prover integration is `POST` `/v2/prover/audit-field` with request/response envelope `v1`, `privacy-note-v1-u128-audit-field-v1`, base64 `[]byte` fields, and final PI23.
+- Current prover integration is `POST` `/v2/prover/audit-field` with request/response envelope `v1`, `privacy-note-v1-u128-audit-field-v2`, base64 `[]byte` fields, and final PI23.
 - A client must perform local verification with the exact artifact identity after checking the repeated response binding. The older `/v1` example contracts below are legacy-only fixture references, not a live V2 SDK surface.
 
 - current `clairveil.privacy.v2` asset/admin messages and V2 audit queries
@@ -479,7 +479,7 @@ The JS SDK can currently treat these as stable contracts.
 - user disclosure policy/mode labels
 - current V2 asset messages require audit-field proof and authorization under the shared envelope `v1`/PI23 contract
 - retained legacy fixtures: deposit payload/proof/request/response `v1`; transfer payload `v5` and proof/request/response `v2`; withdraw payload/proof/request/response `v2`; batch payload `batch-transfer-payload-v1`, proof `batch-transfer-proof-v1`, and request/response `v1`; disclosure plaintext/query `privacy-fixed-v2`. These are not the current V2 wire.
-- active circuit set `privacy-note-v1-u128-audit-field-v1` with consensus `CircuitSetIdentity` schema `v1` and manifest schema `v2`
+- active circuit set `privacy-note-v1-u128-audit-field-v2` with consensus `CircuitSetIdentity` schema `v1` and manifest schema `v2`
 - sole live prover HTTP path `/v2/prover/audit-field`; the listed `/v1` routes are retained fixtures only
 - conformance fixture files under `x/privacy/client/sdk/conformance/testdata`
 - `DISCLOSURE-BLINDING-SEPARATION` V1 semantics/error codes and completed production 2x2 circuit/native/prepared/structured pre-sign enforcement; downstream signers must preserve the fail-before-release contract, including rejection of SDK-wide secret reuse and non-canonical field aliases. The security, protocol, chain-core, client-integration, and independent-publication-validation gates have passed, and the source is `PUBLICATION_READY_EXPERIMENTAL`
@@ -538,7 +538,7 @@ The repository now includes the production core plus a reference Go batch builde
 
 The following rules are breaking and normative for new SDK work:
 
-- The active circuit set is `privacy-note-v1-u128-audit-field-v1`. Note, disclosure, and encrypted-envelope binary data use `privacy-fixed-v2`; `NotePlaintextV1` is exactly 358 bytes, `DisclosurePlaintextV1` is exactly 400 bytes, and every encrypted payload includes the canonical 20-byte envelope header and exact kind. Raw ciphertext, JSON plaintext, trailing bytes, and cross-kind decoding must be rejected.
+- The active circuit set is `privacy-note-v1-u128-audit-field-v2`. Note, disclosure, and encrypted-envelope binary data use `privacy-fixed-v2`; `NotePlaintextV1` is exactly 358 bytes, `DisclosurePlaintextV1` is exactly 400 bytes, and every encrypted payload includes the canonical 20-byte envelope header and exact kind. Raw ciphertext, JSON plaintext, trailing bytes, and cross-kind decoding must be rejected.
 - Amounts are canonical decimal strings bounded by `M = 2^128-1`; calculate with `bigint` and check both input/output totals of each proof against `M`. Do not cap per-asset wallet balances or payroll/audit totals across proofs. Wallet files use version `3`; codec lengths and reserve bounds follow the [HTTP API amount contract](clairveil-proverd-http-api.md#uint128-amount-contract).
 - This transition requires fresh genesis. Delete cached notes, scan cursors, prepared/proof jobs, circuit identity metadata, and old development artifacts, then regenerate artifacts and rescan. There is no compatibility decode or in-place state migration from the earlier contract.
 - `AssetRegistryV1` is the authoritative one-to-one mapping between canonical denom and 32-byte `asset_id`. A client may derive an ID for validation, but must not invent a denom by interpreting or hashing an ID; resolve it through the registry query and fail closed on a mismatch.

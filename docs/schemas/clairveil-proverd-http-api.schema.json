@@ -401,7 +401,7 @@
       "required": ["version", "circuit_set_id", "circuit_id", "artifact_hash", "public_inputs", "witness"],
       "properties": {
         "version": { "$ref": "#/$defs/versionV1" },
-        "circuit_set_id": { "const": "privacy-note-v1-u128-audit-field-v1" },
+        "circuit_set_id": { "const": "privacy-note-v1-u128-audit-field-v2" },
         "circuit_id": { "$ref": "#/$defs/auditFieldCircuitID" },
         "artifact_hash": { "$ref": "#/$defs/base64Bytes32" },
         "public_inputs": {
@@ -419,7 +419,7 @@
       "required": ["version", "circuit_set_id", "circuit_id", "artifact_hash", "public_inputs", "proof"],
       "properties": {
         "version": { "$ref": "#/$defs/versionV1" },
-        "circuit_set_id": { "const": "privacy-note-v1-u128-audit-field-v1" },
+        "circuit_set_id": { "const": "privacy-note-v1-u128-audit-field-v2" },
         "circuit_id": { "$ref": "#/$defs/auditFieldCircuitID" },
         "artifact_hash": { "$ref": "#/$defs/base64Bytes32" },
         "public_inputs": {

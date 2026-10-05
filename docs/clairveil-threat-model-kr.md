@@ -92,7 +92,7 @@ flowchart LR
 
 - 현재 V2 proof의 audit plaintext/note 관계 및 Aux bytes 결속은 수신자 recovery ciphertext의 복호화 가능성을 보장하지 않습니다. 수신 완료는 수신자가 복호화한 note의 commitment를 출처가 인증된 확정 on-chain output과 대조하고 wallet에 반영한 뒤에만 표시합니다. 체인 거래 성공이나 audit 복호화 성공만으로 이 조건을 대체할 수 없습니다.
 - 커스텀 note randomness/reader와 활성 user/full disclosure blinding에는 충분한 entropy의 독립적인 CSPRNG 입력이 필요합니다. 형식·nonzero·inequality·비재사용 검사는 entropy를 입증하지 않으며 비활성 user disclosure의 zero sentinel은 유지합니다. Note secret/randomness를 network 사이에 재사용하면 안 됩니다. 거래의 network binding과 달리 note commitment/nullifier에는 chain domain이 없으며 변경에는 별도 note-version migration이 필요합니다.
-- Suite 2의 Keccak 유도 Poseidon2 상수와 두 field tag를 쓰는 SAFE 초기화는 전문 암호 검토가 미완료입니다. 차이 자체가 공격 성공의 증거는 아니며 기존 단위 테스트도 보안 분석을 대신하지 않습니다. 정확한 검토·version 경계는 [회로 가이드](clairveil-circuits-kr.md)에 있습니다.
+- Suite 3는 공개 reference Poseidon2 상수를 고정합니다. 두 field tag를 쓰는 SAFE 초기화와 전체 KDF/AE 구성의 전문 암호 검토는 미완료이며 reference KAT와 단위 테스트는 보안 분석을 대신하지 않습니다. 정확한 검토·version 경계는 [회로 가이드](clairveil-circuits-kr.md)에 있습니다.
 - 회로 변경으로 R1CS/PK/VK가 바뀌면 bundle·manifest·consensus identity를 함께 갱신해야 합니다. 기존 상태의 identity를 보존하며 전환하는 절차는 미완료이며 `audit_upgrade.go`의 PreBlocker 연결은 identity rotation 구현이 아닙니다. DB identity를 자동 덮어쓰지 말고 기존 체인 전환은 별도 합의된 migration을 요구합니다.
 - Production MPC ceremony와 source→R1CS→PK/VK provenance 검증은 미완료 배포 조건입니다. `clairveil-setup --development`의 single-party setup과 manifest checksum 일치는 이를 대신하거나 audited-source 동등성을 증명하지 않습니다.
 - BatchJoinSplit16x32를 포함해 repo가 생성하는 artifact는 development 전용이며 formal trusted setup, production artifact release, external audit를 수행하지 않았습니다.
@@ -109,7 +109,7 @@ Before a downstream project treats Clairveil as production-ready, it should at m
 2. Define remote prover authentication, TLS, rate limit, timeout, logging, and data-retention policy.
 3. Define wallet storage encryption and seed/key derivation custody policy.
 4. Audit epoch private-key custody, governance rotation, incident response를 정의합니다.
-5. Manifest/startup check로 consensus `privacy-note-v1-u128-audit-field-v1` identity를 고정·검증하고 signed artifact release metadata를 사용합니다.
+5. Manifest/startup check로 consensus `privacy-note-v1-u128-audit-field-v2` identity를 고정·검증하고 signed artifact release metadata를 사용합니다.
 6. Run Clairveil conformance fixtures against the downstream JS/TS SDK.
 7. Downstream prefix, denom, public V4 audit configuration, V1 wallet/V2 audit query route로 local node e2e를 실행합니다.
 8. Add chain-specific threat model for EVM, policy module, precompile, relayer, and frontend integrations.
@@ -121,7 +121,7 @@ Before a downstream project treats Clairveil as production-ready, it should at m
 
 `POST /v1/prover/deposit`의 wallet-to-prover trust boundary에는 receiver public key, amount, asset ID, randomness, commitment가 포함됩니다. Encrypted note, creator, denom, memo, seed, chain ID는 밖에 남습니다. Remote prover는 이 witness metadata를 correlate할 수 있으므로 body log, telemetry, retention, authentication, admission, readiness가 security control이며 automatic failover는 보호 대상 노출을 확대합니다. Exact contract는 [deposit API](clairveil-proverd-http-api-kr.md#deposit), 공통 transport control은 [general HTTP API](clairveil-proverd-http-api-kr.md)에 있습니다.
 
-Active identity는 required descriptor `deposit-audit-field-u128-v1`, `spend-audit-field-u128-v1`, `joinsplit-2x2-audit-field-u128-v1`, `batch-joinsplit-16x32-audit-field-u128-v1`을 가진 `privacy-note-v1-u128-audit-field-v1`이고 canonical payload contract는 `privacy-fixed-v2`입니다. 이전 state, raw ciphertext, JSON note/disclosure plaintext, three-circuit artifact, proof job, wallet cache는 의도적으로 호환되지 않습니다. 재사용하면 cross-version alias와 stale-root risk가 생기므로 지원하는 전환 방식은 fresh genesis, artifact/cache 삭제, full rescan입니다.
+Active identity는 required descriptor `deposit-audit-field-u128-v1`, `spend-audit-field-u128-v1`, `joinsplit-2x2-audit-field-u128-v1`, `batch-joinsplit-16x32-audit-field-u128-v1`을 가진 `privacy-note-v1-u128-audit-field-v2`이고 canonical payload contract는 `privacy-fixed-v2`입니다. 이전 state, raw ciphertext, JSON note/disclosure plaintext, three-circuit artifact, proof job, wallet cache는 의도적으로 호환되지 않습니다. 재사용하면 cross-version alias와 stale-root risk가 생기므로 지원하는 전환 방식은 fresh genesis, artifact/cache 삭제, full rescan입니다.
 
 새롭거나 더 명확해진 trust-boundary threat는 아래와 같습니다.
 

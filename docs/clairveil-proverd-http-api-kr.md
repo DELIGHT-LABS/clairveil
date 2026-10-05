@@ -12,7 +12,7 @@
 
 `/v2`는 HTTP route major version입니다. JSON envelope version과 독립적이므로 현재 request/response struct는 모두 문자열 `v1`을 요구합니다.
 
-V2 route는 development-only입니다. `clairveil-proverd`는 일치하는 `privacy-note-v1-u128-audit-field-v1` artifact directory와 `CLAIRVEIL_PRIVACY_ZK_ARTIFACT_DIR` 없이는 시작하지 않습니다. 전체 witness에 transaction secret이 있으므로 명시적으로 신뢰한 local prover만 사용하세요.
+V2 route는 development-only입니다. `clairveil-proverd`는 일치하는 `privacy-note-v1-u128-audit-field-v2` artifact directory와 `CLAIRVEIL_PRIVACY_ZK_ARTIFACT_DIR` 없이는 시작하지 않습니다. 전체 witness에 transaction secret이 있으므로 명시적으로 신뢰한 local prover만 사용하세요.
 
 ## uint128 금액 계약
 
@@ -29,7 +29,7 @@ JSON 금액은 canonical decimal string이고 JS 계산에는 `bigint`를 사용
 ```json
 {
   "version": "v1",
-  "circuit_set_id": "privacy-note-v1-u128-audit-field-v1",
+  "circuit_set_id": "privacy-note-v1-u128-audit-field-v2",
   "circuit_id": "deposit-audit-field-u128-v1",
   "artifact_hash": "base64-encoded 32 bytes",
   "public_inputs": ["base64-encoded canonical field element", "... exactly 23 entries"],
@@ -44,7 +44,7 @@ JSON 금액은 canonical decimal string이고 JS 계산에는 `bigint`를 사용
 ```json
 {
   "version": "v1",
-  "circuit_set_id": "privacy-note-v1-u128-audit-field-v1",
+  "circuit_set_id": "privacy-note-v1-u128-audit-field-v2",
   "circuit_id": "deposit-audit-field-u128-v1",
   "artifact_hash": "base64-encoded 32 bytes",
   "public_inputs": ["same 23 base64 values, in order"],

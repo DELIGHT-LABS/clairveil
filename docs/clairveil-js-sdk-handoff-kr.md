@@ -463,7 +463,7 @@ JS SDK handoff가 완료되었다고 보려면 아래가 가능해야 합니다.
 ## 14. Go core 쪽에서 JS SDK가 믿어도 되는 것
 
 현재 JS SDK가 안정 계약으로 삼아도 되는 항목은 아래입니다.
-- 현재 prover integration은 `POST` `/v2/prover/audit-field`, request/response envelope `v1`, `privacy-note-v1-u128-audit-field-v1`, base64 `[]byte` field, final PI23입니다.
+- 현재 prover integration은 `POST` `/v2/prover/audit-field`, request/response envelope `v1`, `privacy-note-v1-u128-audit-field-v2`, base64 `[]byte` field, final PI23입니다.
 - Client는 반복 response binding 뒤 exact artifact identity로 local verification을 수행해야 합니다. 아래의 이전 `/v1` example contract는 live V2 SDK surface가 아닌 legacy-only fixture reference입니다.
 
 - current `clairveil.privacy.v2` asset/admin message와 V2 audit query
@@ -477,7 +477,7 @@ JS SDK handoff가 완료되었다고 보려면 아래가 가능해야 합니다.
 - user disclosure policy/mode label
 - current V2 asset message는 공통 envelope `v1`/PI23 contract의 audit-field proof와 authorization을 요구
 - 보존 legacy fixture: deposit payload/proof/request/response `v1`, transfer payload `v5`와 proof/request/response `v2`, withdraw payload/proof/request/response `v2`, batch payload `batch-transfer-payload-v1`·proof `batch-transfer-proof-v1`·request/response `v1`, disclosure plaintext/query `privacy-fixed-v2`. Current V2 wire가 아님
-- active circuit set `privacy-note-v1-u128-audit-field-v1`, consensus `CircuitSetIdentity` schema `v1`, manifest schema `v2`
+- active circuit set `privacy-note-v1-u128-audit-field-v2`, consensus `CircuitSetIdentity` schema `v1`, manifest schema `v2`
 - sole live prover HTTP path `/v2/prover/audit-field`; 나열된 `/v1` route는 보존 fixture 전용
 - conformance fixture files under `x/privacy/client/sdk/conformance/testdata`
 - `DISCLOSURE-BLINDING-SEPARATION` V1 semantics/error code와 완료된 production 2x2 circuit/native/prepared/structured pre-sign enforcement. Downstream signer도 SDK-wide secret reuse와 non-canonical field alias 거부를 포함한 fail-before-release contract를 유지해야 함. security, protocol, chain-core, and client-integration gates와 독립 공개 검증은 PASS했고 source는 `PUBLICATION_READY_EXPERIMENTAL`
@@ -536,7 +536,7 @@ Repository에는 production core와 reference Go batch builder, bounded proof ad
 
 새 SDK 작업에는 아래 breaking rule을 normative하게 적용합니다.
 
-- Active circuit set은 `privacy-note-v1-u128-audit-field-v1`입니다. Note, disclosure, encrypted-envelope binary data는 `privacy-fixed-v2`를 사용합니다. `NotePlaintextV1`은 정확히 358 bytes, `DisclosurePlaintextV1`은 정확히 400 bytes이며 모든 encrypted payload에는 canonical 20-byte envelope header와 정확한 kind가 있어야 합니다. Raw ciphertext, JSON plaintext, trailing bytes, cross-kind decoding은 거부합니다.
+- Active circuit set은 `privacy-note-v1-u128-audit-field-v2`입니다. Note, disclosure, encrypted-envelope binary data는 `privacy-fixed-v2`를 사용합니다. `NotePlaintextV1`은 정확히 358 bytes, `DisclosurePlaintextV1`은 정확히 400 bytes이며 모든 encrypted payload에는 canonical 20-byte envelope header와 정확한 kind가 있어야 합니다. Raw ciphertext, JSON plaintext, trailing bytes, cross-kind decoding은 거부합니다.
 - 금액은 `M = 2^128-1` 이하 canonical decimal string이며 계산에는 `bigint`를 사용합니다. 한 proof의 입력·출력 합계에도 `M` 상한을 검사합니다. 자산별 wallet 잔액·여러 proof의 payroll/audit 합계에는 상한을 적용하지 않습니다. Wallet 파일은 version `3`이며 codec 길이와 reserve 범위는 [HTTP API 금액 계약](clairveil-proverd-http-api-kr.md#uint128-금액-계약)을 따릅니다.
 - 이 전환에는 fresh genesis가 필요합니다. Cached note, scan cursor, prepared/proof job, circuit identity metadata, old development artifact를 삭제한 뒤 artifact를 다시 생성하고 rescan합니다. 이전 계약을 위한 compatibility decode나 in-place state migration은 없습니다.
 - `AssetRegistryV1`이 canonical denom과 32-byte `asset_id`의 authoritative one-to-one mapping입니다. Client는 검증을 위해 ID를 derive할 수 있지만 ID를 해석하거나 hash해서 denom을 임의로 만들면 안 됩니다. Registry query로 resolve하고 mismatch에서는 fail closed합니다.

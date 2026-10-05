@@ -2,7 +2,7 @@ import { createServer, type IncomingMessage, type ServerResponse } from "node:ht
 import { randomBytes } from "node:crypto";
 
 const route = "/v2/prover/audit-field";
-const circuitSetID = "privacy-note-v1-u128-audit-field-v1";
+const circuitSetID = "privacy-note-v1-u128-audit-field-v2";
 const circuitID = "deposit-audit-field-u128-v1";
 const pi23Length = 23;
 

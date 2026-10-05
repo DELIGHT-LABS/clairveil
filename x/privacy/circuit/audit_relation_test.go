@@ -280,3 +280,31 @@ func TestP2AuditRelation(t *testing.T) {
 func kindName(kind auditfield.Kind) string {
 	return []string{"", "deposit", "spend", "join", "batch"}[kind]
 }
+
+// The same upstream KAT exercised by native T13 also checks the circuit's
+// initial matrix, round ordering, constants and output lanes independently.
+type poseidon2ReferenceKAT struct{ Input, Output [3]frontend.Variable }
+
+func (c *poseidon2ReferenceKAT) Define(api frontend.API) error {
+	s := auditSponge{api: api, state: c.Input}
+	s.permute()
+	for i := range c.Output {
+		api.AssertIsEqual(s.state[i], c.Output[i])
+	}
+	return nil
+}
+func TestPoseidon2ReferenceKAT(t *testing.T) {
+	assignment := &poseidon2ReferenceKAT{Input: [3]frontend.Variable{0, 1, 2}}
+	for i, hex := range []string{
+		"0bb61d24daca55eebcb1929a82650f328134334da98ea4f847f760054f4a3033",
+		"303b6f7c86d043bfcbcc80214f26a30277a15d3f74ca654992defe7ff8d03570",
+		"1ed25194542b12eef8617361c3ba7c52e660b145994427cc86296242cf766ec8",
+	} {
+		assignment.Output[i], _ = new(big.Int).SetString(hex, 16)
+	}
+	ccs, err := frontend.Compile(ecc.BN254.ScalarField(), r1cs.NewBuilder, &poseidon2ReferenceKAT{})
+	require.NoError(t, err)
+	witness, err := frontend.NewWitness(assignment, ecc.BN254.ScalarField())
+	require.NoError(t, err)
+	require.NoError(t, ccs.IsSolved(witness))
+}

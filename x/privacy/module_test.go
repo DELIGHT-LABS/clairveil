@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"testing"
 
+	"github.com/DELIGHT-LABS/clairveil/x/privacy/crypto/auditfield"
 	"github.com/DELIGHT-LABS/clairveil/x/privacy/types"
 	"github.com/stretchr/testify/require"
 )
@@ -18,7 +19,7 @@ func TestAuditRuntimeBasicAcceptsOnlyFreshV4Genesis(t *testing.T) {
 		Mode:               "FRESH",
 		NetworkNonce:       make([]byte, 32),
 		InitialHeight:      1,
-		InitialAuditKey:    types.InitialAuditKeyV4{Epoch: 1, Suite: 2, KeyID: make([]byte, 32), PublicKey: make([]byte, 64), PoP: make([]byte, 96)},
+		InitialAuditKey:    types.InitialAuditKeyV4{Epoch: 1, Suite: auditfield.AuditSuite, KeyID: make([]byte, 32), PublicKey: make([]byte, 64), PoP: make([]byte, 96)},
 		CircuitSetIdentity: identity,
 		AssetRegistry: []*types.AssetRegistryEntryV1{{
 			CanonicalDenom: "uclair",

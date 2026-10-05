@@ -35,7 +35,7 @@ It packages shielded identity derived from transparent accounts, shielded deposi
 | Item | Current baseline |
 | --- | --- |
 | Publication status | `PUBLICATION_READY_EXPERIMENTAL`; source/reference publication, not production deployment approval |
-| Consensus circuit set | `privacy-note-v1-u128-audit-field-v1` with audit-field V2 runtime state |
+| Consensus circuit set | `privacy-note-v1-u128-audit-field-v2` with audit-field V2 runtime state |
 | Current client contract | V2 asset messages; audit-field request/response envelope `v1` with exact artifact binding and final PI23 |
 | Retained legacy fixtures | `privacy-fixed-v2`; transfer payload `v5`, proof/prover contract `v2` |
 | Batch surface | `BatchJoinSplit16x32`, `MsgBatchTransfer`; Go SDK/prover/scanner/payroll/CLI reference implementation for batch integration |

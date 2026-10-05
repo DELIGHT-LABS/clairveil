@@ -162,7 +162,7 @@ func TestAuditContextIsNonceFreeAndCopiesInputs(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if values[0] != Field32FromUint64(2) || values[1] != Field32FromUint64(2) || values[2] != Field32FromUint64(3) || values[3] != Field32FromUint64(9) {
+	if values[0] != Field32FromUint64(2) || values[1] != Field32FromUint64(3) || values[2] != Field32FromUint64(3) || values[3] != Field32FromUint64(9) {
 		t.Fatalf("unexpected T prefix: %#v", values[:4])
 	}
 	if values[24][31] != 7 {

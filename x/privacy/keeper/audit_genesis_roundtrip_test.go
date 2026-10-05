@@ -10,6 +10,7 @@ import (
 
 	"github.com/DELIGHT-LABS/clairveil/internal/auditinit"
 	privacycrypto "github.com/DELIGHT-LABS/clairveil/x/privacy/crypto"
+	"github.com/DELIGHT-LABS/clairveil/x/privacy/crypto/auditfield"
 	"github.com/DELIGHT-LABS/clairveil/x/privacy/types"
 	sdk "github.com/cosmos/cosmos-sdk/types"
 	authtypes "github.com/cosmos/cosmos-sdk/x/auth/types"
@@ -194,7 +195,7 @@ func auditGenesisTestKey(t *testing.T, k *Keeper, ctx sdk.Context, scalar int64,
 	require.NoError(t, err)
 	point := key.Point()
 	pointBytes := point.Bytes()
-	return &auditKeyRecord{Epoch: epoch, KeyID: key.ID(), Suite: 2, PK: pointBytes, PoP: popBytes, ActivationHeight: activation, RegisteredHeight: registered, Origin: origin}
+	return &auditKeyRecord{Epoch: epoch, KeyID: key.ID(), Suite: auditfield.AuditSuite, PK: pointBytes, PoP: popBytes, ActivationHeight: activation, RegisteredHeight: registered, Origin: origin}
 }
 
 func TestValidateLoadedAuditIdentityPinsInitialKey(t *testing.T) {
@@ -203,7 +204,7 @@ func TestValidateLoadedAuditIdentityPinsInitialKey(t *testing.T) {
 	identity := auditGenesisTestIdentity()
 	k.audit = &auditRuntime{identity: identity, initialHeight: 1}
 	key := auditGenesisTestKey(t, k, ctx, 31, 1, 0, 0, auditOrigin{Kind: 3})
-	k.audit.initialKey = types.InitialAuditKeyV4{Epoch: 1, Suite: 2, KeyID: append([]byte(nil), key.KeyID[:]...), PublicKey: append([]byte(nil), key.PK...)}
+	k.audit.initialKey = types.InitialAuditKeyV4{Epoch: 1, Suite: auditfield.AuditSuite, KeyID: append([]byte(nil), key.KeyID[:]...), PublicKey: append([]byte(nil), key.PK...)}
 	network, err := k.auditNetwork(ctx)
 	require.NoError(t, err)
 	raw, err := encodeAuditKey(key, network, 1)
@@ -234,5 +235,12 @@ func TestAuditRuntimeRequiresExpectedInitialKey(t *testing.T) {
 	k, _, bank := setupCacheAwareDepositKeeper(t)
 	err := k.ConfigureAuditRuntime(AuditRuntimeConfig{PrincipalAdapter: auditApplyTestPrincipal{bank: bank}, InitialHeight: 1, Authority: authtypes.NewModuleAddress("gov").String()})
 	require.ErrorContains(t, err, "expected initial audit key is required")
+	require.False(t, k.AuditRuntimeEnabled())
+}
+
+func TestAuditRuntimeRejectsPreviousSuite(t *testing.T) {
+	k, _, bank := setupCacheAwareDepositKeeper(t)
+	err := k.ConfigureAuditRuntime(AuditRuntimeConfig{PrincipalAdapter: auditApplyTestPrincipal{bank: bank}, InitialHeight: 1, Authority: authtypes.NewModuleAddress("gov").String(), ExpectedInitialAuditKey: types.InitialAuditKeyV4{Epoch: 1, Suite: 2, KeyID: make([]byte, 32), PublicKey: make([]byte, 64)}})
+	require.ErrorContains(t, err, "suite 3")
 	require.False(t, k.AuditRuntimeEnabled())
 }

@@ -169,7 +169,7 @@ func auditEpochKey(prefix byte, epoch uint64) []byte {
 }
 
 func (v *auditKeyRecord) validate(network [32]byte, initialHeight uint64) error {
-	if v == nil || v.Epoch == 0 || v.Suite != 2 || v.ActivationHeight > math.MaxInt64 || v.RegisteredHeight > math.MaxInt64 || v.Origin.Height != v.RegisteredHeight {
+	if v == nil || v.Epoch == 0 || v.Suite != auditfield.AuditSuite || v.ActivationHeight > math.MaxInt64 || v.RegisteredHeight > math.MaxInt64 || v.Origin.Height != v.RegisteredHeight {
 		return fmt.Errorf("invalid audit key record")
 	}
 	if err := v.Origin.validate(true); err != nil {

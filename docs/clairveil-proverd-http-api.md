@@ -12,7 +12,7 @@ This is the current shared HTTP contract for `clairveil-proverd`. It describes t
 
 `/v2` is the HTTP route major version. It is deliberately independent of the JSON envelope version: both request and response structs currently require the literal string `v1`.
 
-The V2 route is development-only. `clairveil-proverd` requires a matching `privacy-note-v1-u128-audit-field-v1` artifact directory and refuses to start without `CLAIRVEIL_PRIVACY_ZK_ARTIFACT_DIR`. Use an explicitly trusted, locally controlled prover: the complete witness includes transaction secrets.
+The V2 route is development-only. `clairveil-proverd` requires a matching `privacy-note-v1-u128-audit-field-v2` artifact directory and refuses to start without `CLAIRVEIL_PRIVACY_ZK_ARTIFACT_DIR`. Use an explicitly trusted, locally controlled prover: the complete witness includes transaction secrets.
 
 ## uint128 amount contract
 
@@ -29,7 +29,7 @@ All requests are strict JSON objects with exactly these fields:
 ```json
 {
   "version": "v1",
-  "circuit_set_id": "privacy-note-v1-u128-audit-field-v1",
+  "circuit_set_id": "privacy-note-v1-u128-audit-field-v2",
   "circuit_id": "deposit-audit-field-u128-v1",
   "artifact_hash": "base64-encoded 32 bytes",
   "public_inputs": ["base64-encoded canonical field element", "... exactly 23 entries"],
@@ -44,7 +44,7 @@ The successful response repeats the complete public binding:
 ```json
 {
   "version": "v1",
-  "circuit_set_id": "privacy-note-v1-u128-audit-field-v1",
+  "circuit_set_id": "privacy-note-v1-u128-audit-field-v2",
   "circuit_id": "deposit-audit-field-u128-v1",
   "artifact_hash": "base64-encoded 32 bytes",
   "public_inputs": ["same 23 base64 values, in order"],

@@ -4,6 +4,8 @@
 
 영문판: [clairveil-operations-guide.md](clairveil-operations-guide.md)
 
+Suite 3 전환은 fresh 개발 체인 전용입니다. `go run ./cmd/clairveil-setup --development --out <new-artifact-dir>`로 네 회로의 새 R1CS/PK/VK와 manifest를 생성하고, node/prover/SDK 모두 같은 새 bundle을 사용해야 합니다. 새 set ID로 network digest가 바뀌고 suite 값으로 KeyID와 PoP가 바뀌므로 audit key 등록·genesis를 새로 생성합니다. 이전 suite 2 state, proof, artifact와 wallet/scan/proof cache는 재사용하지 않고 새 genesis에서 다시 시작합니다. 개별 circuit ID·PI23 schema/hash·파일명, AuditVersion=2 envelope 배치 및 V2 CLI/HTTP/protobuf 형태는 유지합니다.
+
 ## 1. 운영 책임 경계
 
 | 영역 | Clairveil repo | Downstream project |
@@ -19,7 +21,7 @@
 
 Production-like node는 initial audit key와 proof of possession을 담은 public V4 audit configuration을 입력받고, privacy module account를 bank module account로 등록하며, configured circuit identity를 supplied artifact manifest에 결합해야 합니다. Wallet 동기화용 V1 scan/tree/reserve/asset query와 별도로 live audit configuration/key history용 V2 `audit/configuration`, `audit/key_schedule`, `audit/keys/{epoch}` query를 노출합니다. Release 전 snapshot/restore rehearsal도 완료해야 합니다. 이 store는 일반 Cosmos state와 wallet scan state이며 transaction replay archive나 audit ledger가 아닙니다.
 
-V2 audit transfer는 four-circuit `privacy-note-v1-u128-audit-field-v1` consensus identity와 일치하는 local audit-field VK가 있을 때만 활성화합니다.
+V2 audit transfer는 four-circuit `privacy-note-v1-u128-audit-field-v2` consensus identity와 일치하는 local audit-field VK가 있을 때만 활성화합니다.
 
 ```bash
 clairveild start \
@@ -40,7 +42,7 @@ clairveil-setup --out artifacts/privacy --development
 
 uint128 확장과 0 deposit 허용을 함께 반영한 현재 회로는 기존 v0.5.x 및 v0.6.0 R1CS/PK/VK와 호환되지 않습니다. 현재 source의 `clairveil-setup --out <new-directory> --development`로 전체 4회로 bundle과 manifest를 다시 생성하고, 새 manifest의 `CircuitSetIdentity`를 fresh genesis의 audit configuration에 반영해야 합니다. 기존 key나 manifest를 재사용하지 말고 node/prover의 strict identity 검증을 통과해야 합니다. In-place 회로 migration은 제공하지 않으며, 이 절차는 development setup으로 production trusted setup을 대신하지 않습니다.
 
-`privacy-note-v1-u128-audit-field-v1`은 `deposit-audit-field-u128-v1`, `spend-audit-field-u128-v1`, `joinsplit-2x2-audit-field-u128-v1`, `batch-joinsplit-16x32-audit-field-u128-v1` exact order의 descriptor를 요구합니다. Validator는 consensus identity를 비교하고 네 VK만 load하며 prover readiness는 선택한 R1CS/PK pair만 lazy load합니다. `privacy_zk_manifest.json` schema `v2`는 ordered descriptor, VK SHA-256, public-input schema SHA-256을 포함해 `CircuitSetIdentity` schema `v1`과 일치해야 합니다. Environment checksum은 추가 consistency check일 뿐 consensus identity를 override할 수 없고, mismatch는 startup/readiness를 실패시켜야 합니다.
+`privacy-note-v1-u128-audit-field-v2`은 `deposit-audit-field-u128-v1`, `spend-audit-field-u128-v1`, `joinsplit-2x2-audit-field-u128-v1`, `batch-joinsplit-16x32-audit-field-u128-v1` exact order의 descriptor를 요구합니다. Validator는 consensus identity를 비교하고 네 VK만 load하며 prover readiness는 선택한 R1CS/PK pair만 lazy load합니다. `privacy_zk_manifest.json` schema `v2`는 ordered descriptor, VK SHA-256, public-input schema SHA-256을 포함해 `CircuitSetIdentity` schema `v1`과 일치해야 합니다. Environment checksum은 추가 consistency check일 뿐 consensus identity를 override할 수 없고, mismatch는 startup/readiness를 실패시켜야 합니다.
 
 Repository artifact는 development artifact이며 formal trusted setup이나 production distribution이 아닙니다. Production release는 circuit source commit, generation command, checksum manifest, signer를 기록하고 artifact를 read-only mount하며 directory를 `--audit-artifacts`로 전달하고 stale artifact 또는 chain verifier mismatch를 release blocker로 처리해야 합니다. Node startup은 manifest와 consensus identity 검사를 자동으로 수행합니다. 기록된 batch artifact hash와 resource history는 [clairveil-batch-joinsplit-16x32-kr.md](clairveil-batch-joinsplit-16x32-kr.md)에 남아 있습니다.
 
@@ -87,7 +89,7 @@ Snapshot, restore, migration 뒤에는 `Leaf/*`, `MerkleNode/*`, `CommitmentInde
 
 Configured prover endpoint 하나를 사용하고 automatic failover를 비활성화합니다. Timeout/response check 뒤 같은 endpoint를 retry하는 것은 허용됩니다. Witness-bearing request를 다른 endpoint로 보내려면 추가 operator와 privacy boundary를 명시한 사용자 또는 product-policy의 explicit opt-in이 필요하며 availability만으로 disclosure 범위를 넓힐 수 없습니다.
 
-현재 contract는 `/v2/prover/audit-field`, request/response envelope `v1`, `privacy-note-v1-u128-audit-field-v1`, base64 byte slice, final PI23입니다. V2 message 전에 exact local artifact identity로 response를 확인해야 합니다. Transfer/withdraw/batch/deposit V1 자료는 V2 input이 아닌 legacy evidence입니다. Request body, bearer credential, signature, disclosure plaintext/blinding, proof를 log, trace, crash dump, analytics에서 제외합니다.
+현재 contract는 `/v2/prover/audit-field`, request/response envelope `v1`, `privacy-note-v1-u128-audit-field-v2`, base64 byte slice, final PI23입니다. V2 message 전에 exact local artifact identity로 response를 확인해야 합니다. Transfer/withdraw/batch/deposit V1 자료는 V2 input이 아닌 legacy evidence입니다. Request body, bearer credential, signature, disclosure plaintext/blinding, proof를 log, trace, crash dump, analytics에서 제외합니다.
 
 ### Production HTTP 경계
 
@@ -152,7 +154,7 @@ make release-pack
 make release-pack-verify
 ```
 
-Reference prover image는 `make docker-proverd-build`로 build합니다. Release note에는 proto/fixture/schema/CLI/prover contract impact, ZK artifact impact, accepted vulnerability, downstream action, artifact checksum/provenance policy, circuit-set/public-witness/gas/scan-schema version(`privacy-note-v1-u128-audit-field-v1`, PI23, `AuditGasModelV1`, `privacy-sequence-v1`, `privacy-scan-v2`)을 포함합니다.
+Reference prover image는 `make docker-proverd-build`로 build합니다. Release note에는 proto/fixture/schema/CLI/prover contract impact, ZK artifact impact, accepted vulnerability, downstream action, artifact checksum/provenance policy, circuit-set/public-witness/gas/scan-schema version(`privacy-note-v1-u128-audit-field-v2`, PI23, `AuditGasModelV1`, `privacy-sequence-v1`, `privacy-scan-v2`)을 포함합니다.
 
 ## 12. Incident 대응 기준
 

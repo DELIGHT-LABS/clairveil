@@ -1,16 +1,30 @@
 package keeper
 
 import (
+	"bytes"
+	"context"
+	"crypto/sha256"
 	"encoding/base64"
 	"encoding/binary"
-	"encoding/hex"
+	"io"
+	"math/big"
+	"net/http/httptest"
 	"os"
-	"strings"
+	"path/filepath"
 	"testing"
+	"time"
 
+	"github.com/DELIGHT-LABS/clairveil/x/privacy/amount"
+	privacyaudit "github.com/DELIGHT-LABS/clairveil/x/privacy/client/sdk/audit"
+	privacydeposit "github.com/DELIGHT-LABS/clairveil/x/privacy/client/sdk/deposit"
+	"github.com/DELIGHT-LABS/clairveil/x/privacy/client/sdk/proverservice"
+	"github.com/DELIGHT-LABS/clairveil/x/privacy/client/sdk/provertransport"
+	privacycrypto "github.com/DELIGHT-LABS/clairveil/x/privacy/crypto"
+	"github.com/DELIGHT-LABS/clairveil/x/privacy/crypto/auditfield"
 	privacytypes "github.com/DELIGHT-LABS/clairveil/x/privacy/types"
 	privacyv2 "github.com/DELIGHT-LABS/clairveil/x/privacy/types/v2"
 	privacyzk "github.com/DELIGHT-LABS/clairveil/x/privacy/zk"
+	edwards "github.com/consensys/gnark-crypto/ecc/bn254/twistededwards"
 	sdk "github.com/cosmos/cosmos-sdk/types"
 	authtypes "github.com/cosmos/cosmos-sdk/x/auth/types"
 	govtypes "github.com/cosmos/cosmos-sdk/x/gov/types"
@@ -36,28 +50,25 @@ func TestDepositWithFunderV2VerifiesRealAuditProofAndApplies(t *testing.T) {
 	var nonce [32]byte
 	nonce[0] = 0x49
 
-	decode := func(encoded string, size int) []byte {
-		t.Helper()
-		decoded, decodeErr := base64.StdEncoding.DecodeString(encoded)
-		require.NoError(t, decodeErr)
-		require.Len(t, decoded, size)
-		return decoded
-	}
-	keyIDBytes := decode("gvfk9xCIZNE+T+J455O13IX5f3ZPnPmWmuHpY/nFqTI=", 32)
-	publicKey := decode("AaSUhgcEfxTc3qW68e0BROW5WqZS/S+enWWcIchOV5UFV8S2M2HCiTm/znbFK2yuwRRXhqFpGSVvxgayzwRRHQ==", 64)
-	pop := decode("Lv8yvkgce8bKootpV3cJ56ASKObFQht9T+D67mfjaucNncwleCLnLgQzyPMT1Ih6x7vEzCc++D0Q0uMGTgReiAWcAkWi3Nqu+WSZiM4nyHZc+i6r08dns0qYlldwSWxB", 96)
+	secret, err := privacycrypto.ImportAuditSecretKeyBE32(big.NewInt(23).FillBytes(make([]byte, 32)))
+	require.NoError(t, err)
+	key, err := privacycrypto.AuditKeyFromSecret(secret)
+	require.NoError(t, err)
+	keyID := key.ID()
+	keyIDBytes, publicKey := keyID[:], key.Point().Bytes()
 	require.NoError(t, k.ConfigureAuditRuntime(AuditRuntimeConfig{
 		PrincipalAdapter: auditApplyTestPrincipal{bank: bank}, ArtifactDir: artifactDir,
-		ExpectedIdentity: identity, ExpectedInitialAuditKey: privacytypes.InitialAuditKeyV4{Epoch: 1, Suite: 2, KeyID: keyIDBytes, PublicKey: publicKey}, NetworkNonce: nonce, InitialHeight: 1,
+		ExpectedIdentity: identity, ExpectedInitialAuditKey: privacytypes.InitialAuditKeyV4{Epoch: 1, Suite: auditfield.AuditSuite, KeyID: keyIDBytes, PublicKey: publicKey}, NetworkNonce: nonce, InitialHeight: 1,
 		Authority: authtypes.NewModuleAddress(govtypes.ModuleName).String(),
 	}))
-	var keyID [32]byte
-	copy(keyID[:], keyIDBytes)
 	network, err := k.auditNetwork(ctx)
 	require.NoError(t, err)
-	require.Equal(t, "dac0f8bbce2038e4fb543fe12fcbb7bfd21350bd12c7b6e64fe6c59b9d424022", hex.EncodeToString(network[:]))
+	popProof, err := privacycrypto.CreateAuditPoP96(secret, network, 1, 0)
+	require.NoError(t, err)
+	pop, err := popProof.Bytes()
+	require.NoError(t, err)
 	keyRecord := &auditKeyRecord{
-		Epoch: 1, KeyID: keyID, Suite: 2, PK: publicKey, PoP: pop,
+		Epoch: 1, KeyID: keyID, Suite: auditfield.AuditSuite, PK: publicKey, PoP: pop,
 		ActivationHeight: 0, RegisteredHeight: 0, Origin: auditOrigin{Kind: 3},
 	}
 	encodedKey, err := encodeAuditKey(keyRecord, network, 1)
@@ -69,24 +80,46 @@ func TestDepositWithFunderV2VerifiesRealAuditProofAndApplies(t *testing.T) {
 	binary.BigEndian.PutUint64(active[2:10], 1)
 	require.NoError(t, store.Set([]byte{auditActivePrefix}, active))
 
-	// This public fixture deposits 100 * 10^18 using the uint128 development
-	// bundle. It was prepared by the native SDK and proved with the same
-	// bundle used by the product circuit integration tests.
-	fixture, err := os.ReadFile("testdata/audit_v2_deposit_message.b64")
+	// Generate against the supplied bundle: a checked-in Groth16 proof is
+	// bound to a particular setup and cannot verify after fresh setup.
+	manifest, err := os.ReadFile(filepath.Join(artifactDir, privacyzk.ArtifactManifestFile))
 	require.NoError(t, err)
-	messageBytes, err := base64.StdEncoding.DecodeString(strings.TrimSpace(string(fixture)))
+	snapshot := privacyaudit.Snapshot{Network: network, Epoch: 1, Key: key, StateHeight: ctx.BlockHeight(), ArtifactHash: sha256.Sum256(manifest)}
+	creator := sdk.AccAddress(bytes.Repeat([]byte{0x31}, 20))
+	curve := edwards.GetEdwardsCurve()
+	var spend, view edwards.PointAffine
+	spend.ScalarMultiplication(&curve.Base, big.NewInt(11))
+	view.ScalarMultiplication(&curve.Base, big.NewInt(13))
+	sx, sy, err := privacycrypto.PublicPointFieldValues(spend)
 	require.NoError(t, err)
-	message := &privacyv2.MsgDeposit{}
-	require.NoError(t, message.Unmarshal(messageBytes))
+	vx, vy, err := privacycrypto.PublicPointFieldValues(view)
+	require.NoError(t, err)
+	value, err := amount.Parse("100000000000000000000")
+	require.NoError(t, err)
+	note, err := privacytypes.NewSecretNoteV1(sx, sy, vx, vy, value, privacytypes.ComputeSecretAssetIDV1("uclair"), privacycrypto.FieldValueFromUint64(17), "")
+	require.NoError(t, err)
+	commitment, err := note.CommitmentV1()
+	require.NoError(t, err)
+	raw := commitment.Bytes()
+	size, err := privacytypes.EncryptedEnvelopeV1Size(privacytypes.EnvelopeDepositNoteV1)
+	require.NoError(t, err)
+	cipher, err := privacytypes.WrapEncryptedEnvelopeV1(privacytypes.EnvelopeDepositNoteV1, make([]byte, size-privacytypes.EncryptedEnvelopeV1HeaderSize))
+	require.NoError(t, err)
+	prepared, err := privacydeposit.PrepareAuditV2FromNormalNote(snapshot, creator.String(), "100000000000000000000uclair", *note, &privacyv2.OutputEffect{Commitment: raw[:], Ciphertext: cipher}, 2000000000)
+	require.NoError(t, err)
+	defer prepared.Clear()
+	full, err := privacydeposit.BuildAuditV2Witness(prepared, *note)
+	require.NoError(t, err)
+	handler := proverservice.NewAuditFieldHandler(registry, identity, func() time.Time { return ctx.BlockTime() }, io.Discard, proverservice.DefaultMaxRequestBz, "")
+	server := httptest.NewServer(handler)
+	defer server.Close()
+	prover := provertransport.HTTPProverClient{BaseURL: server.URL, Client: server.Client()}
+	result, err := provertransport.ProvePreparedAuditField(context.Background(), prover, prepared, full, func(context.Context) (privacyaudit.Snapshot, error) { return snapshot, nil }, registry, identity)
+	require.NoError(t, err)
+	message := result.(*privacyv2.MsgDeposit)
 	require.Equal(t, "100000000000000000000uclair", message.Amount)
 	coin, err := sdk.ParseCoinNormalized(message.Amount)
 	require.NoError(t, err)
-	creatorBytes, err := sdk.GetFromBech32(message.Creator, "clair")
-	require.NoError(t, err)
-	creator := sdk.AccAddress(creatorBytes)
-	// Address bytes are the proof target; use this test process's configured
-	// prefix without changing the global SDK address configuration.
-	message.Creator = creator.String()
 	funder := sdk.AccAddress(make([]byte, 20))
 	for i := range funder {
 		funder[i] = 0x7a

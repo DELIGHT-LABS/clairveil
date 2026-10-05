@@ -4,6 +4,10 @@ All notable changes to Clairveil are documented in this file.
 
 [Release versioning rules](CONTRIBUTING.md#release-versioning-rules) are maintained with the repository instructions. Release contents and verification are defined by [the selected-path manifest](scripts/release-pack-paths.txt) and [the required-file manifest](scripts/release-pack-required-files.txt).
 
+## Unreleased
+
+- Replaced Poseidon2 constants with the pinned HorizenLabs BN254 reference under AuditSuite=3 and `privacy-note-v1-u128-audit-field-v2`. Fresh development genesis, new key IDs/PoPs, and regenerated artifacts for all four circuits are required. Earlier suite 2/artifact combinations are rejected; V2 APIs, envelope version/layout, individual circuit IDs, and PI23 schemas remain unchanged. See the [operations procedure](docs/clairveil-operations-guide.md).
+
 ## v0.6.1 - 2026-09-27
 
 ### Changed

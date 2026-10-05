@@ -7,7 +7,7 @@ import (
 	frct "github.com/DELIGHT-LABS/clairveil/x/privacy/crypto/internal/ctbn254/frct"
 )
 
-// sponge is the suite-2 fixed-rate SAFE sponge. It is deliberately private:
+// sponge is the suite-3 fixed-rate SAFE sponge. It is deliberately private:
 // callers use the typed audit encrypt/decrypt functions rather than supplying
 // arbitrary domains or associated data.
 type sponge struct {

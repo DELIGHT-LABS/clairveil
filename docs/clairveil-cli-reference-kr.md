@@ -552,7 +552,7 @@ Rehearsal은 0이 아닌 `RUN_LOCALNET`을 거절하는 legacy simulation입니�
 
 ## 11. Batch protocol compatibility
 
-CLI가 생성하고 검사하는 V2 circuit set은 `privacy-note-v1-u128-audit-field-v1`입니다. Note, disclosure, encrypted envelope는 canonical `privacy-fixed-v2`을 사용합니다. Command는 raw ciphertext나 legacy JSON plaintext가 아니라 typed envelope를 emit/consume합니다. `AssetRegistryV1`이 canonical denom과 32-byte asset ID resolve의 authoritative source입니다. Upgrade 시 fresh genesis를 사용하고 local wallet/scan/proof cache와 old development artifact를 삭제한 뒤 검토된 일치 artifact를 재사용하고 rescan합니다. Legacy decode나 in-place state migration은 없습니다.
+CLI가 생성하고 검사하는 V2 circuit set은 `privacy-note-v1-u128-audit-field-v2`입니다. Note, disclosure, encrypted envelope는 canonical `privacy-fixed-v2`을 사용합니다. Command는 raw ciphertext나 legacy JSON plaintext가 아니라 typed envelope를 emit/consume합니다. `AssetRegistryV1`이 canonical denom과 32-byte asset ID resolve의 authoritative source입니다. Upgrade 시 fresh genesis를 사용하고 local wallet/scan/proof cache와 old development artifact를 삭제한 뒤 검토된 일치 artifact를 재사용하고 rescan합니다. Legacy decode나 in-place state migration은 없습니다.
 
 Wallet scan state는 전체 cursor `(height, global_sequence, output_index)`로 정렬됩니다. 모든 spend path는 선택한 root와 정확히 같은 snapshot에서 얻어야 합니다. Current-root path는 incremental node를 사용하므로 online historical-rebuild budget을 소비하지 않습니다. Non-current historical path는 persisted root/count/height metadata를 요구하며 public query는 최대 1,024 leaves와 keeper당 동시 rebuild 2개만 허용하고 그 이상은 `ResourceExhausted`를 반환합니다. Online bound를 넘으면 current root 또는 trusted local historical index를 사용합니다. 별도 offline recovery/export bound는 `MaxMerkleRebuildLeaves`(1,048,576)입니다. Remote historical root/path query는 wallet interest를 노출하므로 privacy warning을 유지하고 중요하면 local 또는 privacy-preserving infrastructure를 우선합니다.
 

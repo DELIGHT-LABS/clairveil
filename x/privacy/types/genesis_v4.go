@@ -3,6 +3,7 @@ package types
 import (
 	"fmt"
 	"github.com/DELIGHT-LABS/clairveil/internal/strictjson"
+	"github.com/DELIGHT-LABS/clairveil/x/privacy/crypto/auditfield"
 )
 
 type InitialAuditKeyV4 struct {
@@ -106,7 +107,7 @@ func (g GenesisStateV4) Validate() error {
 		return fmt.Errorf("FRESH initial genesis must not set restart height")
 	}
 	key := g.InitialAuditKey
-	if key.Epoch == 0 || key.Suite != 2 || len(key.KeyID) != 32 || len(key.PublicKey) != 64 || len(key.PoP) != 96 {
+	if key.Epoch == 0 || key.Suite != auditfield.AuditSuite || len(key.KeyID) != 32 || len(key.PublicKey) != 64 || len(key.PoP) != 96 {
 		return fmt.Errorf("invalid initial audit key")
 	}
 	return validateGenesisAssetRegistryV1(g.AssetRegistry)
@@ -118,7 +119,7 @@ func (g GenesisStateV4) validateAuditManagementState() error {
 	}
 	seen := make(map[uint64]struct{}, len(g.AuditKeyHistory))
 	for _, key := range g.AuditKeyHistory {
-		if key == nil || key.Epoch == 0 || key.Suite != 2 || len(key.KeyID) != 32 || len(key.PublicKey) != 64 || len(key.PoP) != 96 || key.Origin == nil || key.Origin.Kind < 1 || key.Origin.Kind > 3 || len(key.Origin.Anchor) != 32 || key.Origin.Height != key.RegisteredHeight {
+		if key == nil || key.Epoch == 0 || key.Suite != auditfield.AuditSuite || len(key.KeyID) != 32 || len(key.PublicKey) != 64 || len(key.PoP) != 96 || key.Origin == nil || key.Origin.Kind < 1 || key.Origin.Kind > 3 || len(key.Origin.Anchor) != 32 || key.Origin.Height != key.RegisteredHeight {
 			return fmt.Errorf("invalid exported audit key history")
 		}
 		if _, exists := seen[key.Epoch]; exists {

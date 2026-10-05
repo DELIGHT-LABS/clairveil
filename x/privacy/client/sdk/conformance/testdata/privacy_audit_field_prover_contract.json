@@ -14,7 +14,7 @@
   },
   "shape_only_request": {
     "version": "v1",
-    "circuit_set_id": "privacy-note-v1-u128-audit-field-v1",
+    "circuit_set_id": "privacy-note-v1-u128-audit-field-v2",
     "circuit_id": "deposit-audit-field-u128-v1",
     "artifact_hash": "AQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQE=",
     "public_inputs": [
@@ -24,7 +24,7 @@
   },
   "shape_only_response": {
     "version": "v1",
-    "circuit_set_id": "privacy-note-v1-u128-audit-field-v1",
+    "circuit_set_id": "privacy-note-v1-u128-audit-field-v2",
     "circuit_id": "deposit-audit-field-u128-v1",
     "artifact_hash": "AQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQE=",
     "public_inputs": [
