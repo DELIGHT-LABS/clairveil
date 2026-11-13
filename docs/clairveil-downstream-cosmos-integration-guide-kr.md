@@ -112,6 +112,10 @@ Legacy `MsgTransfer` fixture는 encrypted output note 2개와 2-byte `view_tags`
 
 Current audit runtime은 `privacy.AppModuleBasic{AuditRuntime: true}`와 `ConfigureAuditRuntime`를 포함한 audited reference path로 wiring해야 합니다. Plain legacy `NewKeeper`/`AppModuleBasic{}` setup은 V2 service를 등록하지 않습니다. `app.NewAuditFieldApp`은 reference host 구현입니다. Downstream app은 자신의 `InitChainer`를 유지하고 V4 초기화에는 public `privacy.RunAuditGenesis`, `privacy.ComputeAuditGenesisAnchor` helper를 사용해야 합니다. 아래 snippet은 공통 Cosmos module-account/store scaffolding만 보여줍니다.
 
+`app.NewAnteHandler`는 설정된 `ante.HandlerOptions.TxFeeChecker`, SDK fee 차감, 서명 검증, sequence 증가를 수행합니다. Host의 account/bank keeper와 `fee_collector` module account를 연결하고 host의 fee 정책에 맞게 checker를 설정해야 합니다. Checker가 nil이면 SDK 기본 minimum-gas-prices 검사는 CheckTx에 적용되며, 모든 합의 거래에 양수 fee를 강제하는 새 정책은 아닙니다. 공개 helper를 직접 사용하던 downstream에는 이전에 생략되던 fee 검사·차감이 적용되는 동작 변화가 있으며 reference app은 이미 이를 수행하여 기존 fee 동작을 유지합니다. 거래 수락과 잔액에 영향을 주므로 공개 helper를 사용하는 실행 중인 downstream 체인은 합의된 업그레이드 높이에서 적용해야 합니다. 외부 fee decorator를 함께 쓰고 있다면 중복 차감하지 않도록 제거하거나 조정해야 합니다. 자체 ante chain을 유지하는 host는 동등한 검사·차감을 제공해야 합니다.
+
+V2는 `app/audit_wire.go`를 참고하여 **기본 SDK decoder 이전에** 원본 transaction bytes를 검사해야 합니다. 공개 helper의 V1 `BatchTransferRawFramingDecorator`나 decoded-message 크기 검사는 raw V2 검사를 대체할 수 없습니다. Governance proposal 내부의 privacy asset transaction을 금지하고 지원하지 않는 `Any` container를 거부하는 reference 정책을 유지하며, host의 custom wrapper는 명시적으로 검토해야 합니다. Keeper import만으로 decoder나 ante chain이 설치되지는 않습니다.
+
 아래 import를 downstream app에 추가합니다.
 
 ```go

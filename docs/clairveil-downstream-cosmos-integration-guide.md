@@ -114,6 +114,10 @@ The retained V1 `MsgBatchTransfer` fixture contains one proof, one historical ro
 
 The current audit runtime must be wired through the audited reference path, including `privacy.AppModuleBasic{AuditRuntime: true}` and `ConfigureAuditRuntime`; a plain legacy `NewKeeper`/`AppModuleBasic{}` setup does not register the V2 services. `app.NewAuditFieldApp` is the reference host implementation. A downstream app should keep its own `InitChainer` and use the public `privacy.RunAuditGenesis` and `privacy.ComputeAuditGenesisAnchor` helpers for V4 initialization. The snippets below show only the common Cosmos module-account/store scaffolding.
 
+`app.NewAnteHandler` applies the configured `ante.HandlerOptions.TxFeeChecker`, SDK fee deduction, signature verification, and sequence increment. Provide the host's account/bank keepers and a `fee_collector` module account; configure the checker for the host's fee policy. With a nil checker, the SDK default minimum-gas-prices check applies to CheckTx, not a new positive-fee requirement for all consensus transactions. Downstreams that directly used the public helper now receive fee checking and deduction that were previously omitted; the reference app already applied them and retains its fee behavior. Because this changes transaction acceptance and balances, running downstream chains using the public helper must apply it at an agreed consensus upgrade height. Remove or adjust any external fee decorator to avoid charging twice. A host retaining its own ante chain must provide equivalent checks and deduction.
+
+For V2, inspect the original transaction bytes **before the default SDK decoder**, following `app/audit_wire.go`. The public helper's V1 `BatchTransferRawFramingDecorator` and decoded-message size checks cannot replace this raw V2 validation. Preserve the reference policy that blocks privacy asset transactions inside governance proposals and rejects unsupported `Any` containers; review custom host wrappers explicitly. Importing the keeper alone does not install the decoder or ante chain.
+
 Add these imports to the downstream app.
 
 ```go

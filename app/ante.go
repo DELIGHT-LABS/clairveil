@@ -7,7 +7,8 @@ import (
 	"github.com/cosmos/cosmos-sdk/x/auth/ante"
 )
 
-// NewAnteHandler returns the standard signature/sequence validation chain.
+// NewAnteHandler returns the configured fee deduction and signature/sequence validation chain.
+// The account/bank wiring must provide the fee_collector module account.
 func NewAnteHandler(options ante.HandlerOptions) (sdk.AnteHandler, error) {
 	return newAnteHandler(options, true)
 }
@@ -33,9 +34,7 @@ func newAnteHandler(options ante.HandlerOptions, legacyFraming bool) (sdk.AnteHa
 		ante.NewValidateMemoDecorator(options.AccountKeeper),
 		ante.NewConsumeGasForTxSizeDecorator(options.AccountKeeper),
 	)
-	if !legacyFraming {
-		decorators = append(decorators, ante.NewDeductFeeDecorator(options.AccountKeeper, options.BankKeeper, options.FeegrantKeeper, options.TxFeeChecker))
-	}
+	decorators = append(decorators, ante.NewDeductFeeDecorator(options.AccountKeeper, options.BankKeeper, options.FeegrantKeeper, options.TxFeeChecker))
 	decorators = append(decorators,
 		ante.NewSetPubKeyDecorator(options.AccountKeeper),
 		ante.NewValidateSigCountDecorator(options.AccountKeeper),
