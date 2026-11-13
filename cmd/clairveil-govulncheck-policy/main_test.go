@@ -29,7 +29,7 @@ func TestFindingActionability(t *testing.T) {
 	}
 }
 
-func TestAcceptedActionableReasonIsScopedToNoFixedVulnerableModule(t *testing.T) {
+func TestRemovedActionableExceptionsAreRejected(t *testing.T) {
 	removedException := govulncheckFinding{
 		OSV: "GO-2026-4479",
 		Trace: []govulncheckTraceRef{
@@ -41,27 +41,29 @@ func TestAcceptedActionableReasonIsScopedToNoFixedVulnerableModule(t *testing.T)
 		t.Fatalf("expected dtls/v2 vulnerable symbol finding to be disallowed after removing its exception")
 	}
 
-	accepted := govulncheckFinding{
-		OSV: "GO-2024-2584",
-		Trace: []govulncheckTraceRef{
-			{Module: "github.com/cosmos/cosmos-sdk", Package: "github.com/cosmos/cosmos-sdk/x/slashing/keeper", Function: "HandleValidatorSignature"},
-		},
-	}
-	if _, ok := accepted.acceptedActionableReason(); !ok {
-		t.Fatalf("expected no-fixed Cosmos SDK vulnerable symbol finding to be accepted")
-	}
-
-	fixed := accepted
-	fixed.FixedVersion = "v0.54.4"
-	if _, ok := fixed.acceptedActionableReason(); ok {
-		t.Fatalf("expected finding with a fixed version to be disallowed")
-	}
-
-	wrongModule := accepted
-	wrongModule.Trace = append([]govulncheckTraceRef(nil), accepted.Trace...)
-	wrongModule.Trace[0].Module = "example.com/cosmos-sdk"
-	if _, ok := wrongModule.acceptedActionableReason(); ok {
-		t.Fatalf("expected Cosmos SDK finding from another module to be disallowed")
+	for _, tc := range []struct {
+		name         string
+		fixedVersion string
+	}{
+		{name: "no fixed version"},
+		{name: "blank fixed version", fixedVersion: " \t "},
+		{name: "fixed version", fixedVersion: "v0.50.5"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			finding := govulncheckFinding{
+				OSV:          "GO-2024-2584",
+				FixedVersion: tc.fixedVersion,
+				Trace: []govulncheckTraceRef{
+					{Module: "github.com/cosmos/cosmos-sdk", Package: "github.com/cosmos/cosmos-sdk/x/staking/keeper", Function: "Slash", Receiver: "Keeper"},
+				},
+			}
+			if !finding.isActionableSymbolFinding() {
+				t.Fatal("expected Cosmos SDK Slash symbol finding to be actionable")
+			}
+			if _, ok := finding.acceptedActionableReason(); ok {
+				t.Fatal("expected Cosmos SDK finding to be disallowed after removing its exception")
+			}
+		})
 	}
 }
 

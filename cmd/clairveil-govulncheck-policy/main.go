@@ -36,11 +36,6 @@ type acceptedActionableVulnerability struct {
 }
 
 var acceptedActionableVulnerabilities = map[string]acceptedActionableVulnerability{
-	"GO-2024-2584": {
-		Reason:                 "Cosmos SDK slashing evasion currently has no fixed version for the reference app; keep tracked as a downstream production risk.",
-		RequireNoFixedVersion:  true,
-		VulnerableSymbolModule: "github.com/cosmos/cosmos-sdk",
-	},
 	"GO-2026-5932": {
 		Reason:                 "Cosmos SDK uses x/crypto/openpgp only for local ASCII key armor and its error-only dependency, not OpenPGP signing or encryption; upstream has no fixed version, so keep the dependency narrowly tracked until Cosmos SDK removes it.",
 		RequireNoFixedVersion:  true,
