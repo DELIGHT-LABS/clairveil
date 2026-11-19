@@ -10,6 +10,7 @@ SECURITY.md
 SECURITY-kr.md
 CODE_OF_CONDUCT.md
 CODE_OF_CONDUCT-kr.md
+.dockerignore
 Makefile
 go.mod
 go.sum

@@ -4,10 +4,18 @@ dist
 tmp
 node_modules
 **/node_modules
-*.log
-.env
-.env.*
+**/*.log
+**/.env
+**/.env.*
+clairveil.env
+build/clairveil-proverd/clairveil-proverd.env
+# Local chain, payroll, and generated runtime data
+.clairveil
+.clairveil-payroll
+tmpdocs
+artifacts
+build/clairveil-proverd/artifacts
+benchmarks
+# Root-only local binaries, chain homes, and output
 clairveild
-clairveil-setup
-clairveil-verify
-clairveil-proverd
+/clairveil-*
