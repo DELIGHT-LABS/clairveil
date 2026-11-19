@@ -23,11 +23,13 @@ A production-like node must receive a public V4 audit configuration containing t
 
 Enable V2 audit transfers only with the four-circuit `privacy-note-v1-u128-audit-field-v2` consensus identity and matching local audit-field VKs.
 
+Before running the command below, set the shell variable `MINIMUM_GAS_PRICES` to the amount and denomination required by the chain and node policy. `0uclair` is a local development example only.
+
 ```bash
 clairveild start \
   --audit-config /secure/config/audit-config.json \
   --audit-artifacts /opt/clairveil/privacy-artifacts \
-  --minimum-gas-prices 0uclair
+  --minimum-gas-prices "${MINIMUM_GAS_PRICES:?set MINIMUM_GAS_PRICES}"
 ```
 
 ## 3. ZK Artifact Operations

@@ -23,11 +23,13 @@ Production-like node는 initial audit key와 proof of possession을 담은 publi
 
 V2 audit transfer는 four-circuit `privacy-note-v1-u128-audit-field-v2` consensus identity와 일치하는 local audit-field VK가 있을 때만 활성화합니다.
 
+아래 명령을 실행하기 전에 shell 변수 `MINIMUM_GAS_PRICES`에 chain·node 정책에 맞는 금액과 denomination을 설정하세요. `0uclair`는 로컬 개발 예시 전용입니다.
+
 ```bash
 clairveild start \
   --audit-config /secure/config/audit-config.json \
   --audit-artifacts /opt/clairveil/privacy-artifacts \
-  --minimum-gas-prices 0uclair
+  --minimum-gas-prices "${MINIMUM_GAS_PRICES:?set MINIMUM_GAS_PRICES}"
 ```
 
 ## 3. ZK artifact 운영
