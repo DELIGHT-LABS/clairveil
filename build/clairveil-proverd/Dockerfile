@@ -9,7 +9,7 @@ COPY . .
 RUN go mod download
 RUN CGO_ENABLED=0 GOOS=linux GOARCH=${TARGETARCH} go build -o /out/clairveil-proverd ./cmd/clairveil-proverd
 
-FROM alpine:3.20 AS runtime
+FROM alpine:3.24 AS runtime
 
 RUN adduser -D -g '' proveruser
 RUN apk add --no-cache ca-certificates wget
