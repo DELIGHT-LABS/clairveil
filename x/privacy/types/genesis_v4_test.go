@@ -67,7 +67,20 @@ func TestAuditV4ProjectionValidationKeepsLegacyStrict(t *testing.T) {
 	require.NoError(t, gs.Validate())
 	require.ErrorContains(t, gs.ValidateAuditV4(), "privacy_events must be empty")
 	gs.PrivacyEvents = nil
+	gs.Nullifiers = [][]byte{auditfield.Field32FromUint64(2).Bytes()}
+	withdraw := &PrivacyScanSummaryV2{Height: 4, GlobalSequence: 2, EventType: EventTypeWithdraw, Nullifiers: gs.Nullifiers, CircuitSetId: AuditFieldCircuitSetID, PayloadVersion: FixedPayloadVersionV1, ScanSchemaVersion: PrivacyScanSchemaVersionV2}
+	gs.PrivacyScanSummaries = append(gs.PrivacyScanSummaries, withdraw)
+	gs.PrivacyGlobalSequence = 2
+	require.NoError(t, gs.ValidateAuditV4())
 	for _, mutate := range []func(*GenesisState){
+		func(g *GenesisState) { g.Nullifiers = nil },
+		func(g *GenesisState) { g.PrivacyScanSummaries = g.PrivacyScanSummaries[:1] },
+		func(g *GenesisState) {
+			repeated := *withdraw
+			repeated.GlobalSequence = 3
+			g.PrivacyScanSummaries = append(g.PrivacyScanSummaries, &repeated)
+			g.PrivacyGlobalSequence = 3
+		},
 		func(g *GenesisState) { g.PrivacyGlobalSequence = 0 },
 		func(g *GenesisState) { g.PrivacyScanOutputs[0].LeafIndex = 1 },
 		func(g *GenesisState) { g.PrivacyScanOutputs[0].OutputIndex = 1 },

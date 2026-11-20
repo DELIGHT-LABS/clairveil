@@ -145,6 +145,9 @@ func (g GenesisStateV4) validateAuditManagementState() error {
 		if _, ok := seen[cancellation.Epoch]; !ok {
 			return fmt.Errorf("exported audit cancellation is absent from history")
 		}
+		if g.PendingAuditKey != nil && g.PendingAuditKey.Epoch == cancellation.Epoch {
+			return fmt.Errorf("exported pending audit key epoch %d is already cancelled", cancellation.Epoch)
+		}
 	}
 	return nil
 }

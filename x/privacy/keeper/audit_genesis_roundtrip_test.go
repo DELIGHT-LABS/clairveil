@@ -95,6 +95,11 @@ func TestAuditGenesisExportImportRetainsKeyManagementAndPrivacyState(t *testing.
 	require.Equal(t, uint64(11), metadata.RestartHeight)
 	require.NoError(t, metadata.Validate())
 
+	cancelledPending := metadata
+	cancelledPending.RestartHeight = 12
+	cancelledPending.PendingAuditKey = &types.AuditKeyActivationV4{Epoch: 3, ActivationHeight: 12}
+	require.ErrorContains(t, cancelledPending.Validate(), "pending audit key epoch 3 is already cancelled")
+
 	// Export at activation-1 must restore pending activation at the first
 	// BeginBlock; only an already missed activation is rejected.
 	for _, restart := range []uint64{19, 20, 21} {

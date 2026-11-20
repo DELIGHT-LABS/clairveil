@@ -247,6 +247,14 @@ func validateGenesisPrivacyIndexV2(gs GenesisState, auditV4 bool) error {
 		}
 	}
 
+	// Each audit spend writes its nullifier and scan summary in the same transaction.
+	var unmatchedNullifiers map[[genesisFieldElementByteSize]byte]struct{}
+	if auditV4 {
+		unmatchedNullifiers = make(map[[genesisFieldElementByteSize]byte]struct{}, len(gs.Nullifiers))
+		for _, nullifier := range gs.Nullifiers {
+			unmatchedNullifiers[[genesisFieldElementByteSize]byte(nullifier)] = struct{}{}
+		}
+	}
 	summaries := make(map[genesisScanEventKey]*PrivacyScanSummaryV2, len(gs.PrivacyScanSummaries))
 	var previousSummary genesisScanEventKey
 	for i, summary := range gs.PrivacyScanSummaries {
@@ -271,6 +279,13 @@ func validateGenesisPrivacyIndexV2(gs GenesisState, auditV4 bool) error {
 		for j, nullifier := range summary.Nullifiers {
 			if isZeroGenesisField(nullifier) {
 				return fmt.Errorf("privacy_scan_summaries[%d].nullifiers[%d]: active nullifier must not be zero", i, j)
+			}
+			if auditV4 {
+				key := [genesisFieldElementByteSize]byte(nullifier)
+				if _, ok := unmatchedNullifiers[key]; !ok {
+					return fmt.Errorf("privacy_scan_summaries[%d].nullifiers[%d]: nullifier absent from spent set or repeated in scan history", i, j)
+				}
+				delete(unmatchedNullifiers, key)
 			}
 		}
 		key := genesisScanEventKey{height: summary.Height, sequence: summary.GlobalSequence}
@@ -297,6 +312,9 @@ func validateGenesisPrivacyIndexV2(gs GenesisState, auditV4 bool) error {
 		if summary.GlobalSequence > maxSequence {
 			maxSequence = summary.GlobalSequence
 		}
+	}
+	if len(unmatchedNullifiers) != 0 {
+		return fmt.Errorf("spent nullifiers missing from privacy_scan_summaries: %d", len(unmatchedNullifiers))
 	}
 	if !auditV4 && len(summaries) != len(eventKeys) {
 		return fmt.Errorf("privacy scan summaries and privacy events must be 1:1")
