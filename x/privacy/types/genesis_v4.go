@@ -117,37 +117,54 @@ func (g GenesisStateV4) validateAuditManagementState() error {
 	if len(g.AuditKeyHistory) == 0 || g.ActiveAuditEpoch == 0 {
 		return fmt.Errorf("FRESH exported audit key history and active epoch are required")
 	}
-	seen := make(map[uint64]struct{}, len(g.AuditKeyHistory))
-	for _, key := range g.AuditKeyHistory {
-		if key == nil || key.Epoch == 0 || key.Suite != auditfield.AuditSuite || len(key.KeyID) != 32 || len(key.PublicKey) != 64 || len(key.PoP) != 96 || key.Origin == nil || key.Origin.Kind < 1 || key.Origin.Kind > 3 || len(key.Origin.Anchor) != 32 || key.Origin.Height != key.RegisteredHeight {
-			return fmt.Errorf("invalid exported audit key history")
-		}
-		if _, exists := seen[key.Epoch]; exists {
-			return fmt.Errorf("duplicate exported audit key epoch")
-		}
-		seen[key.Epoch] = struct{}{}
-	}
-	if _, ok := seen[g.ActiveAuditEpoch]; !ok {
-		return fmt.Errorf("exported active audit epoch is absent from history")
-	}
-	if g.PendingAuditKey != nil {
-		if g.PendingAuditKey.Epoch == 0 || g.PendingAuditKey.ActivationHeight == 0 {
-			return fmt.Errorf("invalid exported pending audit key")
-		}
-		if _, ok := seen[g.PendingAuditKey.Epoch]; !ok {
-			return fmt.Errorf("exported pending audit key is absent from history")
-		}
-	}
+	lastEpoch := uint64(len(g.AuditKeyHistory))
+	cancelled := make(map[uint64]uint64, len(g.AuditCancellations))
 	for _, cancellation := range g.AuditCancellations {
-		if cancellation == nil || cancellation.Epoch == 0 || cancellation.Origin == nil || cancellation.Origin.Kind < 1 || cancellation.Origin.Kind > 2 || len(cancellation.Origin.Anchor) != 32 || cancellation.Origin.Height != cancellation.CancelledHeight {
+		if cancellation == nil || cancellation.Epoch <= 1 || cancellation.Epoch > lastEpoch || cancellation.Origin == nil || cancellation.Origin.Kind < 1 || cancellation.Origin.Kind > 2 || len(cancellation.Origin.Anchor) != 32 || cancellation.Origin.Height != cancellation.CancelledHeight {
 			return fmt.Errorf("invalid exported audit cancellation")
 		}
-		if _, ok := seen[cancellation.Epoch]; !ok {
-			return fmt.Errorf("exported audit cancellation is absent from history")
+		if _, exists := cancelled[cancellation.Epoch]; exists {
+			return fmt.Errorf("duplicate exported audit cancellation")
 		}
 		if g.PendingAuditKey != nil && g.PendingAuditKey.Epoch == cancellation.Epoch {
 			return fmt.Errorf("exported pending audit key epoch %d is already cancelled", cancellation.Epoch)
 		}
+		cancelled[cancellation.Epoch] = cancellation.CancelledHeight
+	}
+	pending := g.PendingAuditKey
+	if pending != nil && pending.Epoch != lastEpoch {
+		return fmt.Errorf("invalid exported pending audit activation")
+	}
+	// The snapshot ends before the first BeginBlock at RestartHeight.
+	var activeEpoch, resolvedHeight uint64
+	for i, key := range g.AuditKeyHistory {
+		if key == nil || key.Epoch != uint64(i)+1 || key.Suite != auditfield.AuditSuite || len(key.KeyID) != 32 || len(key.PublicKey) != 64 || len(key.PoP) != 96 || key.Origin == nil || key.Origin.Kind < 1 || key.Origin.Kind > 3 || len(key.Origin.Anchor) != 32 || key.Origin.Height != key.RegisteredHeight {
+			return fmt.Errorf("invalid exported audit key history")
+		}
+		if key.RegisteredHeight < resolvedHeight || key.RegisteredHeight >= g.RestartHeight {
+			return fmt.Errorf("invalid registration height for audit epoch %d", key.Epoch)
+		}
+		if height, ok := cancelled[key.Epoch]; ok {
+			if height < key.RegisteredHeight || height >= key.ActivationHeight || height >= g.RestartHeight {
+				return fmt.Errorf("invalid cancellation height for audit epoch %d", key.Epoch)
+			}
+			resolvedHeight = height
+			continue
+		}
+		if pending != nil && pending.Epoch == key.Epoch {
+			if key.ActivationHeight != pending.ActivationHeight || key.ActivationHeight < g.RestartHeight {
+				return fmt.Errorf("invalid exported pending audit activation")
+			}
+			continue
+		}
+		if key.ActivationHeight >= g.RestartHeight {
+			return fmt.Errorf("missing pending audit activation for epoch %d", key.Epoch)
+		}
+		activeEpoch = key.Epoch
+		resolvedHeight = key.ActivationHeight
+	}
+	if activeEpoch != g.ActiveAuditEpoch {
+		return fmt.Errorf("exported active audit epoch %d does not match history (expected %d)", g.ActiveAuditEpoch, activeEpoch)
 	}
 	return nil
 }

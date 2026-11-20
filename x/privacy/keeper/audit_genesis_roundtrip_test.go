@@ -30,7 +30,8 @@ func TestAuditGenesisExportImportRetainsKeyManagementAndPrivacyState(t *testing.
 		origin := auditOrigin{Kind: 3, Anchor: anchor}
 		if epoch > 0 {
 			activation = []uint64{5, 12, 20}[epoch-1]
-			registered = []uint64{3, 6, 7}[epoch-1]
+			// Registration may follow activation or cancellation in the same block.
+			registered = []uint64{3, 5, 6}[epoch-1]
 			origin = auditOrigin{Kind: 1, Anchor: [32]byte{byte(epoch)}, Height: registered}
 		}
 		keys = append(keys, auditGenesisTestKey(t, k, ctx, scalar, uint64(epoch+1), activation, registered, origin))
@@ -99,6 +100,16 @@ func TestAuditGenesisExportImportRetainsKeyManagementAndPrivacyState(t *testing.
 	cancelledPending.RestartHeight = 12
 	cancelledPending.PendingAuditKey = &types.AuditKeyActivationV4{Epoch: 3, ActivationHeight: 12}
 	require.ErrorContains(t, cancelledPending.Validate(), "pending audit key epoch 3 is already cancelled")
+
+	wrongActive := metadata
+	wrongActive.RestartHeight = 13 // The scheduled height of the cancelled epoch has passed.
+	for _, epoch := range []uint64{1, 3} {
+		wrongActive.ActiveAuditEpoch = epoch
+		require.ErrorContains(t, wrongActive.Validate(), "does not match history (expected 2)")
+	}
+	missingPending := metadata
+	missingPending.PendingAuditKey = nil
+	require.ErrorContains(t, missingPending.Validate(), "missing pending audit activation")
 
 	// Export at activation-1 must restore pending activation at the first
 	// BeginBlock; only an already missed activation is rejected.
