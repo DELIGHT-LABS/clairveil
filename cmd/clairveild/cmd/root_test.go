@@ -24,9 +24,12 @@ import (
 	clairveiltypes "github.com/DELIGHT-LABS/clairveil/types"
 )
 
-func TestRootCommandIncludesReferenceChainCommands(t *testing.T) {
+func TestMain(m *testing.M) {
 	clairveiltypes.SetConfig()
+	os.Exit(m.Run())
+}
 
+func TestRootCommandIncludesReferenceChainCommands(t *testing.T) {
 	rootCmd := NewRootCmd()
 
 	for _, path := range [][]string{
@@ -56,7 +59,6 @@ func TestNewPrivacyAppValidatesLoadedState(t *testing.T) {
 	if dir == "" {
 		t.Skip("set CLAIRVEIL_P3_ARTIFACT_DIR to a current development bundle")
 	}
-	clairveiltypes.SetConfig()
 	registry, err := privacyzk.NewArtifactRegistry(privacyzk.ArtifactRegistryConfig{ArtifactDir: dir, CircuitSetID: privacyzk.AuditFieldCircuitSetID, RuntimeEnvironment: privacyzk.ZKRuntimeEnvironmentDevelopment})
 	require.NoError(t, err)
 	identity, err := registry.LocalCircuitSetIdentity()

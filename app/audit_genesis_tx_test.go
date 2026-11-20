@@ -8,7 +8,6 @@ import (
 
 	"cosmossdk.io/log/v2"
 	"cosmossdk.io/math"
-	"github.com/DELIGHT-LABS/clairveil/types"
 	privacymodule "github.com/DELIGHT-LABS/clairveil/x/privacy"
 	privacykeeper "github.com/DELIGHT-LABS/clairveil/x/privacy/keeper"
 	privacytypes "github.com/DELIGHT-LABS/clairveil/x/privacy/types"
@@ -49,7 +48,6 @@ func (s *genesisTxStakingServer) CreateValidator(ctx context.Context, msg *staki
 }
 
 func TestScopedGenesisTxHandlerSharesAuthGenesisCacheWithBaseApp(t *testing.T) {
-	types.SetConfig()
 	registry, err := codectypes.NewInterfaceRegistryWithOptions(codectypes.InterfaceRegistryOptions{
 		ProtoFiles: proto.HybridResolver,
 		SigningOptions: signing.Options{

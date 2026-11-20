@@ -55,7 +55,6 @@ func TestAuditAppExportRestoreRealProofIntegration(t *testing.T) {
 	if dir == "" {
 		t.Skip("set CLAIRVEIL_P3_ARTIFACT_DIR to a current development bundle")
 	}
-	configureTestAppConfig()
 	registry, err := privacyzk.NewArtifactRegistry(privacyzk.ArtifactRegistryConfig{ArtifactDir: dir, CircuitSetID: privacyzk.AuditFieldCircuitSetID, RuntimeEnvironment: privacyzk.ZKRuntimeEnvironmentDevelopment})
 	require.NoError(t, err)
 	identity, err := registry.LocalCircuitSetIdentity()

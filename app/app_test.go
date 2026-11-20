@@ -5,7 +5,6 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
-	"sync"
 	"testing"
 
 	"github.com/stretchr/testify/require"
@@ -34,6 +33,7 @@ func configureTestPrivacyManifest(t *testing.T) {
 	t.Setenv(privacyzk.ZKArtifactDirEnv, dir)
 }
 
-var testAppConfigOnce sync.Once
-
-func configureTestAppConfig() { testAppConfigOnce.Do(clairveiltypes.SetConfig) }
+func TestMain(m *testing.M) {
+	clairveiltypes.SetConfig()
+	os.Exit(m.Run())
+}
