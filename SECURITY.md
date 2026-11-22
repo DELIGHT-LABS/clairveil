@@ -63,4 +63,4 @@ make vulncheck
 make release-check
 ```
 
-`make vulncheck` currently includes narrow documented policy exceptions for `GO-2024-2584` and `GO-2026-5932` (`x/crypto/openpgp`, reachable only through Cosmos SDK local ASCII key armor in this repository) while those upstream dependency paths have no fixed versions for this reference app. Clairveil does not use OpenPGP for application signing or encryption. These are not blanket vulnerability waivers: downstream production projects must reassess reachability and impact in their own risk register and remove each exception when a fixed dependency path exists.
+`make vulncheck` has one conditional exception for `GO-2026-5932`. It applies to the Cosmos SDK local ASCII key armor paths in `golang.org/x/crypto/openpgp/armor` and `golang.org/x/crypto/openpgp/errors` only when the scanner reports no fixed version. A reported fix makes the check fail. Downstream projects should assess reachability and impact in their own deployments.
