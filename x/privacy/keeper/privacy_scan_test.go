@@ -134,6 +134,57 @@ func TestPrivacyScanV2DoesNotAdvanceOutputPagePastFilteredTail(t *testing.T) {
 	require.Equal(t, &privacytypes.PrivacyScanCursorV1{Height: 46, GlobalSequence: 2, OutputIndex: 0}, second.NextCursor)
 }
 
+func TestPrivacyScanV2ByteLimitAfterWithdraw(t *testing.T) {
+	k, ctx, _ := setupMsgServerKeeper()
+	ctx = ctx.WithBlockHeight(47)
+	require.NoError(t, k.indexPrivacyEvent(ctx, privacytypes.EventTypeWithdraw, indexedTxHashHex(0xbe), []sdk.Attribute{
+		sdk.NewAttribute(privacytypes.AttributeKeyNullifier, fmt.Sprintf("%x", fixedFieldBytes(247))),
+	}))
+	indexTestDepositV2(t, k, ctx, fixedFieldBytes(248), 0xbf)
+
+	full, err := k.GetPrivacyScanPageV2(ctx, nil, 0, 0, 0, nil)
+	require.NoError(t, err)
+	require.Len(t, full.Summaries, 2)
+	require.Len(t, full.Outputs, 1)
+	withdrawCursor := &privacytypes.PrivacyScanCursorV1{Height: 47, GlobalSequence: 1}
+	depositBytes := uint64(full.Summaries[1].Size() + full.Outputs[0].Size())
+
+	first, err := k.GetPrivacyScanPageV2(ctx, nil, 0, 0, depositBytes, nil)
+	require.NoError(t, err)
+	require.Equal(t, full.Summaries, first.Summaries)
+	require.Empty(t, first.Outputs)
+	require.Equal(t, uint64(full.Summaries[0].Size()+full.Summaries[1].Size()), first.EncodedBytes)
+	require.Equal(t, withdrawCursor, first.NextCursor)
+	require.True(t, first.HasMore)
+
+	next, err := k.GetPrivacyScanPageV2(ctx, first.NextCursor, 0, 0, depositBytes, nil)
+	require.NoError(t, err)
+	require.Equal(t, full.Summaries[1:], next.Summaries)
+	require.Equal(t, full.Outputs, next.Outputs)
+	require.Equal(t, depositBytes, next.EncodedBytes)
+	require.Equal(t, scanOutputCursor(full.Outputs[0]), next.NextCursor)
+	require.False(t, next.HasMore)
+
+	// Filtering the withdrawal advances the cursor without consuming response bytes.
+	filter := []string{privacytypes.EventTypeDeposit}
+	for _, limit := range []uint64{1, depositBytes - 1} {
+		page, err := k.GetPrivacyScanPageV2(ctx, nil, 0, 0, limit, filter)
+		require.NoError(t, err)
+		require.Equal(t, withdrawCursor, page.NextCursor)
+		require.True(t, page.HasMore)
+		require.Empty(t, page.Outputs)
+		if limit == 1 {
+			require.Empty(t, page.Summaries)
+			require.Zero(t, page.EncodedBytes)
+		} else {
+			require.Equal(t, full.Summaries[1:], page.Summaries)
+			require.Equal(t, uint64(full.Summaries[1].Size()), page.EncodedBytes)
+		}
+		_, err = k.GetPrivacyScanPageV2(ctx, page.NextCursor, 0, 0, limit, filter)
+		require.ErrorIs(t, err, errPrivacyScanRecordExceedsBudget)
+	}
+}
+
 func TestPrivacyScanV2EnforcesRecordEventAndByteBounds(t *testing.T) {
 	k, ctx, _ := setupMsgServerKeeper()
 	ctx = ctx.WithBlockHeight(50)

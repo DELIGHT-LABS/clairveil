@@ -956,7 +956,7 @@ func (k Keeper) getPrivacyScanPageV2(ctx sdk.Context, after *types.PrivacyScanCu
 		}
 
 		if !summaryFits {
-			if len(response.Summaries) == 0 && len(response.Outputs) == 0 {
+			if comparePrivacyScanCursor(response.NextCursor, after) == 0 {
 				return nil, &PrivacyScanInputError{PrivacyScanFieldMaxEncodedBytes, fmt.Sprint(byteLimit), errPrivacyScanRecordExceedsBudget}
 			}
 			response.HasMore = true
@@ -979,7 +979,7 @@ func (k Keeper) getPrivacyScanPageV2(ctx sdk.Context, after *types.PrivacyScanCu
 			output := eventOutputs[outputIndex]
 			outputBytes := uint64(proto.Size(output))
 			if response.EncodedBytes+outputBytes > byteLimit {
-				if len(response.Outputs) == 0 {
+				if comparePrivacyScanCursor(response.NextCursor, after) == 0 {
 					return nil, &PrivacyScanInputError{PrivacyScanFieldMaxEncodedBytes, fmt.Sprint(byteLimit), errPrivacyScanRecordExceedsBudget}
 				}
 				response.HasMore = true
