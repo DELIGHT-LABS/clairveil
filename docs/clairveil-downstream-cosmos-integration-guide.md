@@ -214,7 +214,7 @@ The metered scan and deferred audit APIs in this guide require the `release/v0.7
 
 When audit runtime is enabled, wrap the complete privacy genesis sequence in a `CacheContext` and `privacy.RunAuditGenesis`. Initialize or load the V4 metadata, call `ModuleManager.InitGenesis` with the marked context, validate the result, and publish the cache only after every step succeeds. Do not import `internal/auditinit` or recreate its context marker.
 
-This excerpt shows the privacy initialization and validation branches. `genesis` is the V4 state parsed by `privacytypes.ParseFreshGenesisV4`; `genesisState` is the complete module genesis map. The host `InitChainer` must also retain the chain/initial/restart-height checks, module-version initialization, shared-cache genesis transaction execution, and bank validation before publishing, as in `app/audit_init.go`. Use the original `genesis.InitialHeight` for the anchor when restoring an export.
+This excerpt shows the privacy initialization and validation branches. `genesis` is the V4 state parsed by `privacytypes.ParseFreshGenesisV4`; `genesisState` is the complete module genesis map. The host `InitChainer` must also retain the chain/initial/restart-height checks, module-version initialization, shared-cache genesis transaction execution, and bank validation before publishing, as in `app/audit_init.go`. When restoring an export, use the original `genesis.InitialHeight` for the anchor. After bank initialization, call `GetReserveSnapshot` for every denom in `genesis.State.ReserveBalances` and reject the restore if any call fails or returns `Collateralized == false`.
 
 ```go
 cache, publish := ctx.CacheContext()
