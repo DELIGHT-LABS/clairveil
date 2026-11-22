@@ -36,6 +36,11 @@ func TestGenesisV4ExportRetainsAuditManagementState(t *testing.T) {
 	}
 	require.NoError(t, genesis.Validate())
 
+	fresh := genesis
+	fresh.State, fresh.RestartHeight = nil, 0
+	fresh.InitialAuditKey.Epoch = 2
+	require.ErrorContains(t, fresh.Validate(), "invalid initial audit key")
+
 	genesis.InitialAuditKey.Suite = 2
 	require.Error(t, genesis.Validate())
 	genesis.InitialAuditKey.Suite = auditfield.AuditSuite
@@ -73,6 +78,16 @@ func TestAuditV4ProjectionValidationKeepsLegacyStrict(t *testing.T) {
 	gs.PrivacyGlobalSequence = 2
 	require.NoError(t, gs.ValidateAuditV4())
 	for _, mutate := range []func(*GenesisState){
+		func(g *GenesisState) {
+			g.PrivacyScanSummaries = g.PrivacyScanSummaries[1:]
+			g.PrivacyScanOutputs = nil
+		},
+		func(g *GenesisState) {
+			second := *g.PrivacyScanOutputs[0]
+			second.OutputIndex = 1
+			g.PrivacyScanOutputs = append(g.PrivacyScanOutputs, &second)
+			g.PrivacyScanSummaries[0].OutputCount++
+		},
 		func(g *GenesisState) { g.Nullifiers = nil },
 		func(g *GenesisState) { g.PrivacyScanSummaries = g.PrivacyScanSummaries[:1] },
 		func(g *GenesisState) {

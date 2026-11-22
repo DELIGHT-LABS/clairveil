@@ -1,7 +1,10 @@
 package types
 
 import (
+	"bytes"
+	"encoding/hex"
 	"fmt"
+
 	"github.com/DELIGHT-LABS/clairveil/internal/strictjson"
 	"github.com/DELIGHT-LABS/clairveil/x/privacy/crypto/auditfield"
 )
@@ -102,15 +105,53 @@ func (g GenesisStateV4) Validate() error {
 		if err := g.ValidateAuditManagementState(); err != nil {
 			return err
 		}
+		if err := g.validateScanAuditKeys(); err != nil {
+			return err
+		}
 	}
 	if g.State == nil && g.RestartHeight != 0 {
 		return fmt.Errorf("FRESH initial genesis must not set restart height")
 	}
 	key := g.InitialAuditKey
-	if key.Epoch == 0 || key.Suite != auditfield.AuditSuite || len(key.KeyID) != 32 || len(key.PublicKey) != 64 || len(key.PoP) != 96 {
+	if key.Epoch != 1 || key.Suite != auditfield.AuditSuite || len(key.KeyID) != 32 || len(key.PublicKey) != 64 || len(key.PoP) != 96 {
 		return fmt.Errorf("invalid initial audit key")
 	}
 	return validateGenesisAssetRegistryV1(g.AssetRegistry)
+}
+
+// Scan summaries and activated keys are each in chronological order after validation.
+func (g GenesisStateV4) validateScanAuditKeys() error {
+	if len(g.State.PrivacyScanSummaries) == 0 {
+		return nil
+	}
+	cancelled := make(map[uint64]bool, len(g.AuditCancellations))
+	for _, c := range g.AuditCancellations {
+		cancelled[c.Epoch] = true
+	}
+	active := g.AuditKeyHistory[0]
+	keyID := hex.EncodeToString(active.KeyID)
+	later := g.AuditKeyHistory[1:g.ActiveAuditEpoch]
+	for i, summary := range g.State.PrivacyScanSummaries {
+		height := uint64(summary.Height)
+		if height < g.InitialHeight || height >= g.RestartHeight {
+			return fmt.Errorf("privacy_scan_summaries[%d]: height outside exported chain history", i)
+		}
+		for len(later) > 0 {
+			key := later[0]
+			if !cancelled[key.Epoch] {
+				if key.ActivationHeight > height {
+					break
+				}
+				active = key
+				keyID = hex.EncodeToString(key.KeyID)
+			}
+			later = later[1:]
+		}
+		if summary.AuditKeyEpoch != active.Epoch || summary.AuditKeyId != keyID || !bytes.Equal(summary.AuditTargetPubkey, active.PublicKey) {
+			return fmt.Errorf("privacy_scan_summaries[%d]: audit key does not match active epoch %d at height %d", i, active.Epoch, height)
+		}
+	}
+	return nil
 }
 
 // ValidateAuditManagementState checks the epoch history at the boundary before RestartHeight.

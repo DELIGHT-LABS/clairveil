@@ -96,6 +96,26 @@ func TestAuditGenesisExportImportRetainsKeyManagementAndPrivacyState(t *testing.
 	require.Equal(t, uint64(11), metadata.RestartHeight)
 	require.NoError(t, metadata.Validate())
 
+	t.Run("scan key across rotations", func(t *testing.T) {
+		candidate := metadata
+		candidate.RestartHeight, candidate.ActiveAuditEpoch, candidate.PendingAuditKey = 21, 4, nil
+		scan := *state.PrivacyScanSummaries[0]
+		projection := *state
+		projection.PrivacyScanSummaries = []*types.PrivacyScanSummaryV2{&scan}
+		candidate.State = &projection
+		for _, tc := range []struct{ height, epoch int }{{4, 1}, {5, 2}, {12, 2}, {20, 4}} {
+			key := keys[tc.epoch-1]
+			scan.Height, scan.AuditKeyEpoch = int64(tc.height), key.Epoch
+			scan.AuditKeyId, scan.AuditTargetPubkey = hex.EncodeToString(key.KeyID[:]), key.PK
+			require.NoError(t, candidate.Validate())
+		}
+		scan.Height = 19 // The same valid key was still pending one block earlier.
+		require.ErrorContains(t, candidate.Validate(), "active epoch 2")
+		scan.Height = 20
+		scan.AuditTargetPubkey = keys[0].PK
+		require.ErrorContains(t, candidate.Validate(), "active epoch 4")
+	})
+
 	cancelledPending := metadata
 	cancelledPending.RestartHeight = 12
 	cancelledPending.PendingAuditKey = &types.AuditKeyActivationV4{Epoch: 3, ActivationHeight: 12}

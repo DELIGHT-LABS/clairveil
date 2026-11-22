@@ -361,9 +361,15 @@ func validateGenesisPrivacyIndexV2(gs GenesisState, auditV4 bool) error {
 		if !found || !output.LeafIndexFound || leafIndex != output.LeafIndex {
 			return fmt.Errorf("privacy_scan_outputs[%d]: leaf index does not match commitments", i)
 		}
+		if auditV4 {
+			delete(commitmentIndices, string(output.Commitment))
+		}
 		if len(output.ViewTag) != 0 && len(output.ViewTag) != 2 {
 			return fmt.Errorf("privacy_scan_outputs[%d]: view_tag must be empty or 2 bytes", i)
 		}
+	}
+	if auditV4 && len(commitmentIndices) != 0 {
+		return fmt.Errorf("%d commitments missing from privacy_scan_outputs", len(commitmentIndices))
 	}
 	for key, summary := range summaries {
 		if outputCounts[key] != summary.OutputCount {
