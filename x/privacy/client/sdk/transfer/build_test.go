@@ -117,8 +117,8 @@ func testBuildTransferMessageDeps(
 		commitmentHex := secretCommitmentHex(t, transferInput.Note)
 		merkleProvider.paths[commitmentHex] = &MerklePathResult{
 			Root:       rootBytes,
-			Path:       []string{"01", "02"},
-			PathHelper: []uint32{0, 1},
+			Path:       testMerkleSiblings(1, 2),
+			PathHelper: testMerkleHelpers(0, 1),
 		}
 	}
 

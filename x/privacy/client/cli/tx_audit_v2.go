@@ -5,6 +5,7 @@ import (
 	"context"
 	"crypto/rand"
 	"fmt"
+	"math"
 	"net/http"
 	"os"
 	"strings"
@@ -47,11 +48,46 @@ type auditV2Runtime struct {
 
 func addAuditV2Flags(cmd *cobra.Command) {
 	cmd.Flags().String(flagAuditProverURL, "", "operator-controlled audit-field proverd URL; omit to prove locally with the verified artifact bundle")
-	cmd.Flags().Duration(flagAuditExpiry, 30*time.Minute, "audit-field transaction expiry")
+	cmd.Flags().Duration(flagAuditExpiry, defaultPreparedWithdrawExpiry, "audit-field transaction expiry (use either this or --expires-in when both flags are available)")
 	cmd.Flags().Duration(flagAuditProverTimeout, 30*time.Minute, "audit-field prover request timeout")
 }
 
+func resolveAuditV2Expiry(cmd *cobra.Command, now time.Time) (time.Time, error) {
+	flags := cmd.Flags()
+	expiry, err := flags.GetDuration(flagAuditExpiry)
+	if err != nil || expiry <= 0 {
+		return time.Time{}, fmt.Errorf("--%s must be positive", flagAuditExpiry)
+	}
+	if flags.Changed(flagTransferExpiresIn) {
+		seconds, err := flags.GetInt64(flagTransferExpiresIn)
+		if err != nil {
+			return time.Time{}, err
+		}
+		if seconds <= 0 || seconds > math.MaxInt64/int64(time.Second) {
+			return time.Time{}, fmt.Errorf("--%s must be a positive number of seconds within the supported duration", flagTransferExpiresIn)
+		}
+		legacyExpiry := time.Duration(seconds) * time.Second
+		if flags.Changed(flagAuditExpiry) && expiry != legacyExpiry {
+			return time.Time{}, fmt.Errorf("--%s and --%s specify different validity windows", flagAuditExpiry, flagTransferExpiresIn)
+		}
+		expiry = legacyExpiry
+	}
+	expiresAt := now.Add(expiry).Truncate(time.Second)
+	if !expiresAt.After(now) {
+		return time.Time{}, fmt.Errorf("audit expiry must be in the future at Unix-second precision")
+	}
+	return expiresAt, nil
+}
+
 func resolveAuditV2Runtime(cmd *cobra.Command, clientCtx client.Context) (*auditV2Runtime, error) {
+	expiresAt, err := resolveAuditV2Expiry(cmd, time.Now())
+	if err != nil {
+		return nil, err
+	}
+	return resolveAuditV2RuntimeWithExpiry(cmd, clientCtx, expiresAt.Unix())
+}
+
+func resolveAuditV2RuntimeWithExpiry(cmd *cobra.Command, clientCtx client.Context, expiresAtUnix int64) (*auditV2Runtime, error) {
 	if strings.TrimSpace(clientCtx.ChainID) == "" {
 		return nil, fmt.Errorf("chain id is required for audit-field v2")
 	}
@@ -92,10 +128,6 @@ func resolveAuditV2Runtime(cmd *cobra.Command, clientCtx client.Context) (*audit
 		}
 		timeout = legacyTimeout
 	}
-	expiry, err := cmd.Flags().GetDuration(flagAuditExpiry)
-	if err != nil || expiry <= 0 {
-		return nil, fmt.Errorf("--%s must be positive", flagAuditExpiry)
-	}
 	provider := privacyprovider.NewAuditV2QueryProvider(privacyv2.NewQueryClient(clientCtx))
 	registry, identity, err := auditFieldRuntimeRegistry()
 	if err != nil {
@@ -106,7 +138,7 @@ func resolveAuditV2Runtime(cmd *cobra.Command, clientCtx client.Context) (*audit
 		return nil, err
 	}
 	return &auditV2Runtime{
-		expiresAt: time.Now().Add(expiry).Unix(),
+		expiresAt: expiresAtUnix,
 		prover:    privacyprovertransport.HTTPProverClient{BaseURL: proverURL, Client: &http.Client{Timeout: timeout}, BearerToken: strings.TrimSpace(os.Getenv(privacyprovertransport.BearerTokenEnv))},
 		snapshotSource: func(ctx context.Context) (privacyaudit.Snapshot, error) {
 			return provider.ActiveAuditSnapshotFromConfiguration(ctx, clientCtx.ChainID, identity, artifactHash)

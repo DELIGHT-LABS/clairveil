@@ -3,8 +3,8 @@ package cli
 import (
 	"bytes"
 	"context"
+	"errors"
 	"fmt"
-	privacycrypto "github.com/DELIGHT-LABS/clairveil/x/privacy/crypto"
 	"io"
 	"math/big"
 	"sort"
@@ -28,6 +28,7 @@ import (
 	privacyprovertransport "github.com/DELIGHT-LABS/clairveil/x/privacy/client/sdk/provertransport"
 	privacyprovider "github.com/DELIGHT-LABS/clairveil/x/privacy/client/sdk/provider"
 	privacytransfer "github.com/DELIGHT-LABS/clairveil/x/privacy/client/sdk/transfer"
+	privacycrypto "github.com/DELIGHT-LABS/clairveil/x/privacy/crypto"
 	privacytypes "github.com/DELIGHT-LABS/clairveil/x/privacy/types"
 	privacyv2 "github.com/DELIGHT-LABS/clairveil/x/privacy/types/v2"
 	"github.com/DELIGHT-LABS/clairveil/x/privacy/zk"
@@ -53,6 +54,7 @@ type batchTransferCommandOutput struct {
 	TxHash      string `json:"txhash,omitempty"`
 	Height      int64  `json:"height,omitempty"`
 	Code        uint32 `json:"code,omitempty"`
+	Status      string `json:"status,omitempty"`
 	InputCount  int    `json:"input_count"`
 	OutputCount int    `json:"output_count"`
 	Prepared    string `json:"prepared_file,omitempty"`
@@ -264,7 +266,7 @@ func prepareBatchTransferFromFlags(cmd *cobra.Command, clientCtx client.Context)
 	if err != nil {
 		return nil, "", err
 	}
-	foundNotes, err := scanNotesWithOptions(clientCtx, identity.seed, scanNotesOptions{logWriter: privacyCommandLogWriter(cmd), forceRescan: forceRescan})
+	foundNotes, err := scanNotesWithOptions(cmd.Context(), clientCtx, identity.seed, scanNotesOptions{logWriter: privacyCommandLogWriter(cmd), forceRescan: forceRescan})
 	if err != nil {
 		return nil, "", err
 	}
@@ -422,20 +424,59 @@ func broadcastBatchTransferArtifacts(cmd *cobra.Command, clientCtx client.Contex
 	msg := *proof.Message
 	msg.Creator = creator
 	broadcaster := privacyprovider.CosmosTxBroadcaster{ClientContext: clientCtx, Flags: cmd.Flags(), FromName: clientCtx.GetFromName()}
-	if transferBatchUsesStandardTxCLI(clientCtx) {
+	if shieldedTxIsNonSubmitting(clientCtx) || clientCtx.Offline {
 		return broadcaster.GenerateOrBroadcast(&msg)
 	}
+	if !clientCtx.SkipConfirm {
+		response, err := broadcastConfirmedShieldedTx(cmd, clientCtx, "one-proof batch transfer", &msg, false)
+		if errors.Is(err, errShieldedTxCanceled) {
+			fmt.Fprintln(cmd.ErrOrStderr(), errShieldedTxCanceled)
+			return nil
+		}
+		if err != nil {
+			return err
+		}
+		return printShieldedTxResponse(cmd, clientCtx, response)
+	}
 	response, err := broadcaster.BroadcastSDKMessage(cmd.Context(), &msg)
+	if response != nil && response.Code != 0 {
+		return errors.Join(printBatchTransferSubmission(cmd, clientCtx.BroadcastMode, response, output), err)
+	}
 	if err != nil {
 		return err
+	}
+	return printBatchTransferSubmission(cmd, clientCtx.BroadcastMode, response, output)
+}
+
+func printBatchTransferSubmission(cmd *cobra.Command, broadcastMode string, response *sdk.TxResponse, output batchTransferCommandOutput) error {
+	if response == nil {
+		return fmt.Errorf("one-proof batch transfer broadcaster returned no response")
 	}
 	output.TxHash = response.TxHash
 	output.Height = response.Height
 	output.Code = response.Code
-	if privacyCommandOutputJSONEnabled(cmd) {
-		return printCommandJSON(cmd, output)
+	if response.Code != 0 {
+		rejection := fmt.Errorf("one-proof batch transfer tx %s rejected with code %d: %s", response.TxHash, response.Code, response.RawLog)
+		if privacyCommandOutputJSONEnabled(cmd) {
+			output.Status = "rejected"
+			return errors.Join(rejection, printCommandJSON(cmd, output))
+		}
+		return rejection
 	}
-	privacyCommandOutputPrintf(cmd, "submitted one-proof batch transfer tx %s (%d inputs, %d outputs)\n", response.TxHash, len(payload.Inputs), len(payload.Outputs))
+	output.Status = "check_tx_accepted"
+	status := "accepted by CheckTx"
+	if broadcastMode == flags.BroadcastAsync {
+		output.Status = "submitted_async"
+		status = "submitted asynchronously"
+	}
+	if privacyCommandOutputJSONEnabled(cmd) {
+		return printSubmittedCommandJSON(cmd, response.TxHash, output)
+	}
+	_, err := fmt.Fprintf(privacyCommandOutputWriter(cmd), "one-proof batch transfer tx %s %s (%d inputs, %d outputs); block inclusion is pending confirmation\n",
+		response.TxHash, status, output.InputCount, output.OutputCount)
+	if err != nil {
+		return fmt.Errorf("tx %s was submitted: %w", response.TxHash, err)
+	}
 	return nil
 }
 

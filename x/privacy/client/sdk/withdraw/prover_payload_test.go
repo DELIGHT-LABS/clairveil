@@ -162,8 +162,8 @@ func testBuildPreparedWithdrawProverPayloadDeps(
 		paths: map[string]*MerklePathResult{
 			commitmentHex: {
 				Root:       rootBytes,
-				Path:       []string{"01", "02"},
-				PathHelper: []uint32{0, 1},
+				Path:       testMerkleSiblings(1, 2),
+				PathHelper: testMerkleHelpers(0, 1),
 			},
 		},
 	}
@@ -189,4 +189,40 @@ func testBuildPreparedWithdrawProverPayloadDeps(
 		signer,
 		artifacts,
 		runner
+}
+
+func TestBuildPreparedWithdrawProverPayloadRejectsExpiryBeforeAutoPlan(t *testing.T) {
+	input, source, planner, merklePaths, signer, _, _ := testBuildPreparedWithdrawProverPayloadDeps(t)
+	input.AutoPlan = true
+	input.ExpiresAt = time.Now().Add(-time.Second)
+	source.responses = [][]privacyscan.SecretFoundNote{{testBuildWithdrawFoundNote(7, "uclair", 701)}}
+
+	_, err := BuildPreparedWithdrawProverPayload(context.Background(), source, planner, merklePaths, signer, input)
+	require.ErrorContains(t, err, "expires_at must be in the future")
+	require.Empty(t, source.calls)
+	require.Empty(t, planner.calls)
+	require.Empty(t, merklePaths.requests)
+	require.Empty(t, signer.hashes)
+}
+
+func TestProvePreparedWithdrawPayloadRejectsShortMerklePath(t *testing.T) {
+	input, source, planner, merklePaths, signer, artifacts, runner := testBuildPreparedWithdrawProverPayloadDeps(t)
+	result, err := BuildPreparedWithdrawProverPayload(context.Background(), source, planner, merklePaths, signer, input)
+	require.NoError(t, err)
+
+	result.Payload.MerklePath = result.Payload.MerklePath[:len(result.Payload.MerklePath)-1]
+	result.Payload.PayloadHash = ComputePreparedWithdrawProverPayloadHash(*result.Payload)
+	_, err = ProvePreparedWithdrawPayload(*result.Payload, artifacts, runner)
+	require.ErrorContains(t, err, "merkle path requires 32 siblings")
+	require.Nil(t, runner.witness)
+}
+
+func TestPrepareSpendWithdrawRejectsMalformedPathBeforeSigning(t *testing.T) {
+	input, source, planner, merklePaths, signer, _, _ := testBuildPreparedWithdrawProverPayloadDeps(t)
+	for _, path := range merklePaths.paths {
+		path.PathHelper[2] = 2
+	}
+	_, err := BuildPreparedWithdrawProverPayload(context.Background(), source, planner, merklePaths, signer, input)
+	require.ErrorContains(t, err, "path helper 2 must be 0 or 1")
+	require.Empty(t, signer.hashes)
 }

@@ -12,6 +12,7 @@ import (
 	privacycrypto "github.com/DELIGHT-LABS/clairveil/x/privacy/crypto"
 	"github.com/DELIGHT-LABS/clairveil/x/privacy/crypto/auditfield"
 	"github.com/DELIGHT-LABS/clairveil/x/privacy/types"
+	"github.com/DELIGHT-LABS/clairveil/x/privacy/zk"
 	sdk "github.com/cosmos/cosmos-sdk/types"
 	authtypes "github.com/cosmos/cosmos-sdk/x/auth/types"
 	"github.com/stretchr/testify/require"
@@ -20,7 +21,7 @@ import (
 func TestAuditGenesisExportImportRetainsKeyManagementAndPrivacyState(t *testing.T) {
 	k, ctx, _ := setupMsgServerKeeper()
 	ctx = ctx.WithChainID("audit-genesis-roundtrip-1").WithBlockHeight(10)
-	identity := auditGenesisTestIdentity()
+	identity := auditGenesisTestIdentity(t)
 	k.audit = &auditRuntime{identity: identity, initialHeight: 1}
 	anchor := [32]byte{9}
 
@@ -306,12 +307,24 @@ func TestAuditGenesisExportImportRetainsKeyManagementAndPrivacyState(t *testing.
 	summaries, _, err := restored.ExportGenesisPrivacyScanV2(restoredCtx)
 	require.NoError(t, err)
 	require.Len(t, summaries, 1)
+	spent, err := restored.CheckNullifier(restoredCtx, &types.QueryCheckNullifierRequest{
+		Nullifier: hex.EncodeToString(state.Nullifiers[0]),
+	})
+	require.NoError(t, err)
+	require.True(t, spent.Used)
 }
 
-func auditGenesisTestIdentity() *types.CircuitSetIdentity {
+func auditGenesisTestIdentity(t *testing.T) *types.CircuitSetIdentity {
+	t.Helper()
 	identity := &types.CircuitSetIdentity{SchemaVersion: types.CircuitSetIdentitySchemaVersion, CircuitSetId: types.AuditFieldCircuitSetID, Curve: types.CircuitCurveBN254}
 	for _, id := range types.RequiredAuditCircuitIdentityOrder {
-		identity.Circuits = append(identity.Circuits, &types.CircuitIdentity{CircuitId: id, VerifyingKeySha256: strings.Repeat("a", 64), PublicInputSchemaSha256: strings.Repeat("b", 64)})
+		schemaHash, err := zk.PublicInputSchemaSHA256(id)
+		require.NoError(t, err)
+		identity.Circuits = append(identity.Circuits, &types.CircuitIdentity{
+			CircuitId:               id,
+			VerifyingKeySha256:      strings.Repeat("a", 64),
+			PublicInputSchemaSha256: schemaHash,
+		})
 	}
 	return identity
 }
@@ -336,7 +349,7 @@ func auditGenesisTestKey(t *testing.T, k *Keeper, ctx sdk.Context, scalar int64,
 func TestValidateLoadedAuditIdentityPinsInitialKey(t *testing.T) {
 	k, ctx, _ := setupMsgServerKeeper()
 	ctx = ctx.WithChainID("loaded-identity-1").WithBlockHeight(10)
-	identity := auditGenesisTestIdentity()
+	identity := auditGenesisTestIdentity(t)
 	k.audit = &auditRuntime{identity: identity, initialHeight: 1}
 	key := auditGenesisTestKey(t, k, ctx, 31, 1, 0, 0, auditOrigin{Kind: 3})
 	k.audit.initialKey = types.InitialAuditKeyV4{Epoch: 1, Suite: auditfield.AuditSuite, KeyID: append([]byte(nil), key.KeyID[:]...), PublicKey: append([]byte(nil), key.PK...)}

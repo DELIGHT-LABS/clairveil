@@ -33,7 +33,10 @@ func BroadcastTransferStep(
 
 	res, err := broadcaster.BroadcastTransferMessage(ctx, msg)
 	if err != nil {
-		return nil, err
+		return res, err
+	}
+	if res == nil {
+		return nil, fmt.Errorf("transfer broadcaster returned no response")
 	}
 	if res.Code != 0 {
 		return res, fmt.Errorf("tx failed with code %d: %s", res.Code, res.RawLog)

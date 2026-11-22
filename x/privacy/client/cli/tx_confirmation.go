@@ -18,7 +18,7 @@ type transactionSearcher interface {
 func waitForTransactionConfirmation(ctx context.Context, clientCtx client.Context, hash string) error {
 	node, err := clientCtx.GetNode()
 	if err != nil {
-		return err
+		return fmt.Errorf("get node to confirm transaction %s: %w", hash, err)
 	}
 	ctx, cancel := context.WithTimeout(ctx, 2*time.Minute)
 	defer cancel()

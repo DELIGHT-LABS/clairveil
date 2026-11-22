@@ -81,3 +81,11 @@ func (s stubMerklePathQuerier) MerklePath(_ context.Context, _ *privacytypes.Que
 	}
 	return s.response, nil
 }
+
+func TestQueryProvidersRejectMissingMerklePathResponse(t *testing.T) {
+	querier := stubMerklePathQuerier{}
+	_, err := (TransferQueryProvider{MerklePathQuerier: querier}).LookupMerklePath(context.Background(), "commitment")
+	require.ErrorContains(t, err, "merkle path query returned no response")
+	_, err = (WithdrawQueryProvider{MerklePathQuerier: querier}).LookupMerklePath(context.Background(), "commitment")
+	require.ErrorContains(t, err, "merkle path query returned no response")
+}

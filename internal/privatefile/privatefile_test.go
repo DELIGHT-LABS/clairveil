@@ -29,6 +29,19 @@ func TestWriteReplacesPermissiveFileWithOwnerOnlyMode(t *testing.T) {
 	require.Equal(t, os.FileMode(0o600), info.Mode().Perm())
 }
 
+func TestWriteNewDoesNotReplaceExistingFile(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "private.json")
+	require.NoError(t, WriteNew(path, []byte("original")))
+	require.ErrorIs(t, WriteNew(path, []byte("replacement")), os.ErrExist)
+
+	contents, err := os.ReadFile(path)
+	require.NoError(t, err)
+	require.Equal(t, "original", string(contents))
+	info, err := os.Stat(path)
+	require.NoError(t, err)
+	require.Equal(t, os.FileMode(0o600), info.Mode().Perm())
+}
+
 func TestWriteReplacesSymlinkWithoutChangingTarget(t *testing.T) {
 	dir := t.TempDir()
 	targetPath := filepath.Join(dir, "target.json")

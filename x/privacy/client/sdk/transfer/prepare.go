@@ -150,6 +150,9 @@ func PrepareJoinSplitTransfer(
 		if err != nil {
 			return nil, fmt.Errorf("failed to look up the merkle path for input note %d: %w", i, err)
 		}
+		if merklePath == nil {
+			return nil, fmt.Errorf("missing merkle path for input note %d", i)
+		}
 		if err := privacyfield.ValidateCanonicalBytes32(merklePath.Root); err != nil {
 			return nil, fmt.Errorf("invalid merkle root for input note %d: %w", i, err)
 		}
@@ -162,11 +165,10 @@ func PrepareJoinSplitTransfer(
 		}
 		inputMerklePaths[i] = append([]string(nil), merklePath.Path...)
 		inputPathHelpers[i] = append([]uint32(nil), merklePath.PathHelper...)
-		if err := validateMerklePathHelperBits(merklePath.PathHelper); err != nil {
-			return nil, fmt.Errorf("invalid merkle path helper for input note %d: %w", i, err)
+		pathNodes, pathHelpers, err := privacyfield.DecodeMerkleProof(merklePath.Path, merklePath.PathHelper, circuit.MerkleDepth)
+		if err != nil {
+			return nil, fmt.Errorf("invalid merkle path for input note %d: %w", i, err)
 		}
-
-		pathNodes, pathHelpers := decodeMerkleProof(merklePath.Path, merklePath.PathHelper)
 		for depth := 0; depth < circuit.MerkleDepth; depth++ {
 			assignment.InputPaths[i][depth] = pathNodes[depth]
 			assignment.InputPathHelpers[i][depth] = pathHelpers[depth]
@@ -244,26 +246,6 @@ func validateCommonInputOwnerAndAsset(inputs [2]privacyscan.SecretFoundNote) err
 		}
 	}
 	return nil
-}
-
-func decodeMerkleProof(path []string, pathHelper []uint32) ([circuit.MerkleDepth]*big.Int, [circuit.MerkleDepth]int) {
-	var nodes [circuit.MerkleDepth]*big.Int
-	var helpers [circuit.MerkleDepth]int
-
-	for i := 0; i < circuit.MerkleDepth; i++ {
-		if i < len(path) {
-			pathBytes, _ := hex.DecodeString(path[i])
-			nodes[i] = new(big.Int).SetBytes(pathBytes)
-		} else {
-			nodes[i] = big.NewInt(0)
-		}
-
-		if i < len(pathHelper) {
-			helpers[i] = int(pathHelper[i])
-		}
-	}
-
-	return nodes, helpers
 }
 
 func validateMerklePathHelperBits(pathHelper []uint32) error {

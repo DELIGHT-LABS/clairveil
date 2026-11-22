@@ -1038,7 +1038,10 @@ func buildJoinSplitAssignmentFromPreparedTransferPayload(payload PreparedTransfe
 		assignPubKey(&assignment.InputSpendPubKeys[i], *spendPubKey)
 		assignPubKey(&assignment.InputViewPubKeys[i], *viewPubKey)
 
-		pathNodes, pathHelpers := decodeMerkleProof(input.MerklePath, input.MerklePathHelper)
+		pathNodes, pathHelpers, err := privacyfield.DecodeMerkleProof(input.MerklePath, input.MerklePathHelper, circuit.MerkleDepth)
+		if err != nil {
+			return nil, fmt.Errorf("invalid merkle path for input %d: %w", i, err)
+		}
 		for depth := 0; depth < circuit.MerkleDepth; depth++ {
 			assignment.InputPaths[i][depth] = pathNodes[depth]
 			assignment.InputPathHelpers[i][depth] = pathHelpers[depth]

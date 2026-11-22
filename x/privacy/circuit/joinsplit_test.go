@@ -61,14 +61,25 @@ func TestJoinSplitCircuitValidProof(t *testing.T) {
 
 func TestJoinSplitCircuitRejectsOutputAmountOutsideRange(t *testing.T) {
 	maxAmount := privacytypes.MaxShieldedAmount()
-	assignment := buildJoinSplitAssignmentWithAmounts(
+	valid := buildJoinSplitAssignmentWithAmounts(
 		t,
-		[NumInputs]*big.Int{maxAmount, big.NewInt(1)},
-		[NumOutputs]*big.Int{new(big.Int).Add(maxAmount, big.NewInt(1)), big.NewInt(0)},
+		[NumInputs]*big.Int{new(big.Int).Sub(maxAmount, big.NewInt(1)), big.NewInt(1)},
+		[NumOutputs]*big.Int{maxAmount, big.NewInt(0)},
 	)
 
-	assert := test.NewAssert(t)
-	assert.ProverFailed(&JoinSplitCircuit{}, assignment, test.WithCurves(ecc.BN254))
+	// Build the valid boundary witness with the native digest helpers, then
+	// change the output amount at the circuit boundary.
+	invalid := *valid
+	outOfRange := new(big.Int).Add(maxAmount, big.NewInt(1))
+	invalid.OutputAmounts[0] = outOfRange
+	circuit := &JoinSplitCircuit{}
+
+	// Verify the amount check fails before the commitment and balance checks.
+	err := test.IsSolved(circuit, &invalid, ecc.BN254.ScalarField())
+	require.ErrorContains(t, err, fmt.Sprintf("[ToBinary] decomposing %s (bitLen == %d) with %d bits",
+		outOfRange, outOfRange.BitLen(), privacytypes.ShieldedAmountBitLength))
+	test.NewAssert(t).CheckCircuit(circuit, test.WithCurves(ecc.BN254),
+		test.WithValidAssignment(valid), test.WithInvalidAssignment(&invalid))
 }
 
 func TestJoinSplitCircuitRejectsDuplicateInputNullifier(t *testing.T) {

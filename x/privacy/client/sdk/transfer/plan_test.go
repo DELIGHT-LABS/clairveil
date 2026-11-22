@@ -57,7 +57,7 @@ func TestRecursivePlannerDecisionReturnsSelfMerge(t *testing.T) {
 			testPlannerSecretFoundNote(9, "uclair", "c", 3),
 		},
 		TargetDenom:               "uclair",
-		TargetAmount:              big.NewInt(20),
+		TargetAmount:              big.NewInt(13),
 		Step:                      1,
 		AutoDummy:                 true,
 		FinalRecipientSpendPubKey: finalSpendPubKey,
@@ -215,7 +215,7 @@ func TestRecursivePlannerDecisionRejectsRepeatedFingerprint(t *testing.T) {
 	_, err := runtime.DecideNextStep(RecursivePlannerInput{
 		FoundNotes:                foundNotes,
 		TargetDenom:               "uclair",
-		TargetAmount:              big.NewInt(20),
+		TargetAmount:              big.NewInt(13),
 		Step:                      1,
 		AutoDummy:                 true,
 		FinalRecipientSpendPubKey: finalSpendPubKey,
@@ -228,7 +228,7 @@ func TestRecursivePlannerDecisionRejectsRepeatedFingerprint(t *testing.T) {
 	_, err = runtime.DecideNextStep(RecursivePlannerInput{
 		FoundNotes:                foundNotes,
 		TargetDenom:               "uclair",
-		TargetAmount:              big.NewInt(20),
+		TargetAmount:              big.NewInt(13),
 		Step:                      2,
 		AutoDummy:                 true,
 		FinalRecipientSpendPubKey: finalSpendPubKey,

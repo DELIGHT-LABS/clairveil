@@ -6,6 +6,7 @@ import (
 	"encoding/hex"
 	"errors"
 	"math/big"
+	"strings"
 	"testing"
 	"time"
 
@@ -703,4 +704,16 @@ func TestPreparedTransferJSONRequiresCanonicalFieldNames(t *testing.T) {
 
 	_, err = DecodePreparedTransferProofJSON([]byte(`{"version":"v2","proof_hex":"00","proof_hex":"01"}`))
 	require.ErrorContains(t, err, `duplicate JSON object key "proof_hex"`)
+}
+
+func TestProvePreparedTransferPayloadRejectsMalformedMerklePath(t *testing.T) {
+	input, merkleProvider, signer, artifacts, runner := testBuildTransferMessageDeps(t)
+	payload, err := BuildPreparedTransferPayload(context.Background(), merkleProvider, signer, input)
+	require.NoError(t, err)
+
+	payload.Inputs[0].MerklePath[0] = strings.Repeat("f", 64)
+	payload.PayloadHash = ComputePreparedTransferPayloadHash(*payload)
+	_, err = ProvePreparedTransferPayload(*payload, artifacts, runner)
+	require.ErrorContains(t, err, "invalid merkle sibling 0: field element is not canonical")
+	require.Nil(t, runner.witness)
 }

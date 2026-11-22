@@ -93,6 +93,9 @@ func PrepareSpendWithdraw(
 	if err != nil {
 		return nil, fmt.Errorf("merkle path query failed for the selected note: %w", err)
 	}
+	if merklePath == nil {
+		return nil, fmt.Errorf("missing merkle path for the selected note")
+	}
 	if err := privacyfield.ValidateCanonicalBytes32(merklePath.Root); err != nil {
 		return nil, fmt.Errorf("invalid merkle root for the selected note: %w", err)
 	}
@@ -119,7 +122,10 @@ func PrepareSpendWithdraw(
 	assignment.RecipientDigestHi = recipientDigest.Hi
 	assignment.RecipientDigestLo = recipientDigest.Lo
 
-	pathNodes, pathHelpers := decodeMerkleProof(merklePath.Path, merklePath.PathHelper)
+	pathNodes, pathHelpers, err := privacyfield.DecodeMerkleProof(merklePath.Path, merklePath.PathHelper, circuit.MerkleDepth)
+	if err != nil {
+		return nil, fmt.Errorf("invalid merkle path for the selected note: %w", err)
+	}
 	for i := 0; i < circuit.MerkleDepth; i++ {
 		assignment.Path[i] = pathNodes[i]
 		assignment.PathHelper[i] = pathHelpers[i]
@@ -179,26 +185,6 @@ func PrepareSpendWithdraw(
 		PathHelper:     append([]uint32(nil), merklePath.PathHelper...),
 		Signature:      append([]byte(nil), sigBytes...),
 	}, nil
-}
-
-func decodeMerkleProof(path []string, pathHelper []uint32) ([circuit.MerkleDepth]*big.Int, [circuit.MerkleDepth]int) {
-	var nodes [circuit.MerkleDepth]*big.Int
-	var helpers [circuit.MerkleDepth]int
-
-	for i := 0; i < circuit.MerkleDepth; i++ {
-		if i < len(path) {
-			pathBytes, _ := hex.DecodeString(path[i])
-			nodes[i] = new(big.Int).SetBytes(pathBytes)
-		} else {
-			nodes[i] = big.NewInt(0)
-		}
-
-		if i < len(pathHelper) {
-			helpers[i] = int(pathHelper[i])
-		}
-	}
-
-	return nodes, helpers
 }
 
 func spendPubKeyFromNote(note privacytypes.Note) (*crypto_tedwards.PointAffine, error) {

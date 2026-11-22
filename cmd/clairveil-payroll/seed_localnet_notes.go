@@ -8,15 +8,15 @@ import (
 	"flag"
 	"fmt"
 
-	privacyamount "github.com/DELIGHT-LABS/clairveil/x/privacy/amount"
-	privacycrypto "github.com/DELIGHT-LABS/clairveil/x/privacy/crypto"
 	"math/big"
 	"os"
 	"path/filepath"
 	"strings"
 
 	privatefile "github.com/DELIGHT-LABS/clairveil/internal/privatefile"
+	privacyamount "github.com/DELIGHT-LABS/clairveil/x/privacy/amount"
 	privacyscan "github.com/DELIGHT-LABS/clairveil/x/privacy/client/sdk/scan"
+	privacycrypto "github.com/DELIGHT-LABS/clairveil/x/privacy/crypto"
 	privacytypes "github.com/DELIGHT-LABS/clairveil/x/privacy/types"
 )
 
@@ -88,20 +88,51 @@ func runSeedLocalnetNotes(args []string) error {
 		walletPath = privacyscan.WalletFilePath(walletHome, ownerAddress)
 	}
 
+	if _, err := os.Lstat(walletPath); err == nil {
+		return fmt.Errorf("seed wallet already exists: %s", walletPath)
+	} else if !os.IsNotExist(err) {
+		return err
+	}
+
+	// Serialize updates by genesis path, including commands targeting different wallets.
+	resolvedGenesis, err := filepath.EvalSymlinks(genesisPath)
+	if err != nil {
+		return err
+	}
+	lockPath := resolvedGenesis + ".seed.lock"
+	if err := validateSeedPaths(resolvedGenesis, lockPath, walletPath, notesOutPath, outPath); err != nil {
+		return err
+	}
+	lock, err := os.OpenFile(lockPath, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
+	if err != nil {
+		return fmt.Errorf("reserve genesis for seeding: %w", err)
+	}
+	defer os.Remove(lockPath)
+	if err := lock.Close(); err != nil {
+		return err
+	}
+
 	notes, commitments, err := buildSeededPayrollNotes(shieldedAddress, count, amount, denom)
 	if err != nil {
 		return err
 	}
-	existingCommitments, err := appendGenesisCommitments(genesisPath, commitments)
+	genesis, existingCommitments, err := genesisWithSeedCommitments(resolvedGenesis, commitments)
 	if err != nil {
 		return err
 	}
+	// Commit the only copy of the note plaintext before publishing commitments.
 	if err := writeSeededWallet(walletPath, notes); err != nil {
-		return err
+		return fmt.Errorf("write new seed wallet: %w", err)
+	}
+	if err := privatefile.Write(resolvedGenesis, genesis); err != nil {
+		return fmt.Errorf("publish seeded genesis (seed notes preserved at %s): %w", walletPath, err)
+	}
+	if err := validateSeedPaths(resolvedGenesis, lockPath, walletPath, notesOutPath, outPath); err != nil {
+		return fmt.Errorf("seeded genesis and wallet were saved, validate report destinations: %w", err)
 	}
 	if strings.TrimSpace(notesOutPath) != "" {
 		if err := writeSeededListNotes(notesOutPath, notes); err != nil {
-			return err
+			return fmt.Errorf("seeded genesis and wallet were saved, write notes list: %w", err)
 		}
 	}
 
@@ -120,7 +151,10 @@ func runSeedLocalnetNotes(args []string) error {
 		CommitmentsAdded:    len(commitments),
 		ExistingCommitments: existingCommitments,
 	}
-	return writeJSONOutput(outPath, report)
+	if err := writeJSONOutput(outPath, report); err != nil {
+		return fmt.Errorf("seeded genesis and wallet were saved, write seed report: %w", err)
+	}
+	return nil
 }
 
 func buildSeededPayrollNotes(shieldedAddress string, count int, amount *big.Int, denom string) ([]privacyscan.SecretFoundNote, [][]byte, error) {
@@ -173,55 +207,101 @@ func buildSeededPayrollNotes(shieldedAddress string, count int, amount *big.Int,
 	return notes, commitments, nil
 }
 
-func appendGenesisCommitments(genesisPath string, commitments [][]byte) (int, error) {
+func validateSeedPaths(paths ...string) error {
+	seen := make(map[string]struct{}, len(paths))
+	existingFiles := make([]os.FileInfo, 0, len(paths))
+	for _, path := range paths {
+		if strings.TrimSpace(path) == "" {
+			continue
+		}
+		if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+			return err
+		}
+		parent, err := filepath.EvalSymlinks(filepath.Dir(path))
+		if err != nil {
+			return err
+		}
+		absolute, err := filepath.Abs(filepath.Join(parent, filepath.Base(path)))
+		if err != nil {
+			return err
+		}
+		if _, exists := seen[absolute]; exists {
+			return fmt.Errorf("seed genesis, wallet and output paths must be distinct")
+		}
+		seen[absolute] = struct{}{}
+		info, err := os.Lstat(absolute)
+		if os.IsNotExist(err) {
+			continue
+		}
+		if err != nil {
+			return err
+		}
+		for _, existing := range existingFiles {
+			if os.SameFile(info, existing) {
+				return fmt.Errorf("seed genesis, wallet and output paths must be distinct")
+			}
+		}
+		existingFiles = append(existingFiles, info)
+	}
+	return nil
+}
+
+func genesisWithSeedCommitments(genesisPath string, commitments [][]byte) ([]byte, int, error) {
 	bz, err := os.ReadFile(genesisPath)
 	if err != nil {
-		return 0, err
+		return nil, 0, err
 	}
-	var doc map[string]any
-	if err := json.Unmarshal(bz, &doc); err != nil {
-		return 0, err
+	var genesis map[string]json.RawMessage
+	if err := json.Unmarshal(bz, &genesis); err != nil {
+		return nil, 0, err
 	}
-	appState, ok := doc["app_state"].(map[string]any)
-	if !ok {
-		return 0, fmt.Errorf("genesis app_state is missing or invalid")
+	var appState map[string]json.RawMessage
+	if err := json.Unmarshal(genesis["app_state"], &appState); err != nil || appState == nil {
+		return nil, 0, fmt.Errorf("genesis app_state is missing or invalid")
 	}
-	privacyState, ok := appState["privacy"].(map[string]any)
-	if !ok {
-		return 0, fmt.Errorf("genesis app_state.privacy is missing or invalid")
+	var privacyState map[string]json.RawMessage
+	if err := json.Unmarshal(appState["privacy"], &privacyState); err != nil || privacyState == nil {
+		return nil, 0, fmt.Errorf("genesis app_state.privacy is missing or invalid")
 	}
-
-	existing, _ := privacyState["commitments"].([]any)
+	if _, versioned := privacyState["format_version"]; versioned {
+		return nil, 0, fmt.Errorf("seed-localnet-notes requires flat privacy genesis commitments")
+	}
+	var existing []string
+	if raw, exists := privacyState["commitments"]; exists {
+		if err := json.Unmarshal(raw, &existing); err != nil {
+			return nil, 0, fmt.Errorf("decode existing genesis commitments: %w", err)
+		}
+	}
 	existingCount := len(existing)
-	updated := append([]any(nil), existing...)
 	for _, commitment := range commitments {
-		updated = append(updated, base64.StdEncoding.EncodeToString(commitment))
+		existing = append(existing, base64.StdEncoding.EncodeToString(commitment))
 	}
-	privacyState["commitments"] = updated
-
-	out, err := json.MarshalIndent(doc, "", "  ")
+	privacyState["commitments"], err = json.Marshal(existing)
 	if err != nil {
-		return 0, err
+		return nil, 0, err
 	}
-	out = append(out, '\n')
-	if err := privatefile.Write(genesisPath, out); err != nil {
-		return 0, err
+	appState["privacy"], err = json.Marshal(privacyState)
+	if err != nil {
+		return nil, 0, err
 	}
-	return existingCount, nil
+	genesis["app_state"], err = json.Marshal(appState)
+	if err != nil {
+		return nil, 0, err
+	}
+	out, err := json.MarshalIndent(genesis, "", "  ")
+	if err != nil {
+		return nil, 0, err
+	}
+	return append(out, '\n'), existingCount, nil
 }
 
 func writeSeededWallet(walletPath string, notes []privacyscan.SecretFoundNote) error {
-	if dir := filepath.Dir(walletPath); dir != "." {
-		if err := os.MkdirAll(dir, 0o700); err != nil {
-			return err
-		}
+	wallet := &privacyscan.LocalWalletData{Notes: notes}
+	contents, err := json.MarshalIndent(wallet, "", "  ")
+	if err != nil {
+		return err
 	}
-	wallet := &privacyscan.LocalWalletData{
-		LastHeight:   0,
-		LastSequence: 0,
-		Notes:        notes,
-	}
-	return privacyscan.SaveLocalWalletFile(walletPath, wallet)
+	return privatefile.WriteNew(walletPath, contents)
 }
 
 func writeSeededListNotes(path string, notes []privacyscan.SecretFoundNote) error {

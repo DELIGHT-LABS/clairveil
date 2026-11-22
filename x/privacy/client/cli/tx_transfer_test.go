@@ -3,6 +3,11 @@ package cli
 import (
 	"math/big"
 	"testing"
+	"time"
+
+	sdkmath "cosmossdk.io/math"
+
+	"github.com/spf13/cobra"
 
 	"github.com/consensys/gnark-crypto/ecc/bn254/twistededwards"
 	"github.com/stretchr/testify/require"
@@ -102,4 +107,58 @@ func TestSelectInputsChoosesLargestMergePairWhenNoFinalPairExists(t *testing.T) 
 	require.Equal(t, int64(12), total.Int64())
 	require.Equal(t, int64(3), privacytypes.Amount128BigInt(inputs[0].Note.Amount).Int64())
 	require.Equal(t, int64(9), privacytypes.Amount128BigInt(inputs[1].Note.Amount).Int64())
+}
+
+func TestParseExactTransferCoin(t *testing.T) {
+	for _, input := range []string{"1.9uclair", "0.9uclair"} {
+		_, err := parseExactTransferCoin(input)
+		require.ErrorContains(t, err, "exact multiple")
+	}
+	for input, want := range map[string]string{"2uclair": "2uclair", "2.000uclair": "2uclair", "0.00uclair": "0uclair"} {
+		coin, err := parseExactTransferCoin(input)
+		require.NoError(t, err)
+		require.Equal(t, want, coin.String())
+	}
+	source := sdkmath.LegacyMustNewDecFromStr("0.001")
+	target := sdkmath.LegacyMustNewDecFromStr("0.000001")
+	coin, err := exactTransferCoin(sdkmath.LegacyMustNewDecFromStr("1.002"), "uclair", source, target)
+	require.NoError(t, err)
+	require.Equal(t, "1002uclair", coin.String())
+	_, err = exactTransferCoin(sdkmath.LegacyMustNewDecFromStr("0.000000000000000001"), "uclair", source, target)
+	require.ErrorContains(t, err, "exact multiple")
+}
+
+func TestShieldedCommandExpiryFlags(t *testing.T) {
+	now := time.Unix(1_800_000_000, 987654321)
+	for _, tc := range []struct {
+		name string
+		cmd  func() *cobra.Command
+		args []string
+		want int64
+		err  string
+	}{
+		{name: "transfer defaults", cmd: CmdTransfer, want: 1800},
+		{name: "transfer audit", cmd: CmdTransfer, args: []string{"--audit-expiry=41s"}, want: 41},
+		{name: "transfer legacy", cmd: CmdTransfer, args: []string{"--expires-in=51"}, want: 51},
+		{name: "transfer matching flags", cmd: CmdTransfer, args: []string{"--audit-expiry=41s", "--expires-in=41"}, want: 41},
+		{name: "transfer conflicting flags", cmd: CmdTransfer, args: []string{"--audit-expiry=41s", "--expires-in=51"}, err: "different validity windows"},
+		{name: "transfer overflow", cmd: CmdTransfer, args: []string{"--expires-in=9223372036854775807"}, err: "supported duration"},
+		{name: "withdraw defaults", cmd: CmdWithdraw, want: 1800},
+		{name: "withdraw audit", cmd: CmdWithdraw, args: []string{"--audit-expiry=43s"}, want: 43},
+		{name: "prepare withdraw audit", cmd: CmdPrepareWithdraw, args: []string{"--audit-expiry=47s"}, want: 47},
+		{name: "prepare withdraw legacy", cmd: CmdPrepareWithdraw, args: []string{"--expires-in=53"}, want: 53},
+		{name: "expiry within current second", cmd: CmdWithdraw, args: []string{"--audit-expiry=1ms"}, err: "Unix-second precision"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			cmd := tc.cmd()
+			require.NoError(t, cmd.ParseFlags(tc.args))
+			expiry, err := resolveAuditV2Expiry(cmd, now)
+			if tc.err != "" {
+				require.ErrorContains(t, err, tc.err)
+				return
+			}
+			require.NoError(t, err)
+			require.Equal(t, now.Unix()+tc.want, expiry.Unix())
+		})
+	}
 }

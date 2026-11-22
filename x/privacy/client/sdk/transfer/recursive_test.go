@@ -273,3 +273,39 @@ func recursiveTransferFoundNote(amount int64, denom string, nullifier string, he
 		IsSpent:   false,
 	}
 }
+
+func TestExecuteRecursiveTransferRejectsImpossibleTargetsBeforePreparation(t *testing.T) {
+	spent := recursiveTransferFoundNote(70, "uclair", "spent", 4)
+	spent.IsSpent = true
+	notes := []privacyscan.SecretFoundNote{
+		recursiveTransferFoundNote(2, "uclair", "a", 1),
+		recursiveTransferFoundNote(3, "uclair", "b", 2),
+		recursiveTransferFoundNote(90, "uatom", "other-asset", 3),
+		spent,
+	}
+	for _, tc := range []struct {
+		name   string
+		target *big.Int
+		want   string
+	}{
+		{name: "shortfall", target: big.NewInt(10), want: "spendable uclair total is only 5uclair across 2 notes"},
+		{name: "amount limit", target: new(big.Int).Add(privacytypes.MaxShieldedAmount(), big.NewInt(1)), want: "128-bit shielded amount limit"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			_, pubKey := testScalarAndPubKey(241)
+			source := &stubRecursiveTransferNoteSource{responses: [][]privacyscan.SecretFoundNote{notes}}
+			dummy := &stubRecursiveTransferDummyPreparer{}
+			executor := &stubRecursiveTransferStepExecutor{}
+			waiter := &stubRecursiveTransferBlockWaiter{}
+			_, err := ExecuteRecursiveTransfer(context.Background(), source, dummy, executor, waiter, nil, ExecuteRecursiveTransferInput{
+				TargetAmount: tc.target, TargetDenom: "uclair", StartStep: 1, MaxSteps: 4, AutoDummy: true,
+				SelfSpendPubKey: pubKey, SelfViewPubKey: pubKey,
+				FinalRecipientSpendPubKey: pubKey, FinalRecipientViewPubKey: pubKey,
+			})
+			require.ErrorContains(t, err, tc.want)
+			require.Empty(t, executor.calls)
+			require.Empty(t, dummy.denoms)
+			require.Empty(t, waiter.calls)
+		})
+	}
+}

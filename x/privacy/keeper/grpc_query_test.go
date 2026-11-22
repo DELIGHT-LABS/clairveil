@@ -3,10 +3,12 @@ package keeper
 import (
 	"context"
 	"encoding/hex"
+	"errors"
 	"fmt"
 	"strings"
 	"testing"
 
+	corestore "cosmossdk.io/core/store"
 	sdk "github.com/cosmos/cosmos-sdk/types"
 	"github.com/stretchr/testify/require"
 	"google.golang.org/grpc/codes"
@@ -258,6 +260,45 @@ func TestCheckNullifiersQueryReturnsBatchStatuses(t *testing.T) {
 	require.True(t, resp.Statuses[0].Used)
 	require.Equal(t, hex.EncodeToString(unusedNullifier), resp.Statuses[1].Nullifier)
 	require.False(t, resp.Statuses[1].Used)
+}
+
+func TestCheckNullifierQueriesPropagateStorageFailure(t *testing.T) {
+	k, ctx, _ := setupMsgServerKeeper()
+	key := fixedFieldBytes(32)
+	k.storeService = nullifierReadErrorStoreService{KVStoreService: k.storeService, key: string(privacytypes.GetNullifierKey(key))}
+
+	single, err := k.CheckNullifier(ctx, &privacytypes.QueryCheckNullifierRequest{Nullifier: hex.EncodeToString(key)})
+	require.Nil(t, single)
+	require.Equal(t, codes.Internal, status.Code(err))
+	require.ErrorContains(t, err, "nullifier lookup unavailable")
+
+	batch, err := k.CheckNullifiers(ctx, &privacytypes.QueryCheckNullifiersRequest{Nullifiers: []string{
+		hex.EncodeToString(fixedFieldBytes(31)), hex.EncodeToString(key),
+	}})
+	require.Nil(t, batch)
+	require.Equal(t, codes.Internal, status.Code(err))
+	require.ErrorContains(t, err, "nullifier lookup unavailable")
+}
+
+type nullifierReadErrorStoreService struct {
+	corestore.KVStoreService
+	key string
+}
+
+func (s nullifierReadErrorStoreService) OpenKVStore(ctx context.Context) corestore.KVStore {
+	return nullifierReadErrorStore{KVStore: s.KVStoreService.OpenKVStore(ctx), key: s.key}
+}
+
+type nullifierReadErrorStore struct {
+	corestore.KVStore
+	key string
+}
+
+func (s nullifierReadErrorStore) Has(key []byte) (bool, error) {
+	if string(key) == s.key {
+		return false, errors.New("nullifier lookup unavailable")
+	}
+	return s.KVStore.Has(key)
 }
 
 func TestAuditConfigQueryReturnsExactChainConfig(t *testing.T) {

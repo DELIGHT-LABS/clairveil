@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 
 	cmttypes "github.com/cometbft/cometbft/rpc/core/types"
@@ -43,7 +44,14 @@ type SyncObserver interface {
 	OnNotesFound(txHash string, count int)
 }
 
+type walletNetworkSource interface {
+	WalletNetwork(ctx context.Context, expectedChainID string) (*WalletNetwork, error)
+}
+
 type SyncInput struct {
+	// Network supplies an already verified identity for both source and checker.
+	// A one-shot scan can start empty when neither it nor the source identifies the network.
+	Network                    *WalletNetwork
 	UserAddress                string
 	RootSeed                   []byte
 	Wallet                     *LocalWalletData
@@ -98,18 +106,19 @@ func SyncNotes(
 		ctx = context.Background()
 	}
 
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+
 	pageLimit := input.PageLimit
 	if pageLimit <= 0 {
 		pageLimit = 100
 	}
 
-	wallet := input.Wallet
-	if wallet == nil {
-		wallet = &LocalWalletData{
-			LastHeight:   0,
-			LastSequence: 0,
-			Notes:        []SecretFoundNote{},
-		}
+	wallet := &LocalWalletData{Notes: []SecretFoundNote{}}
+	if input.Wallet != nil {
+		*wallet = *input.Wallet
+		wallet.Notes = slices.Clone(input.Wallet.Notes)
 	}
 
 	diagnostics := SyncDiagnostics{
@@ -117,11 +126,11 @@ func SyncNotes(
 		LoadedNoteCount:  len(wallet.Notes),
 	}
 	walletChanged := false
-	spendScalar, _, _, err := privacyidentity.DeriveSpendKeys(input.RootSeed)
+	spendScalar, spendPub, _, err := privacyidentity.DeriveSpendKeys(input.RootSeed)
 	if err != nil {
 		return nil, fmt.Errorf("derive spend key: %w", err)
 	}
-	viewScalar, _, _, err := privacyidentity.DeriveViewKeys(input.RootSeed)
+	viewScalar, viewPub, _, err := privacyidentity.DeriveViewKeys(input.RootSeed)
 	if err != nil {
 		return nil, fmt.Errorf("derive view key: %w", err)
 	}
@@ -131,45 +140,89 @@ func SyncNotes(
 		MaxEncodedBytes:     input.PrivacyScanMaxEncodedBytes,
 	}
 
-	if normalizedNotes, changed := NormalizeFoundNotes(wallet.Notes); changed {
-		wallet.Notes = normalizedNotes
-		walletChanged = true
-		diagnostics.NormalizedCache = true
+	network := input.Network
+	if network == nil {
+		if identified, ok := source.(walletNetworkSource); ok {
+			var err error
+			network, err = identified.WalletNetwork(ctx, "")
+			if err != nil {
+				return nil, err
+			}
+			if network == nil {
+				return nil, fmt.Errorf("scan source did not verify a wallet network")
+			}
+		}
+	}
+	if network == nil && (wallet.Network != (NetworkIdentity{}) || wallet.LastHeight != 0 ||
+		wallet.LastSequence != 0 || wallet.LastOutputIndex != 0 || len(wallet.Notes) != 0) {
+		return nil, fmt.Errorf("a verified network is required to reuse wallet state")
+	}
+	networkChanged := false
+	if network != nil {
+		if err := network.Identity.validate(); err != nil {
+			return nil, err
+		}
+		networkChanged = wallet.Network != network.Identity
+		wallet.Network = network.Identity
 	}
 
 	currentHeight, err := source.LatestBlockHeight(ctx)
 	if err != nil {
 		return nil, fmt.Errorf("failed to get node status: %w", err)
 	}
-	if input.ForceRescan {
-		if observer != nil {
-			observer.OnForcedRescan()
-		}
-		wallet.LastHeight = 0
-		wallet.LastSequence = 0
-		wallet.LastOutputIndex = 0
-		wallet.Notes = []SecretFoundNote{}
-		walletChanged = true
-		diagnostics.ForcedRescan = true
+	rollback := !networkChanged && !input.ForceRescan && wallet.LastHeight > currentHeight
+	if input.ForceRescan && observer != nil {
+		observer.OnForcedRescan()
 	}
-	if wallet.LastHeight > currentHeight {
-		if observer != nil {
-			observer.OnRollbackReset(wallet.LastHeight, currentHeight)
+	if rollback && observer != nil {
+		observer.OnRollbackReset(wallet.LastHeight, currentHeight)
+	}
+	var retainedNotes []SecretFoundNote
+	if networkChanged || input.ForceRescan || rollback {
+		spendX, spendY, err := privacycrypto.PublicPointFieldValues(*spendPub)
+		if err != nil {
+			return nil, err
 		}
-		scanOptions.SkipViewTagMismatch = false
-		wallet.LastHeight = 0
-		wallet.LastSequence = 0
-		wallet.LastOutputIndex = 0
+		viewX, viewY, err := privacycrypto.PublicPointFieldValues(*viewPub)
+		if err != nil {
+			return nil, err
+		}
+		retainedNotes, err = network.recoverGenesisNotes(wallet.Notes, spendX, spendY, viewX, viewY)
+		if err != nil {
+			return nil, err
+		}
+		if !networkChanged {
+			// A lagging node may omit even the output of a confirmed spend.
+			// Keep it in the saved wallet until it can be rediscovered.
+			for _, note := range wallet.Notes {
+				if note.IsSpent {
+					retainedNotes = append(retainedNotes, note)
+				}
+			}
+		}
 		wallet.Notes = []SecretFoundNote{}
+		wallet.LastHeight, wallet.LastSequence, wallet.LastOutputIndex = 0, 0, 0
+		scanOptions.SkipViewTagMismatch = false
 		walletChanged = true
-		diagnostics.RollbackReset = true
+		diagnostics.ForcedRescan = input.ForceRescan
+		diagnostics.RollbackReset = rollback
+	}
+	if normalizedNotes, changed := NormalizeFoundNotes(wallet.Notes); changed {
+		wallet.Notes = normalizedNotes
+		walletChanged = true
+		diagnostics.NormalizedCache = true
 	}
 
 	diagnostics.ScannedToHeight = currentHeight
-	if currentHeight > wallet.LastHeight {
+	_, typed := source.(PrivacyScanV2Source)
+	resumeAtTip := typed && currentHeight == wallet.LastHeight && wallet.LastSequence != 0 && wallet.LastSequence != ^uint64(0)
+	if currentHeight > wallet.LastHeight || resumeAtTip {
 		diagnostics.ScannedFromHeight = wallet.LastHeight + 1
+		if resumeAtTip {
+			diagnostics.ScannedFromHeight = wallet.LastHeight
+		}
 		if observer != nil {
-			observer.OnSyncRange(wallet.LastHeight+1, currentHeight)
+			observer.OnSyncRange(diagnostics.ScannedFromHeight, currentHeight)
 		}
 
 		newNotes, changed, err := syncNewNotes(ctx, source, observer, input.RootSeed, &spendScalar, &viewScalar, wallet, pageLimit, scanOptions)
@@ -179,26 +232,38 @@ func SyncNotes(
 		walletChanged = walletChanged || changed
 		diagnostics.NewNotesFound += newNotes
 
-		if _, typed := source.(PrivacyScanV2Source); !typed {
+		if !typed {
 			wallet.LastHeight = currentHeight
 			wallet.LastSequence = ^uint64(0)
 			wallet.LastOutputIndex = ^uint32(0)
+			walletChanged = true
 		}
-		walletChanged = true
 	}
 
+	// Normalization keeps scan metadata and merges confirmed spend status.
+	wallet.Notes = append(wallet.Notes, retainedNotes...)
 	if normalizedNotes, changed := NormalizeFoundNotes(wallet.Notes); changed {
 		wallet.Notes = normalizedNotes
 		walletChanged = true
 		diagnostics.NormalizedCache = true
 	}
 
+	spentChanged, err := markSpentStatuses(ctx, checker, wallet.Notes)
+	if err != nil {
+		return nil, err
+	}
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	walletChanged = walletChanged || spentChanged
 	finalResults := make([]SecretFoundNote, len(wallet.Notes))
 	copy(finalResults, wallet.Notes)
-
-	markSpentStatuses(ctx, checker, finalResults)
-
 	diagnostics.FinalNoteCount = len(finalResults)
+	// A promotion or a chain switch builds an independent wallet.
+	if input.Wallet != nil && !networkChanged {
+		*input.Wallet = *wallet
+		wallet = input.Wallet
+	}
 
 	return &SyncResult{
 		Wallet:        wallet,
@@ -246,7 +311,11 @@ func syncNewNotesFromPrivacyScanV2(ctx context.Context, source PrivacyScanV2Sour
 	for _, note := range wallet.Notes {
 		seen[foundNoteIdentityKey(note)] = struct{}{}
 	}
+	var priorOutputCount uint32
 	for {
+		if err := ctx.Err(); err != nil {
+			return 0, false, err
+		}
 		// Request every typed event so zero-output summaries can prove any cursor
 		// advance beyond the final returned output without a lossy filtered gap.
 		response, err := source.PrivacyScan(ctx, cursor, uint32(pageLimit), scanOptions.EventLimit, scanOptions.MaxEncodedBytes, nil)
@@ -258,6 +327,10 @@ func syncNewNotesFromPrivacyScanV2(ctx context.Context, source PrivacyScanV2Sour
 		}
 		if err := validateTypedScanResponseForSync(response, cursor, selfViewByEvent); err != nil {
 			return 0, false, fmt.Errorf("invalid typed privacy scan response: %w", err)
+		}
+		priorOutputCount, err = privacytypes.ValidatePrivacyScanEventCompletion(cursor, priorOutputCount, response)
+		if err != nil {
+			return 0, false, err
 		}
 		for _, output := range response.Outputs {
 			found, decryptErr := ProcessSecretPrivacyScanOutput(output, rootSeed, spendScalar, viewScalar, scanOptions.SkipViewTagMismatch)
@@ -444,6 +517,9 @@ func syncNewNotesFromScanEvents(
 	afterSequence := wallet.LastSequence
 
 	for {
+		if err := ctx.Err(); err != nil {
+			return newNotes, walletChanged, err
+		}
 		response, err := source.ScanPrivacyEvents(ctx, afterHeight, afterSequence, pageLimit)
 		if err != nil {
 			return newNotes, walletChanged, fmt.Errorf("failed to scan privacy events: %w", err)
@@ -513,6 +589,9 @@ func syncNewNotesFromTxSearch(
 	walletChanged := false
 	page := 1
 	for {
+		if err := ctx.Err(); err != nil {
+			return newNotes, walletChanged, err
+		}
 		txs, err := source.SearchPrivacyTxs(ctx, wallet.LastHeight, page, pageLimit)
 		if err != nil {
 			return 0, false, fmt.Errorf("failed to search txs: %w", err)
@@ -544,23 +623,45 @@ func syncNewNotesFromTxSearch(
 	return newNotes, walletChanged, nil
 }
 
-func markSpentStatuses(ctx context.Context, checker NullifierUsageChecker, notes []SecretFoundNote) {
+func markSpentStatuses(ctx context.Context, checker NullifierUsageChecker, notes []SecretFoundNote) (bool, error) {
+	nullifiers := uniqueNullifiers(notes)
+	for _, note := range notes {
+		if strings.TrimSpace(note.Nullifier) == "" {
+			return false, fmt.Errorf("wallet note has no nullifier")
+		}
+	}
+	if len(nullifiers) == 0 {
+		return false, nil
+	}
+
+	var statuses map[string]bool
 	if batchChecker, ok := checker.(BatchNullifierUsageChecker); ok {
-		nullifiers := uniqueNullifiers(notes)
-		if usedByNullifier, err := batchChecker.CheckNullifiersUsed(ctx, nullifiers); err == nil {
-			if allNullifierStatusesPresent(nullifiers, usedByNullifier) {
-				for i := range notes {
-					notes[i].IsSpent = usedByNullifier[strings.ToLower(strings.TrimSpace(notes[i].Nullifier))]
-				}
-				return
+		if batch, err := batchChecker.CheckNullifiersUsed(ctx, nullifiers); err == nil && allNullifierStatusesPresent(nullifiers, batch) {
+			statuses = batch
+		}
+	}
+	if statuses == nil {
+		statuses = make(map[string]bool, len(nullifiers))
+		for _, nullifier := range nullifiers {
+			if err := ctx.Err(); err != nil {
+				return false, err
 			}
+			used, err := checker.CheckNullifierUsed(ctx, nullifier)
+			if err != nil {
+				return false, fmt.Errorf("failed to verify wallet note spend status: %w", err)
+			}
+			statuses[nullifier] = used
 		}
 	}
 
+	changed := false
 	for i := range notes {
-		used, err := checker.CheckNullifierUsed(ctx, notes[i].Nullifier)
-		notes[i].IsSpent = err == nil && used
+		// An older node can report false for a spend already seen on this history.
+		used := notes[i].IsSpent || statuses[strings.ToLower(strings.TrimSpace(notes[i].Nullifier))]
+		changed = changed || notes[i].IsSpent != used
+		notes[i].IsSpent = used
 	}
+	return changed, nil
 }
 
 func allNullifierStatusesPresent(nullifiers []string, usedByNullifier map[string]bool) bool {

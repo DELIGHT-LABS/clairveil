@@ -31,7 +31,11 @@ func (k Keeper) CheckNullifier(goCtx context.Context, req *types.QueryCheckNulli
 	if err != nil {
 		return nil, status.Error(codes.InvalidArgument, "nullifier must be canonical 32-byte field bytes")
 	}
-	return &types.QueryCheckNullifierResponse{Used: k.HasNullifier(ctx, canonicalNullifier)}, nil
+	used, err := k.hasNullifierStrict(ctx, canonicalNullifier)
+	if err != nil {
+		return nil, status.Errorf(codes.Internal, "read nullifier state: %v", err)
+	}
+	return &types.QueryCheckNullifierResponse{Used: used}, nil
 }
 
 func (k Keeper) CheckNullifiers(goCtx context.Context, req *types.QueryCheckNullifiersRequest) (*types.QueryCheckNullifiersResponse, error) {
@@ -54,9 +58,13 @@ func (k Keeper) CheckNullifiers(goCtx context.Context, req *types.QueryCheckNull
 			return nil, status.Error(codes.InvalidArgument, "nullifier must be canonical 32-byte field bytes")
 		}
 
+		used, err := k.hasNullifierStrict(ctx, canonicalNullifier)
+		if err != nil {
+			return nil, status.Errorf(codes.Internal, "read nullifier state: %v", err)
+		}
 		statuses = append(statuses, &types.QueryNullifierStatus{
 			Nullifier: hex.EncodeToString(canonicalNullifier),
-			Used:      k.HasNullifier(ctx, canonicalNullifier),
+			Used:      used,
 		})
 	}
 

@@ -10,10 +10,11 @@ import (
 	privacytypes "github.com/DELIGHT-LABS/clairveil/x/privacy/types"
 )
 
-// walletWireV3 makes FieldValue persistence explicit. FieldValue deliberately
+// walletWire makes FieldValue persistence explicit. FieldValue deliberately
 // has no JSON representation so fixed secret values cannot accidentally cross
 // a general serialization boundary.
-type walletWireV3 struct {
+type walletWire struct {
+	Network         *NetworkIdentity        `json:"network,omitempty"`
 	Version         uint16                  `json:"version"`
 	LastHeight      int64                   `json:"last_height"`
 	LastSequence    uint64                  `json:"last_sequence,omitempty"`
@@ -45,7 +46,14 @@ type secretNoteWireV3 struct {
 }
 
 func (wallet LocalWalletData) MarshalJSON() ([]byte, error) {
-	wire := walletWireV3{Version: 3, LastHeight: wallet.LastHeight, LastSequence: wallet.LastSequence, LastOutputIndex: wallet.LastOutputIndex, Notes: make([]secretFoundNoteWireV3, len(wallet.Notes))}
+	wire := walletWire{Version: 3, LastHeight: wallet.LastHeight, LastSequence: wallet.LastSequence, LastOutputIndex: wallet.LastOutputIndex, Notes: make([]secretFoundNoteWireV3, len(wallet.Notes))}
+	if wallet.Network != (NetworkIdentity{}) {
+		if err := wallet.Network.validate(); err != nil {
+			return nil, err
+		}
+		wire.Version = 4
+		wire.Network = &wallet.Network
+	}
 	for i, found := range wallet.Notes {
 		wire.Notes[i] = secretFoundNoteWireV3{Note: secretNoteWire(found.Note), Nullifier: found.Nullifier, IsSpent: found.IsSpent, TxHash: found.TxHash, Height: found.Height, GlobalSequence: found.GlobalSequence, OutputIndex: found.OutputIndex, Commitment: found.Commitment, AssetDenom: found.AssetDenom, AuditKeyID: found.AuditKeyID, AuditKeyEpoch: found.AuditKeyEpoch}
 	}
@@ -53,14 +61,27 @@ func (wallet LocalWalletData) MarshalJSON() ([]byte, error) {
 }
 
 func (wallet *LocalWalletData) UnmarshalJSON(data []byte) error {
-	var wire walletWireV3
+	var wire walletWire
 	if err := json.Unmarshal(data, &wire); err != nil {
 		return err
 	}
-	if wire.Version != 3 {
+	var candidate LocalWalletData
+	switch wire.Version {
+	case 3:
+		if wire.Network != nil {
+			return fmt.Errorf("unexpected network identity in V3 wallet")
+		}
+	case 4:
+		if wire.Network == nil {
+			return fmt.Errorf("missing network identity in V4 wallet")
+		}
+		if err := wire.Network.validate(); err != nil {
+			return err
+		}
+		candidate.Network = *wire.Network
+	default:
 		return fmt.Errorf("unsupported local wallet version %d", wire.Version)
 	}
-	var candidate LocalWalletData
 	candidate.LastHeight, candidate.LastSequence, candidate.LastOutputIndex = wire.LastHeight, wire.LastSequence, wire.LastOutputIndex
 	candidate.Notes = make([]SecretFoundNote, len(wire.Notes))
 	for i, found := range wire.Notes {

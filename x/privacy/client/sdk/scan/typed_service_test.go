@@ -78,6 +78,185 @@ func TestTypedScannerRecovers32OutputsAndRetriesTransactionally(t *testing.T) {
 	}
 }
 
+func TestTypedScannerFailedResetPreservesExistingWallet(t *testing.T) {
+	rootSeed := []byte("typed-wallet-failed-reset")
+	outputs, used := typedOwnedBatchOutputs(t, rootSeed, 1)
+	first := &privacytypes.QueryPrivacyScanResponse{
+		Outputs: outputs, NextCursor: &privacytypes.PrivacyScanCursorV1{Height: 10, GlobalSequence: 7},
+		HasMore: true, ScanSchemaVersion: privacytypes.PrivacyScanSchemaVersionV2,
+	}
+	for _, force := range []bool{true, false} {
+		for _, firstPageFails := range []bool{true, false} {
+			wallet := &LocalWalletData{Network: testScanNetwork.Identity, LastHeight: 12, LastSequence: 8, LastOutputIndex: 3,
+				Notes: []SecretFoundNote{{Nullifier: "aa", IsSpent: true, Height: 12}},
+			}
+			source := &typedPrivacyScanSource{latest: 10, responses: []*privacytypes.QueryPrivacyScanResponse{first},
+				errors: []error{nil, errors.New("scan failed")}}
+			if firstPageFails {
+				source.errors = source.errors[1:]
+			}
+			originalNotes := append([]SecretFoundNote(nil), wallet.Notes...)
+			original := *wallet
+			original.Notes = originalNotes
+			result, err := SyncNotes(context.Background(), source, &stubBatchNullifierUsageChecker{batchUsed: used}, nil,
+				SyncInput{UserAddress: "clair1typed", RootSeed: rootSeed, Wallet: wallet, Network: &testScanNetwork, ForceRescan: force})
+			require.ErrorContains(t, err, "scan failed")
+			require.Nil(t, result)
+			require.Equal(t, original, *wallet)
+		}
+	}
+}
+
+func TestTypedScannerResumesPartialCursorAtSameHeight(t *testing.T) {
+	rootSeed := []byte("typed-wallet-resume-at-tip")
+	outputs, used := typedOwnedBatchOutputs(t, rootSeed, 2)
+	after := &privacytypes.PrivacyScanCursorV1{Height: 10, GlobalSequence: 7}
+	last := &privacytypes.PrivacyScanCursorV1{Height: 10, GlobalSequence: 7, OutputIndex: 1}
+	summaries := []*privacytypes.PrivacyScanSummaryV2{{Height: 10, GlobalSequence: 7, OutputCount: 2}}
+	page := &privacytypes.QueryPrivacyScanResponse{Outputs: outputs[:1], Summaries: summaries, NextCursor: after,
+		ScanSchemaVersion: privacytypes.PrivacyScanSchemaVersionV2}
+	source := &typedPrivacyScanSource{latest: 10, responses: []*privacytypes.QueryPrivacyScanResponse{page}}
+	checker := &stubBatchNullifierUsageChecker{batchUsed: used}
+	input := SyncInput{UserAddress: "clair1typed", RootSeed: rootSeed, Network: &testScanNetwork,
+		Wallet: &LocalWalletData{Network: testScanNetwork.Identity}}
+	_, err := SyncNotes(context.Background(), source, checker, nil, input)
+	require.ErrorContains(t, err, "incomplete output event")
+	require.Zero(t, input.Wallet.LastHeight)
+
+	input.Wallet.LastHeight, input.Wallet.LastSequence = after.Height, after.GlobalSequence
+	source.responses = []*privacytypes.QueryPrivacyScanResponse{{Outputs: outputs[1:], Summaries: summaries, NextCursor: last,
+		ScanSchemaVersion: privacytypes.PrivacyScanSchemaVersionV2}}
+	result, err := SyncNotes(context.Background(), source, checker, nil, input)
+	require.NoError(t, err)
+	require.Equal(t, after, source.requests[1])
+	require.Equal(t, uint32(1), result.Wallet.LastOutputIndex)
+	require.Len(t, result.Notes, 1)
+}
+
+func TestTypedScannerRediscoversIndexedGenesisNotesAndKeepsConfirmedSpends(t *testing.T) {
+	ctx := context.Background()
+	rootSeed := []byte("typed-genesis-restart-wallet")
+	outputs, used := typedOwnedBatchOutputs(t, rootSeed, 1)
+	output := outputs[0]
+	output.CircuitSetId, output.AuditKeyEpoch = privacytypes.AuditFieldCircuitSetID, 2
+	spend, _, _, err := privacyidentity.DeriveSpendKeys(rootSeed)
+	require.NoError(t, err)
+	view, _, _, err := privacyidentity.DeriveViewKeys(rootSeed)
+	require.NoError(t, err)
+	found, err := ProcessSecretPrivacyScanOutput(output, rootSeed, &spend, &view, false)
+	require.NoError(t, err)
+
+	network := testScanNetwork
+	network.GenesisCommitments = map[[32]byte]struct{}{[32]byte(output.Commitment): {}}
+	old := *found
+	old.Height, old.GlobalSequence, old.AuditKeyEpoch = 9, 6, 1
+	wallet := &LocalWalletData{LastHeight: 11, LastSequence: 9, Notes: []SecretFoundNote{old}}
+	cursor := &privacytypes.PrivacyScanCursorV1{Height: output.Height, GlobalSequence: output.GlobalSequence}
+	source := &typedPrivacyScanSource{latest: 11, responses: []*privacytypes.QueryPrivacyScanResponse{
+		{Outputs: outputs, Summaries: []*privacytypes.PrivacyScanSummaryV2{{Height: output.Height, GlobalSequence: output.GlobalSequence, OutputCount: 1}},
+			NextCursor: cursor, ScanSchemaVersion: privacytypes.PrivacyScanSchemaVersionV2},
+	}}
+	used[found.Nullifier] = true
+	checker := &stubBatchNullifierUsageChecker{batchUsed: used}
+	input := SyncInput{UserAddress: "clair1typed", RootSeed: rootSeed, Network: &network, Wallet: wallet}
+	result, err := SyncNotes(ctx, source, checker, nil, input)
+	require.NoError(t, err)
+	require.Equal(t, &privacytypes.PrivacyScanCursorV1{}, source.requests[0])
+	require.Equal(t, 1, result.Diagnostics.NewNotesFound)
+	require.Len(t, result.Notes, 1)
+	require.Equal(t, found.Height, result.Notes[0].Height)
+	require.Equal(t, found.AuditKeyEpoch, result.Notes[0].AuditKeyEpoch)
+	require.True(t, result.Notes[0].IsSpent)
+	require.Equal(t, old, wallet.Notes[0])
+
+	home := t.TempDir()
+	require.NoError(t, SaveLocalWalletFile(NetworkWalletFilePath(home, input.UserAddress, network.Identity), result.Wallet))
+	reloaded, err := LoadNetworkWalletFile(home, input.UserAddress, network.Identity)
+	require.NoError(t, err)
+	input.Wallet = reloaded.Wallet
+	used[found.Nullifier] = false
+	source.responses = []*privacytypes.QueryPrivacyScanResponse{{NextCursor: cursor, ScanSchemaVersion: privacytypes.PrivacyScanSchemaVersionV2}}
+	result, err = SyncNotes(ctx, source, checker, nil, input)
+	require.NoError(t, err)
+	require.Len(t, result.Notes, 1)
+	require.True(t, result.Notes[0].IsSpent)
+}
+
+func TestTypedScannerPreservesConfirmedSpendsAcrossSameGenesisRescans(t *testing.T) {
+	ctx := context.Background()
+	rootSeed := []byte("wallet-rescan-spent")
+	outputs, used := typedOwnedBatchOutputs(t, rootSeed, 1)
+	output := outputs[0]
+	cursor := &privacytypes.PrivacyScanCursorV1{Height: output.Height, GlobalSequence: output.GlobalSequence}
+	page := &privacytypes.QueryPrivacyScanResponse{
+		Outputs: outputs, NextCursor: cursor, ScanSchemaVersion: privacytypes.PrivacyScanSchemaVersionV2,
+	}
+	source := &typedPrivacyScanSource{latest: output.Height, responses: []*privacytypes.QueryPrivacyScanResponse{page}}
+	for nullifier := range used {
+		used[nullifier] = true
+	}
+	checker := &stubBatchNullifierUsageChecker{batchUsed: used}
+	input := SyncInput{UserAddress: "clair1typed", RootSeed: rootSeed, Network: &testScanNetwork}
+	result, err := SyncNotes(ctx, source, checker, nil, input)
+	require.NoError(t, err)
+	require.Len(t, result.Notes, 1)
+	require.True(t, result.Notes[0].IsSpent)
+
+	input.Wallet, input.ForceRescan = result.Wallet, true
+	used[result.Notes[0].Nullifier] = false
+	source.responses = []*privacytypes.QueryPrivacyScanResponse{page}
+	result, err = SyncNotes(ctx, source, checker, nil, input)
+	require.NoError(t, err)
+	require.True(t, result.Diagnostics.ForcedRescan)
+	require.Equal(t, &privacytypes.PrivacyScanCursorV1{}, source.requests[1])
+	require.Len(t, result.Notes, 1)
+	require.True(t, result.Notes[0].IsSpent)
+
+	input.ForceRescan = false
+	source.latest = output.Height - 1
+	source.responses = []*privacytypes.QueryPrivacyScanResponse{{NextCursor: &privacytypes.PrivacyScanCursorV1{}, ScanSchemaVersion: privacytypes.PrivacyScanSchemaVersionV2}}
+	result, err = SyncNotes(ctx, source, checker, nil, input)
+	require.NoError(t, err)
+	require.True(t, result.Diagnostics.RollbackReset)
+	require.Zero(t, result.Wallet.LastHeight)
+	require.Zero(t, result.Diagnostics.NewNotesFound)
+	require.Len(t, result.Notes, 1)
+	require.True(t, result.Notes[0].IsSpent)
+
+	home := t.TempDir()
+	path := NetworkWalletFilePath(home, input.UserAddress, testScanNetwork.Identity)
+	require.NoError(t, SaveLocalWalletFile(path, result.Wallet))
+	reloaded, err := LoadNetworkWalletFile(home, input.UserAddress, testScanNetwork.Identity)
+	require.NoError(t, err)
+	input.Wallet = reloaded.Wallet
+	source.latest = output.Height
+	source.responses = []*privacytypes.QueryPrivacyScanResponse{page}
+	result, err = SyncNotes(ctx, source, checker, nil, input)
+	require.NoError(t, err)
+	require.Equal(t, &privacytypes.PrivacyScanCursorV1{}, source.requests[3])
+	require.Equal(t, cursor.Height, result.Wallet.LastHeight)
+	require.Len(t, result.Notes, 1)
+	require.True(t, result.Notes[0].IsSpent)
+	spendable, _, err := SummarizeSpendableNotes(result.Notes)
+	require.NoError(t, err)
+	require.Empty(t, spendable)
+}
+
+func TestTypedScannerCarriesKnownOutputCountAcrossPages(t *testing.T) {
+	rootSeed := []byte("typed-wallet-carry-output-count")
+	outputs, used := typedOwnedBatchOutputs(t, rootSeed, 2)
+	input := SyncInput{UserAddress: "clair1typed", RootSeed: rootSeed}
+	source := &typedPrivacyScanSource{latest: 10, responses: []*privacytypes.QueryPrivacyScanResponse{
+		{Outputs: outputs[:1], Summaries: []*privacytypes.PrivacyScanSummaryV2{{Height: 10, GlobalSequence: 7, OutputCount: 3}},
+			NextCursor: &privacytypes.PrivacyScanCursorV1{Height: 10, GlobalSequence: 7}, HasMore: true, ScanSchemaVersion: privacytypes.PrivacyScanSchemaVersionV2},
+		{Outputs: outputs[1:], NextCursor: &privacytypes.PrivacyScanCursorV1{Height: 10, GlobalSequence: 7, OutputIndex: 1},
+			ScanSchemaVersion: privacytypes.PrivacyScanSchemaVersionV2},
+	}}
+	result, err := SyncNotes(context.Background(), source, &stubBatchNullifierUsageChecker{batchUsed: used}, nil, input)
+	require.ErrorContains(t, err, "incomplete output event")
+	require.Nil(t, result)
+}
+
 func TestTypedScannerAllowsCursorPastLastOutputForZeroOutputTail(t *testing.T) {
 	rootSeed := []byte("typed-zero-output-tail-wallet")
 	outputs, used := typedOwnedBatchOutputs(t, rootSeed, 1)

@@ -4,6 +4,8 @@ import (
 	"bytes"
 	"context"
 	"fmt"
+	"github.com/consensys/gnark-crypto/ecc"
+	"github.com/consensys/gnark/backend/groth16"
 	"math/big"
 	"os"
 	"testing"
@@ -14,6 +16,7 @@ import (
 	privacyaudit "github.com/DELIGHT-LABS/clairveil/x/privacy/client/sdk/audit"
 	privacyscan "github.com/DELIGHT-LABS/clairveil/x/privacy/client/sdk/scan"
 	privacycrypto "github.com/DELIGHT-LABS/clairveil/x/privacy/crypto"
+	"github.com/DELIGHT-LABS/clairveil/x/privacy/crypto/auditfield"
 	privacytypes "github.com/DELIGHT-LABS/clairveil/x/privacy/types"
 	privacyzk "github.com/DELIGHT-LABS/clairveil/x/privacy/zk"
 )
@@ -34,6 +37,15 @@ func TestAuditV2FromPreparedPayloadReusesNormalTransferWitness(t *testing.T) {
 	public, err := full.Public()
 	require.NoError(t, err)
 	require.Len(t, public.Vector().(fr.Vector), 23)
+	require.Equal(t, auditfield.Field32FromUint64(uint64(input.ExpiresAtUnix)), prepared.PublicInputs()[7])
+	var encoded bytes.Buffer
+	_, err = groth16.NewProof(ecc.BN254).WriteTo(&encoded)
+	require.NoError(t, err)
+	msg, err := prepared.BuildMessage(encoded.Bytes())
+	require.NoError(t, err)
+	expiring, ok := msg.(interface{ GetExpiresAtUnix() int64 })
+	require.True(t, ok)
+	require.Equal(t, input.ExpiresAtUnix, expiring.GetExpiresAtUnix())
 }
 
 // Output 1 is a normal 2x2 output, not a change-only slot. The audit-v2
@@ -133,8 +145,7 @@ func signAuditTransferIntent(t *testing.T, intent *big.Int) ([]byte, error) {
 }
 
 // auditTransferMerklePaths supplies two distinct leaves with one shared,
-// depth-32 root. The ordinary fixture's abbreviated path is adequate for
-// host-boundary tests but cannot satisfy the actual R1CS relation.
+// depth-32 root. The other host-boundary fixtures use stand-in sibling values.
 func auditTransferMerklePaths(t *testing.T, inputs [2]privacyscan.SecretFoundNote) map[string]*MerklePathResult {
 	t.Helper()
 	commitments := [2]*big.Int{}

@@ -1,6 +1,7 @@
 package scan
 
 import (
+	"crypto/sha256"
 	"encoding/json"
 	"fmt"
 	"math/big"
@@ -15,6 +16,7 @@ import (
 )
 
 type LocalWalletData struct {
+	Network         NetworkIdentity   `json:"network"`
 	LastHeight      int64             `json:"last_height"`
 	LastSequence    uint64            `json:"last_sequence,omitempty"`
 	LastOutputIndex uint32            `json:"last_output_index,omitempty"`
@@ -53,7 +55,9 @@ func NormalizeFoundNotes(notes []SecretFoundNote) ([]SecretFoundNote, bool) {
 	order := make([]string, 0, len(notes))
 	for _, note := range notes {
 		key := foundNoteIdentityKey(note)
-		if _, exists := seen[key]; exists {
+		if first, exists := seen[key]; exists {
+			first.IsSpent = first.IsSpent || note.IsSpent
+			seen[key] = first
 			continue
 		}
 		seen[key] = note
@@ -86,8 +90,56 @@ func WalletFilePath(homeDir string, userAddress string) string {
 	return filepath.Join(homeDir, filename)
 }
 
-func LoadLocalWalletFile(homeDir string, userAddress string) (*LoadLocalWalletFileResult, error) {
-	dbPath := WalletFilePath(homeDir, userAddress)
+// NetworkWalletFilePath derives the cache path for a verified network.
+func NetworkWalletFilePath(homeDir, userAddress string, network NetworkIdentity) string {
+	scope := sha256.Sum256([]byte(network.ChainID + "\x00" + network.GenesisHash))
+	return filepath.Join(homeDir, fmt.Sprintf("privacy_wallet_%s_%x.json", userAddress, scope))
+}
+
+func LoadLocalWalletFile(homeDir, userAddress string) (*LoadLocalWalletFileResult, error) {
+	return loadLocalWalletFile(WalletFilePath(homeDir, userAddress))
+}
+
+// LoadNetworkWalletFile reads the scoped wallet, or the original V3 file as
+// migration input. SyncNotes rebuilds its cursor; saves target the scoped file.
+func LoadNetworkWalletFile(homeDir, userAddress string, network NetworkIdentity) (*LoadLocalWalletFileResult, error) {
+	if err := network.validate(); err != nil {
+		return nil, err
+	}
+	path := NetworkWalletFilePath(homeDir, userAddress, network)
+	result := &LoadLocalWalletFileResult{Path: path, Wallet: &LocalWalletData{Notes: []SecretFoundNote{}}}
+	if _, err := os.Lstat(path); !os.IsNotExist(err) {
+		result, err = loadLocalWalletFile(path)
+		if err != nil {
+			return nil, err
+		}
+		if result.Wallet.Network != (NetworkIdentity{}) && result.Wallet.Network != network {
+			return nil, fmt.Errorf("local wallet has an unexpected network identity")
+		}
+		if result.CorruptBackupPath == "" {
+			return result, nil
+		}
+	}
+
+	legacyPath := WalletFilePath(homeDir, userAddress)
+	contents, err := os.ReadFile(legacyPath)
+	if os.IsNotExist(err) {
+		return result, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	// A scoped wallet would hide this file on the next load. Require a
+	// successful decode before proceeding with migration.
+	var legacy LocalWalletData
+	if err := json.Unmarshal(contents, &legacy); err != nil {
+		return nil, fmt.Errorf("decode legacy wallet %q: %w", legacyPath, err)
+	}
+	result.Wallet = &legacy
+	return result, nil
+}
+
+func loadLocalWalletFile(dbPath string) (*LoadLocalWalletFileResult, error) {
 	result := &LoadLocalWalletFileResult{
 		Wallet: &LocalWalletData{
 			LastHeight:   0,

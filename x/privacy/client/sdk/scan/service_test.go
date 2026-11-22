@@ -3,7 +3,10 @@ package scan
 import (
 	"context"
 	"encoding/hex"
+	"errors"
 	"math/big"
+	"os"
+	"strings"
 	"testing"
 
 	privacyamount "github.com/DELIGHT-LABS/clairveil/x/privacy/amount"
@@ -18,6 +21,10 @@ import (
 	privacycrypto "github.com/DELIGHT-LABS/clairveil/x/privacy/crypto"
 	privacytypes "github.com/DELIGHT-LABS/clairveil/x/privacy/types"
 )
+
+var testScanNetwork = WalletNetwork{
+	Identity: NetworkIdentity{ChainID: "scan-test", GenesisHash: strings.Repeat("a", 64)},
+}
 
 func TestSyncNotesFindsNotesAndMarksSpent(t *testing.T) {
 	rootSeed := []byte("scan-service-root-seed")
@@ -44,7 +51,9 @@ func TestSyncNotesFindsNotesAndMarksSpent(t *testing.T) {
 		SyncInput{
 			UserAddress: "clair1scanservice",
 			RootSeed:    rootSeed,
+			Network:     &testScanNetwork,
 			Wallet: &LocalWalletData{
+				Network:    testScanNetwork.Identity,
 				LastHeight: 3,
 				Notes:      []SecretFoundNote{mustSecretFoundNoteFromLegacy(t, existingFound)},
 			},
@@ -84,7 +93,9 @@ func TestSyncNotesResetsWalletWhenCachedHeightRollsBack(t *testing.T) {
 		SyncInput{
 			UserAddress: "clair1scanrollback",
 			RootSeed:    rootSeed,
+			Network:     &testScanNetwork,
 			Wallet: &LocalWalletData{
+				Network:      testScanNetwork.Identity,
 				LastHeight:   8,
 				LastSequence: 3,
 				Notes:        []SecretFoundNote{{Nullifier: "aa"}},
@@ -134,7 +145,9 @@ func TestSyncNotesUsesScanEventsCursorAndBatchNullifiers(t *testing.T) {
 			UserAddress: "clair1scancursor",
 			RootSeed:    rootSeed,
 			PageLimit:   1,
+			Network:     &testScanNetwork,
 			Wallet: &LocalWalletData{
+				Network:      testScanNetwork.Identity,
 				LastHeight:   3,
 				LastSequence: 7,
 				Notes:        []SecretFoundNote{},
@@ -193,7 +206,9 @@ func TestSyncNotesContinuesAcrossEmptyScanEventPages(t *testing.T) {
 			UserAddress: "clair1scanemptypage",
 			RootSeed:    rootSeed,
 			PageLimit:   2,
+			Network:     &testScanNetwork,
 			Wallet: &LocalWalletData{
+				Network:      testScanNetwork.Identity,
 				LastHeight:   3,
 				LastSequence: 0,
 				Notes:        []SecretFoundNote{},
@@ -241,7 +256,9 @@ func TestSyncNotesForceRescanIgnoresMismatchedViewTag(t *testing.T) {
 			RootSeed:    rootSeed,
 			ForceRescan: true,
 			PageLimit:   1,
+			Network:     &testScanNetwork,
 			Wallet: &LocalWalletData{
+				Network:      testScanNetwork.Identity,
 				LastHeight:   20,
 				LastSequence: ^uint64(0),
 				Notes:        []SecretFoundNote{},
@@ -291,7 +308,9 @@ func TestSyncNotesFallsBackToTxSearchWhenScanEventsUnavailable(t *testing.T) {
 		SyncInput{
 			UserAddress: "clair1scanfallback",
 			RootSeed:    rootSeed,
+			Network:     &testScanNetwork,
 			Wallet: &LocalWalletData{
+				Network:      testScanNetwork.Identity,
 				LastHeight:   3,
 				LastSequence: 5,
 				Notes:        []SecretFoundNote{},
@@ -339,7 +358,9 @@ func TestSyncNotesFallsBackToTxSearchWhenScanEventVersionUnsupported(t *testing.
 		SyncInput{
 			UserAddress: "clair1scanversionfallback",
 			RootSeed:    rootSeed,
+			Network:     &testScanNetwork,
 			Wallet: &LocalWalletData{
+				Network:      testScanNetwork.Identity,
 				LastHeight:   3,
 				LastSequence: 5,
 				Notes:        []SecretFoundNote{},
@@ -399,6 +420,176 @@ func TestSyncNotesFallsBackWhenBatchNullifierResponseIsIncomplete(t *testing.T) 
 	require.True(t, result.Notes[0].IsSpent)
 	require.Equal(t, [][]string{{foundNote.Nullifier}}, nullifierChecker.batchRequests)
 	require.Equal(t, []string{foundNote.Nullifier}, nullifierChecker.singleRequests)
+}
+
+func TestSyncNotesUnconfirmedSpendStatusPreservesWallet(t *testing.T) {
+	rpcErr := errors.New("nullifier state unavailable")
+	for _, tc := range []struct {
+		name     string
+		batchErr error
+	}{
+		{name: "partial batch"},
+		{name: "failed batch", batchErr: rpcErr},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			wallet := LocalWalletData{Network: testScanNetwork.Identity, LastHeight: 12, Notes: []SecretFoundNote{
+				{Nullifier: "aa"}, {Nullifier: "bb", IsSpent: true},
+			}}
+			checker := &stubBatchNullifierUsageChecker{
+				stubNullifierUsageChecker: stubNullifierUsageChecker{failures: map[string]error{"bb": rpcErr}},
+				batchUsed:                 map[string]bool{"aa": true}, batchErr: tc.batchErr,
+			}
+			input := SyncInput{UserAddress: "clair1test", RootSeed: []byte("wallet-test-seed"), Network: &testScanNetwork, Wallet: &wallet}
+			result, err := SyncNotes(context.Background(), stubPrivacyTxSource{latestBlockHeight: 12}, checker, nil, input)
+			require.ErrorIs(t, err, rpcErr)
+			require.Nil(t, result)
+			require.Equal(t, []string{"aa", "bb"}, checker.singleRequests)
+			require.False(t, wallet.Notes[0].IsSpent)
+			require.True(t, wallet.Notes[1].IsSpent)
+		})
+	}
+}
+
+func TestSyncNotesPersistsConfirmedSpendStatusWithoutNewBlocks(t *testing.T) {
+	wallet := &LocalWalletData{Network: testScanNetwork.Identity, LastHeight: 12, Notes: []SecretFoundNote{{Nullifier: "aa"}}}
+	input := SyncInput{UserAddress: "clair1test", RootSeed: []byte("wallet-test-seed"), Network: &testScanNetwork, Wallet: wallet}
+	result, err := SyncNotes(context.Background(), stubPrivacyTxSource{latestBlockHeight: 12},
+		&stubNullifierUsageChecker{used: map[string]bool{"aa": true}}, nil, input)
+	require.NoError(t, err)
+	require.True(t, result.WalletChanged)
+	require.True(t, result.Notes[0].IsSpent)
+	require.True(t, wallet.Notes[0].IsSpent)
+
+	stale := &stubNullifierUsageChecker{}
+	result, err = SyncNotes(context.Background(), stubPrivacyTxSource{latestBlockHeight: 12}, stale, nil, input)
+	require.NoError(t, err)
+	require.Equal(t, []string{"aa"}, stale.singleRequests)
+	require.False(t, result.WalletChanged)
+	require.True(t, result.Notes[0].IsSpent)
+	require.True(t, wallet.Notes[0].IsSpent)
+}
+
+func TestSyncNotesRejectsUnidentifiedCacheWithoutChangingIt(t *testing.T) {
+	for _, wallet := range []LocalWalletData{
+		{LastHeight: 12}, {LastSequence: 1}, {LastOutputIndex: 1},
+		{Notes: []SecretFoundNote{{Nullifier: "aa"}}}, {Network: testScanNetwork.Identity},
+	} {
+		before := wallet
+		checker := &stubNullifierUsageChecker{}
+		input := SyncInput{UserAddress: "clair1test", RootSeed: []byte("wallet-test-seed"), Wallet: &wallet}
+		result, err := SyncNotes(context.Background(), stubPrivacyTxSource{latestBlockHeight: 12}, checker, nil, input)
+		require.ErrorContains(t, err, "verified network is required")
+		require.Nil(t, result)
+		require.Empty(t, checker.singleRequests)
+		require.Equal(t, before, wallet)
+	}
+}
+
+func TestNetworkWalletPromotionPreservesLegacyAndRecoversMatchingSeed(t *testing.T) {
+	ctx := context.Background()
+	rootSeed := []byte("wallet-promotion-root-seed")
+	home := t.TempDir()
+	address := "clair1test"
+	note, tx := newScanServiceDepositTx(t, rootSeed, big.NewInt(7), "uclair", 12)
+	onChain := mustSecretFoundNoteFromLegacy(t, BuildFoundNote(note, tx))
+	otherNote, otherTx := newScanServiceDepositTx(t, rootSeed, big.NewInt(8), "uclair", 12)
+	other := mustSecretFoundNoteFromLegacy(t, BuildFoundNote(otherNote, otherTx))
+	seed := onChain
+	seed.Height, seed.TxHash, seed.Nullifier = 0, "LOCALNET-SEED-000001", "legacy-metadata"
+	commitment, err := seed.Note.CommitmentV1()
+	require.NoError(t, err)
+	network := testScanNetwork
+	network.GenesisCommitments = map[[32]byte]struct{}{commitment.Bytes(): {}}
+	oldPath := WalletFilePath(home, address)
+	require.NoError(t, SaveLocalWalletFile(oldPath, &LocalWalletData{
+		LastHeight: 12, LastSequence: 17, Notes: []SecretFoundNote{seed, other},
+	}))
+	original, err := os.ReadFile(oldPath)
+	require.NoError(t, err)
+	loaded, err := LoadNetworkWalletFile(home, address, network.Identity)
+	require.NoError(t, err)
+	require.NotEqual(t, oldPath, loaded.Path)
+	checker := &stubNullifierUsageChecker{used: map[string]bool{onChain.Nullifier: true}}
+	input := SyncInput{UserAddress: address, RootSeed: rootSeed, Wallet: loaded.Wallet, Network: &network}
+	failed := &typedPrivacyScanSource{latest: 12, errors: []error{errors.New("scan unavailable")}}
+	_, err = SyncNotes(ctx, failed, checker, nil, input)
+	require.ErrorContains(t, err, "scan unavailable")
+	require.NoFileExists(t, loaded.Path)
+	require.Equal(t, int64(12), loaded.Wallet.LastHeight)
+
+	result, err := SyncNotes(ctx, stubPrivacyTxSource{latestBlockHeight: 12}, checker, nil, input)
+	require.NoError(t, err)
+	require.Equal(t, int64(1), result.Diagnostics.ScannedFromHeight)
+	require.Len(t, result.Notes, 1)
+	require.Equal(t, seed.Note, result.Notes[0].Note)
+	require.True(t, result.Notes[0].IsSpent)
+	require.Equal(t, []string{onChain.Nullifier}, checker.singleRequests)
+	require.NoError(t, SaveLocalWalletFile(loaded.Path, result.Wallet))
+	legacy, err := os.ReadFile(oldPath)
+	require.NoError(t, err)
+	require.Equal(t, original, legacy)
+
+	checker.used = nil
+	for _, force := range []bool{true, false} {
+		restored, err := LoadNetworkWalletFile(home, address, network.Identity)
+		require.NoError(t, err)
+		require.Equal(t, network.Identity, restored.Wallet.Network)
+		input.Wallet, input.ForceRescan = restored.Wallet, force
+		checker.singleRequests = nil
+		result, err := SyncNotes(ctx, stubPrivacyTxSource{latestBlockHeight: 11}, checker, nil, input)
+		require.NoError(t, err)
+		require.Equal(t, force, result.Diagnostics.ForcedRescan)
+		require.Equal(t, !force, result.Diagnostics.RollbackReset)
+		require.Len(t, result.Notes, 1)
+		require.Equal(t, seed.Note, result.Notes[0].Note)
+		require.True(t, result.Notes[0].IsSpent)
+		require.Equal(t, []string{onChain.Nullifier}, checker.singleRequests)
+	}
+
+	for _, identity := range []NetworkIdentity{
+		{ChainID: network.Identity.ChainID, GenesisHash: strings.Repeat("b", 64)},
+		{ChainID: "different-chain", GenesisHash: network.Identity.GenesisHash},
+	} {
+		require.NotEqual(t, loaded.Path, NetworkWalletFilePath(home, address, identity))
+		restored, err := LoadNetworkWalletFile(home, address, network.Identity)
+		require.NoError(t, err)
+		input.Wallet, input.ForceRescan = restored.Wallet, false
+		input.Network = &WalletNetwork{Identity: identity, GenesisCommitments: map[[32]byte]struct{}{}}
+		checker.singleRequests = nil
+		result, err := SyncNotes(ctx, stubPrivacyTxSource{latestBlockHeight: 12}, checker, nil, input)
+		require.NoError(t, err)
+		require.Equal(t, int64(1), result.Diagnostics.ScannedFromHeight)
+		require.Empty(t, result.Notes)
+		require.Empty(t, checker.singleRequests)
+		require.Equal(t, network.Identity, restored.Wallet.Network)
+		require.Len(t, restored.Wallet.Notes, 1)
+	}
+
+	// An exported genesis can contain the same commitment with different spend state.
+	targetNetwork := network
+	targetNetwork.Identity.GenesisHash = strings.Repeat("b", 64)
+	restored, err := LoadNetworkWalletFile(home, address, network.Identity)
+	require.NoError(t, err)
+	input.Wallet, input.Network = restored.Wallet, &targetNetwork
+	checker.singleRequests = nil
+	result, err = SyncNotes(ctx, stubPrivacyTxSource{latestBlockHeight: 12}, checker, nil, input)
+	require.NoError(t, err)
+	require.Equal(t, int64(1), result.Diagnostics.ScannedFromHeight)
+	require.Len(t, result.Notes, 1)
+	require.False(t, result.Notes[0].IsSpent)
+	require.True(t, restored.Wallet.Notes[0].IsSpent)
+	require.Equal(t, []string{onChain.Nullifier}, checker.singleRequests)
+
+	require.NoError(t, os.WriteFile(loaded.Path, []byte("{invalid"), 0o600))
+	corrupt, err := LoadNetworkWalletFile(home, address, network.Identity)
+	require.NoError(t, err)
+	require.FileExists(t, corrupt.CorruptBackupPath)
+	input.Wallet, input.Network = corrupt.Wallet, &network
+	result, err = SyncNotes(ctx, stubPrivacyTxSource{latestBlockHeight: 12}, checker, nil, input)
+	require.NoError(t, err)
+	require.Len(t, result.Notes, 1)
+	require.Equal(t, seed.Note, result.Notes[0].Note)
+
 }
 
 func TestSyncNotesRequiresUserAddress(t *testing.T) {
@@ -472,27 +663,25 @@ func (s *stubPrivacyScanEventSource) ScanPrivacyEvents(_ context.Context, afterH
 
 type stubNullifierUsageChecker struct {
 	used           map[string]bool
+	failures       map[string]error
 	singleRequests []string
 }
 
 func (s *stubNullifierUsageChecker) CheckNullifierUsed(_ context.Context, nullifierHex string) (bool, error) {
 	s.singleRequests = append(s.singleRequests, nullifierHex)
-	if s.used == nil {
-		return false, nil
-	}
-
-	return s.used[nullifierHex], nil
+	return s.used[nullifierHex], s.failures[nullifierHex]
 }
 
 type stubBatchNullifierUsageChecker struct {
 	stubNullifierUsageChecker
 	batchUsed     map[string]bool
+	batchErr      error
 	batchRequests [][]string
 }
 
 func (s *stubBatchNullifierUsageChecker) CheckNullifiersUsed(_ context.Context, nullifierHexes []string) (map[string]bool, error) {
 	s.batchRequests = append(s.batchRequests, append([]string(nil), nullifierHexes...))
-	return s.batchUsed, nil
+	return s.batchUsed, s.batchErr
 }
 
 type noteFoundEvent struct {

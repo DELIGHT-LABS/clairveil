@@ -31,8 +31,8 @@ func TestBuildWithdrawPayloadBuildsPreparedPayload(t *testing.T) {
 		paths: map[string]*MerklePathResult{
 			commitmentHex: {
 				Root:       rootBytes,
-				Path:       []string{"01", "02"},
-				PathHelper: []uint32{0, 1},
+				Path:       testMerkleSiblings(1, 2),
+				PathHelper: testMerkleHelpers(0, 1),
 			},
 		},
 	}
@@ -93,8 +93,8 @@ func TestBuildWithdrawPayloadAutoPlansAndRescans(t *testing.T) {
 		paths: map[string]*MerklePathResult{
 			commitmentHex: {
 				Root:       rootBytes,
-				Path:       []string{"01", "02"},
-				PathHelper: []uint32{0, 1},
+				Path:       testMerkleSiblings(1, 2),
+				PathHelper: testMerkleHelpers(0, 1),
 			},
 		},
 	}
@@ -165,8 +165,8 @@ func TestBuildWithdrawPayloadPropagatesProofError(t *testing.T) {
 			paths: map[string]*MerklePathResult{
 				commitmentHex: {
 					Root:       rootBytes,
-					Path:       []string{"01", "02"},
-					PathHelper: []uint32{0, 1},
+					Path:       testMerkleSiblings(1, 2),
+					PathHelper: testMerkleHelpers(0, 1),
 				},
 			},
 		},

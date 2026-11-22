@@ -6,6 +6,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
+	"github.com/DELIGHT-LABS/clairveil/x/privacy/circuit"
 	"math/big"
 	"os"
 	"path/filepath"
@@ -455,8 +456,8 @@ func testPreparedTransferPayload(
 		require.NoError(t, err)
 		merkleProvider.paths[commitmentHex] = &privacytransfer.MerklePathResult{
 			Root:       rootBytes,
-			Path:       []string{"01", "02"},
-			PathHelper: []uint32{0, 1},
+			Path:       testMerkleSiblings(1, 2),
+			PathHelper: testMerkleHelpers(0, 1),
 		}
 	}
 
@@ -530,8 +531,8 @@ func testPreparedWithdrawProverPayload(
 		paths: map[string]*privacywithdraw.MerklePathResult{
 			commitmentHex: {
 				Root:       rootBytes,
-				Path:       []string{"01", "02"},
-				PathHelper: []uint32{0, 1},
+				Path:       testMerkleSiblings(1, 2),
+				PathHelper: testMerkleHelpers(0, 1),
 			},
 		},
 	}
@@ -806,4 +807,22 @@ func mustSecretFoundNote(t testing.TB, found privacyscan.FoundNote) privacyscan.
 	require.NoError(t, err)
 	commitmentBytes, nullifierBytes := commitment.Bytes(), nullifier.Bytes()
 	return privacyscan.SecretFoundNote{Note: *note, Nullifier: fmt.Sprintf("%x", nullifierBytes[:]), Commitment: fmt.Sprintf("%x", commitmentBytes[:]), TxHash: found.TxHash, Height: found.Height, IsSpent: found.IsSpent}
+}
+
+func testMerkleSiblings(first ...int) []string {
+	path := make([]string, circuit.MerkleDepth)
+	for i := range path {
+		var value int
+		if i < len(first) {
+			value = first[i]
+		}
+		path[i] = fmt.Sprintf("%064x", value)
+	}
+	return path
+}
+
+func testMerkleHelpers(first ...uint32) []uint32 {
+	helpers := make([]uint32, circuit.MerkleDepth)
+	copy(helpers, first)
+	return helpers
 }

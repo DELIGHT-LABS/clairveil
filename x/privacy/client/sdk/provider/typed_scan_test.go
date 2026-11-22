@@ -11,6 +11,7 @@ import (
 	"github.com/stretchr/testify/require"
 	"google.golang.org/grpc"
 
+	privacyscan "github.com/DELIGHT-LABS/clairveil/x/privacy/client/sdk/scan"
 	privacycrypto "github.com/DELIGHT-LABS/clairveil/x/privacy/crypto"
 	auditfield "github.com/DELIGHT-LABS/clairveil/x/privacy/crypto/auditfield"
 	privacytypes "github.com/DELIGHT-LABS/clairveil/x/privacy/types"
@@ -110,6 +111,31 @@ func TestPrivacyScanV2RejectsCursorAdvancePastIncompleteOutputEvent(t *testing.T
 	require.ErrorContains(t, err, "incomplete output event")
 }
 
+func TestPrivacyScanV2RejectsLeavingAReportedPartialEvent(t *testing.T) {
+	effectID := make([]byte, 32)
+	effectID[31] = 1
+	txHash := make([]byte, 32)
+	txHash[31] = 2
+	first := typedBatchOutput(effectID, txHash, 0)
+	page := &privacytypes.QueryPrivacyScanResponse{
+		Summaries: []*privacytypes.PrivacyScanSummaryV2{typedBatchSummary(effectID, txHash, 2)},
+		Outputs:   []*privacytypes.PrivacyScanOutputV2{first}, NextCursor: outputCursor(first),
+		ScanSchemaVersion: privacytypes.PrivacyScanSchemaVersionV2,
+	}
+	require.ErrorContains(t, ValidatePrivacyScanPage(&privacytypes.QueryPrivacyScanRequest{}, page), "incomplete output event")
+	page.HasMore = true
+	require.NoError(t, ValidatePrivacyScanPage(&privacytypes.QueryPrivacyScanRequest{}, page))
+
+	second := typedBatchOutput(effectID, txHash, 0)
+	second.GlobalSequence++
+	secondSummary := typedBatchSummary(effectID, txHash, 1)
+	secondSummary.GlobalSequence++
+	page.Summaries = append(page.Summaries, secondSummary)
+	page.Outputs = append(page.Outputs, second)
+	page.NextCursor = outputCursor(second)
+	require.ErrorContains(t, ValidatePrivacyScanPage(&privacytypes.QueryPrivacyScanRequest{}, page), "incomplete output event")
+}
+
 func TestPrivacyScanV2RejectsOutputGapFromNilStartCursor(t *testing.T) {
 	effectID := make([]byte, 32)
 	effectID[31] = 1
@@ -188,6 +214,11 @@ func TestValidateAuditScanOutputBindsAuditIdentity(t *testing.T) {
 		AuditKeyId: summary.AuditKeyId, AuditKeyEpoch: summary.AuditKeyEpoch, AuditTargetPubkey: summary.AuditTargetPubkey,
 	}
 	require.NoError(t, validateOutput(summary, output))
+	disclosure := privacyscan.VerifyPrivacyScanDisclosures(output, privacyscan.DisclosureKeySet{})
+	require.Equal(t, privacyscan.DisclosureNotAttempted, disclosure.Audit.Status)
+	require.Equal(t, privacyscan.DisclosureNotPresent, disclosure.User.Status)
+	require.False(t, disclosure.ManualReview)
+	require.False(t, disclosure.AuditDeliveryFailed)
 	output.AuditKeyEpoch++
 	require.ErrorContains(t, validateOutput(summary, output), "audit identity mismatch")
 }
@@ -211,6 +242,11 @@ func TestCommitmentPathsAtRootReconstructsOptionalHeightSnapshot(t *testing.T) {
 	snapshot, err := provider.CommitmentPathsAtRoot(context.Background(), []string{commitmentHex}, "", 0)
 	require.NoError(t, err)
 	require.Equal(t, int64(44), snapshot.SnapshotHeight)
+	response.LeafCount = 2
+	response.Paths[0].LeafIndex = 1
+	_, err = provider.CommitmentPathsAtRoot(context.Background(), []string{commitmentHex}, "", 0)
+	require.ErrorContains(t, err, "directions disagree with leaf index")
+	response.Paths[0].LeafIndex = 0
 	response.Paths[0].Path[0] = fmt.Sprintf("%064x", 99)
 	_, err = provider.CommitmentPathsAtRoot(context.Background(), []string{commitmentHex}, "", 0)
 	require.ErrorContains(t, err, "does not reconstruct")

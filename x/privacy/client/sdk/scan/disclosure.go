@@ -42,7 +42,8 @@ type PrivacyScanDisclosureEvidence struct {
 }
 
 // VerifyPrivacyScanDisclosures validates the output-bound plaintext metadata
-// and recomputes each per-output digest using the disclosed blinding.
+// and recomputes each per-output digest using the disclosed blinding. AuditField
+// transaction envelopes are verified by sdk/audit, with a transaction record.
 func VerifyPrivacyScanDisclosures(output *privacytypes.PrivacyScanOutputV2, keys DisclosureKeySet) PrivacyScanDisclosureEvidence {
 	result := PrivacyScanDisclosureEvidence{
 		User:     DisclosurePlaneEvidence{Status: DisclosureNotPresent},
@@ -52,6 +53,22 @@ func VerifyPrivacyScanDisclosures(output *privacytypes.PrivacyScanOutputV2, keys
 	if output == nil {
 		result.ManualReview = true
 		result.ManualReviewReason = "privacy scan output is absent"
+		return result
+	}
+
+	auditField := output.CircuitSetId == privacytypes.AuditFieldCircuitSetID
+	if auditField {
+		result.Audit = DisclosurePlaneEvidence{Status: DisclosureNotAttempted, Reason: "transaction audit envelope requires the audit record"}
+	}
+	if output.EventType == privacytypes.EventTypeDeposit ||
+		(output.EventType == privacytypes.EventTypeShieldedTransfer && output.OutputIndex == 1) {
+		if output.UserPrivacyPolicy != 0 || output.UserDisclosureMode != "" ||
+			len(output.UserDisclosurePayload) != 0 || len(output.UserDisclosureDigest) != 0 ||
+			len(output.UserDisclosureTargetPubkey) != 0 || len(output.FullDisclosureDigest) != 0 ||
+			len(output.AuditDisclosurePayload) != 0 || len(output.SelfViewDisclosurePayload) != 0 {
+			result.ManualReview = true
+			result.ManualReviewReason = "unexpected disclosure on direct output"
+		}
 		return result
 	}
 
@@ -67,7 +84,11 @@ func VerifyPrivacyScanDisclosures(output *privacytypes.PrivacyScanOutputV2, keys
 	} else if output.UserDisclosureMode != privacytypes.UserDisclosureMode_USER_DISCLOSURE_MODE_NONE.String() || len(output.UserDisclosureDigest) != 0 || len(output.UserDisclosureTargetPubkey) != 0 || len(output.UserDisclosurePayload) != 0 {
 		result.User = DisclosurePlaneEvidence{Status: DisclosureInvalid, Reason: "all-private user disclosure framing mismatch"}
 	}
-	result.Audit = decryptAndVerifyDisclosure(output, output.AuditDisclosurePayload, privacytypes.EnvelopeAuditDisclosureV1, keys.Audit, privacytypes.DisclosurePlaneFullV1, output.FullDisclosureDigest)
+	if !auditField {
+		result.Audit = decryptAndVerifyDisclosure(output, output.AuditDisclosurePayload, privacytypes.EnvelopeAuditDisclosureV1, keys.Audit, privacytypes.DisclosurePlaneFullV1, output.FullDisclosureDigest)
+	} else if len(output.AuditDisclosurePayload) != 0 {
+		result.Audit = DisclosurePlaneEvidence{Status: DisclosureInvalid, Reason: "unexpected output-level audit payload"}
+	}
 	if len(output.SelfViewDisclosurePayload) != 0 {
 		result.SelfView = decryptAndVerifyDisclosure(output, output.SelfViewDisclosurePayload, privacytypes.EnvelopeSelfViewDisclosureV1, keys.SelfView, privacytypes.DisclosurePlaneFullV1, output.FullDisclosureDigest)
 	}
@@ -107,17 +128,18 @@ func decryptAndVerifyDisclosure(output *privacytypes.PrivacyScanOutputV2, envelo
 	if len(envelope) == 0 {
 		return DisclosurePlaneEvidence{Status: DisclosureNotPresent}
 	}
-	if scalar == nil {
-		return DisclosurePlaneEvidence{Status: DisclosureNotAttempted, Reason: "decryption key is unavailable"}
-	}
 	raw, err := privacytypes.UnwrapEncryptedEnvelopeV1(envelope, kind)
 	if err != nil {
 		return DisclosurePlaneEvidence{Status: DisclosureInvalid, Reason: err.Error()}
+	}
+	if scalar == nil {
+		return DisclosurePlaneEvidence{Status: DisclosureNotAttempted, Reason: "decryption key is unavailable"}
 	}
 	plaintext, err := privacycrypto.AsymDecrypt(raw, *scalar)
 	if err != nil {
 		return DisclosurePlaneEvidence{Status: DisclosureDecryptFailed, Reason: err.Error()}
 	}
+	defer clear(plaintext)
 	return verifyDisclosurePlaintext(output, plaintext, plane, digest)
 }
 
@@ -135,12 +157,34 @@ func verifyDisclosurePlaintext(output *privacytypes.PrivacyScanOutputV2, encoded
 		if plaintextSecret.Policy != output.UserPrivacyPolicy || plaintextSecret.DisclosedFieldBitmap != output.UserPrivacyPolicy {
 			return DisclosurePlaneEvidence{Status: DisclosureInvalid, Reason: "disclosure policy mismatch"}
 		}
-		expected, err = privacytypes.SecretBatchUserDisclosureDigestV1(plaintextSecret.UserDigestInputV1())
+		if output.EventType == privacytypes.EventTypeShieldedTransfer {
+			expected, err = privacytypes.SecretTransferDisclosureDigestV1(privacytypes.SecretTransferDisclosureV1Input{
+				Policy: plaintextSecret.Policy, OutputIndex: plaintextSecret.OutputIndex, Commitment: plaintextSecret.Commitment,
+				Amount: plaintextSecret.Amount, AssetID: plaintextSecret.AssetID, Blinding: plaintextSecret.DisclosureBlinding,
+				FromSpendPubKeyX: plaintextSecret.SenderSpendKeyX, FromSpendPubKeyY: plaintextSecret.SenderSpendKeyY,
+				FromViewPubKeyX: plaintextSecret.SenderViewKeyX, FromViewPubKeyY: plaintextSecret.SenderViewKeyY,
+				ToSpendPubKeyX: plaintextSecret.RecipientSpendKeyX, ToSpendPubKeyY: plaintextSecret.RecipientSpendKeyY,
+				ToViewPubKeyX: plaintextSecret.RecipientViewKeyX, ToViewPubKeyY: plaintextSecret.RecipientViewKeyY,
+			})
+		} else {
+			expected, err = privacytypes.SecretBatchUserDisclosureDigestV1(plaintextSecret.UserDigestInputV1())
+		}
 	} else {
 		if plaintextSecret.Policy != privacytypes.DisclosureFullMarkerV1 || plaintextSecret.DisclosedFieldBitmap != privacytypes.TransferPrivacyPolicyDiscloseAmountToFrom {
 			return DisclosurePlaneEvidence{Status: DisclosureInvalid, Reason: "full disclosure policy mismatch"}
 		}
-		expected, err = privacytypes.SecretBatchFullDisclosureDigestV1(plaintextSecret.FullDigestInputV1())
+		if output.EventType == privacytypes.EventTypeShieldedTransfer {
+			expected, err = privacytypes.SecretFullTransferDisclosureDigestV1(privacytypes.SecretFullTransferDisclosureV1Input{
+				OutputIndex: plaintextSecret.OutputIndex, Commitment: plaintextSecret.Commitment,
+				Amount: plaintextSecret.Amount, AssetID: plaintextSecret.AssetID, Blinding: plaintextSecret.DisclosureBlinding,
+				FromSpendPubKeyX: plaintextSecret.SenderSpendKeyX, FromSpendPubKeyY: plaintextSecret.SenderSpendKeyY,
+				FromViewPubKeyX: plaintextSecret.SenderViewKeyX, FromViewPubKeyY: plaintextSecret.SenderViewKeyY,
+				ToSpendPubKeyX: plaintextSecret.RecipientSpendKeyX, ToSpendPubKeyY: plaintextSecret.RecipientSpendKeyY,
+				ToViewPubKeyX: plaintextSecret.RecipientViewKeyX, ToViewPubKeyY: plaintextSecret.RecipientViewKeyY,
+			})
+		} else {
+			expected, err = privacytypes.SecretBatchFullDisclosureDigestV1(plaintextSecret.FullDigestInputV1())
+		}
 	}
 	if err != nil {
 		return DisclosurePlaneEvidence{Status: DisclosureInvalid, Reason: err.Error()}

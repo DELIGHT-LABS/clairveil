@@ -8,6 +8,7 @@ import (
 	crypto_tedwards "github.com/consensys/gnark-crypto/ecc/bn254/twistededwards"
 
 	privacyscan "github.com/DELIGHT-LABS/clairveil/x/privacy/client/sdk/scan"
+	privacytypes "github.com/DELIGHT-LABS/clairveil/x/privacy/types"
 )
 
 type RecursivePlannerAction string
@@ -59,6 +60,14 @@ func (r *RecursivePlannerRuntime) DecideNextStep(input RecursivePlannerInput) (*
 		return nil, fmt.Errorf("planner step must be positive")
 	}
 
+	if err := privacytypes.ValidateShieldedAmount("transfer target", input.TargetAmount); err != nil {
+		return nil, err
+	}
+	sameDenomNotes, sameDenomTotal := SummarizeSpendableNotesByDenom(input.FoundNotes, input.TargetDenom)
+	if sameDenomTotal.Cmp(input.TargetAmount) < 0 {
+		return nil, buildInsufficientFundsError(len(sameDenomNotes), sameDenomTotal, input.TargetDenom, input.TargetAmount)
+	}
+
 	fingerprint := PlannerStateFingerprint(input.FoundNotes, input.TargetDenom, input.TargetAmount)
 	if firstSeenStep, seen := r.seenFingerprints[fingerprint]; seen {
 		return nil, fmt.Errorf(
@@ -82,7 +91,7 @@ func (r *RecursivePlannerRuntime) DecideNextStep(input RecursivePlannerInput) (*
 		}, nil
 	}
 	if selection.Total.Cmp(big.NewInt(0)) == 0 {
-		return nil, buildInsufficientFundsError(input.FoundNotes, input.TargetDenom, input.TargetAmount)
+		return nil, buildInsufficientFundsError(len(sameDenomNotes), sameDenomTotal, input.TargetDenom, input.TargetAmount)
 	}
 
 	decision := &RecursivePlannerDecision{
@@ -123,10 +132,9 @@ func buildDummyRequiredError(targetDenom string, targetAmount *big.Int) error {
 	)
 }
 
-func buildInsufficientFundsError(foundNotes []privacyscan.SecretFoundNote, targetDenom string, targetAmount *big.Int) error {
+func buildInsufficientFundsError(sameDenomCount int, sameDenomTotal *big.Int, targetDenom string, targetAmount *big.Int) error {
 	target := formatAmountWithDenom(targetDenom, targetAmount)
-	sameDenomNotes, sameDenomTotal := SummarizeSpendableNotesByDenom(foundNotes, targetDenom)
-	if len(sameDenomNotes) == 0 {
+	if sameDenomCount == 0 {
 		return fmt.Errorf(
 			"insufficient shielded funds for %s; no spendable %s notes were found. Run list-notes to inspect wallet state, then deposit more shielded funds",
 			target,
@@ -143,7 +151,7 @@ func buildInsufficientFundsError(foundNotes []privacyscan.SecretFoundNote, targe
 		target,
 		targetDenom,
 		formatAmountWithDenom(targetDenom, sameDenomTotal),
-		len(sameDenomNotes),
+		sameDenomCount,
 	)
 }
 

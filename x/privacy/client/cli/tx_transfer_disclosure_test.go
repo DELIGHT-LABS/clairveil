@@ -1,6 +1,7 @@
 package cli
 
 import (
+	"bytes"
 	"context"
 	"encoding/hex"
 	"strings"
@@ -313,10 +314,15 @@ func TestTransferDisclosurePrivateKeyComesFromStdin(t *testing.T) {
 	require.NotContains(t, err.Error(), malformed)
 
 	cmd = CmdDecodeTransferDisclosure()
+	var diagnostics bytes.Buffer
+	cmd.SetErr(&diagnostics)
+	cmd.SetOut(&diagnostics)
 	cmd.SetArgs([]string{"--disclosure-privkey=" + keyHex, "00"})
 	err = cmd.Execute()
-	require.ErrorContains(t, err, "unknown flag")
+	require.ErrorContains(t, err, "unknown flag: --disclosure-privkey")
 	require.NotContains(t, err.Error(), keyHex)
+	require.Contains(t, diagnostics.String(), "unknown flag: --disclosure-privkey")
+	require.NotContains(t, diagnostics.String(), keyHex)
 }
 
 func testAmountDisclosurePlaintext(t *testing.T) []byte {

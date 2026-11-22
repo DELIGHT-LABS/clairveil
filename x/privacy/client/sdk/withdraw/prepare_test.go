@@ -3,6 +3,7 @@ package withdraw
 import (
 	"context"
 	"fmt"
+	"github.com/DELIGHT-LABS/clairveil/x/privacy/circuit"
 	"math/big"
 	"testing"
 
@@ -38,8 +39,8 @@ func TestPrepareSpendWithdrawBuildsAssignment(t *testing.T) {
 		paths: map[string]*MerklePathResult{
 			commitmentHex: {
 				Root:       rootBytes,
-				Path:       []string{"01", "02"},
-				PathHelper: []uint32{0, 1},
+				Path:       testMerkleSiblings(1, 2),
+				PathHelper: testMerkleHelpers(0, 1),
 			},
 		},
 	}
@@ -60,8 +61,8 @@ func TestPrepareSpendWithdrawBuildsAssignment(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, rootBytes, prepared.RootBytes)
 	require.Len(t, prepared.NullifierBytes, 32)
-	require.Equal(t, []string{"01", "02"}, prepared.MerklePath)
-	require.Equal(t, []uint32{0, 1}, prepared.PathHelper)
+	require.Equal(t, testMerkleSiblings(1, 2), prepared.MerklePath)
+	require.Equal(t, testMerkleHelpers(0, 1), prepared.PathHelper)
 	require.Equal(t, testSignatureBytes(), prepared.Signature)
 	require.Len(t, provider.requests, 1)
 	require.Len(t, signer.hashes, 1)
@@ -176,4 +177,22 @@ func testSignatureBytes() []byte {
 	sValue := big.NewInt(19).Bytes()
 	copy(signatureBytes[64-len(sValue):], sValue)
 	return signatureBytes
+}
+
+func testMerkleSiblings(first ...int) []string {
+	path := make([]string, circuit.MerkleDepth)
+	for i := range path {
+		var value int
+		if i < len(first) {
+			value = first[i]
+		}
+		path[i] = fmt.Sprintf("%064x", value)
+	}
+	return path
+}
+
+func testMerkleHelpers(first ...uint32) []uint32 {
+	helpers := make([]uint32, circuit.MerkleDepth)
+	copy(helpers, first)
+	return helpers
 }

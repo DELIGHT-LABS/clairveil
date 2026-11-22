@@ -91,17 +91,16 @@ Broadcast several independent MsgTransfer messages in one Cosmos transaction env
 			if err != nil {
 				return err
 			}
-			runtime, err := resolveAuditV2Runtime(cmd, clientCtx)
+			runtime, err := resolveAuditV2RuntimeWithExpiry(cmd, clientCtx, expiresAtUnix)
 			if err != nil {
 				return err
 			}
-			runtime.expiresAt = expiresAtUnix
 
 			forceRescan, err := cmd.Flags().GetBool(flagRescanWallet)
 			if err != nil {
 				return err
 			}
-			notes, err := scanNotesWithOptions(clientCtx, identity.seed, scanNotesOptions{
+			notes, err := scanNotesWithOptions(cmd.Context(), clientCtx, identity.seed, scanNotesOptions{
 				logWriter:   privacyCommandLogWriter(cmd),
 				forceRescan: forceRescan,
 			})
@@ -178,7 +177,7 @@ Broadcast several independent MsgTransfer messages in one Cosmos transaction env
 				Items:        items,
 			}
 			if privacyCommandOutputJSONEnabled(cmd) {
-				runErr = printCommandJSON(cmd, output)
+				runErr = printSubmittedCommandJSON(cmd, txRes.TxHash, output)
 				return runErr
 			}
 			privacyCommandPrintf(cmd, "submitted transfer batch tx %s with %d messages\n", txRes.TxHash, len(msgs))

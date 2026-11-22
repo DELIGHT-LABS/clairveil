@@ -77,8 +77,8 @@ func testSpendAssignment(t *testing.T) *circuit.SpendCircuit {
 		paths: map[string]*MerklePathResult{
 			commitmentHex: {
 				Root:       rootBytes,
-				Path:       []string{"01", "02"},
-				PathHelper: []uint32{0, 1},
+				Path:       testMerkleSiblings(1, 2),
+				PathHelper: testMerkleHelpers(0, 1),
 			},
 		},
 	}

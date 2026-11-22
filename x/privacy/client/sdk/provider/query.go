@@ -56,6 +56,9 @@ func (p TransferQueryProvider) LookupMerklePath(ctx context.Context, commitmentH
 		return nil, err
 	}
 
+	if response == nil {
+		return nil, fmt.Errorf("merkle path query returned no response")
+	}
 	rootBytes, err := privacyfield.DecodeCanonicalHex(response.Root, "merkle root")
 	if err != nil {
 		return nil, err
@@ -88,6 +91,9 @@ func (p WithdrawQueryProvider) LookupMerklePath(ctx context.Context, commitmentH
 		return nil, err
 	}
 
+	if response == nil {
+		return nil, fmt.Errorf("merkle path query returned no response")
+	}
 	rootBytes, err := privacyfield.DecodeCanonicalHex(response.Root, "merkle root")
 	if err != nil {
 		return nil, err

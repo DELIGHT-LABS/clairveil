@@ -68,6 +68,39 @@ func TestLoadLocalWalletFileMovesCorruptedCacheAside(t *testing.T) {
 	require.Equal(t, backups[0], result.CorruptBackupPath)
 }
 
+func TestLoadNetworkWalletFileStopsMigrationUntilLegacyWalletIsRepaired(t *testing.T) {
+	home := t.TempDir()
+	address := "clair1legacyrestore"
+	network := testScanNetwork.Identity
+	legacy := WalletFilePath(home, address)
+	scoped := NetworkWalletFilePath(home, address, network)
+
+	loaded, err := LoadNetworkWalletFile(home, address, network)
+	require.NoError(t, err)
+	require.Equal(t, scoped, loaded.Path)
+	require.Empty(t, loaded.Wallet.Notes)
+	require.NoFileExists(t, scoped)
+
+	for _, raw := range []string{`{invalid`, `{"version":3,"notes":[{"note":{}}]}`} {
+		require.NoError(t, os.WriteFile(legacy, []byte(raw), 0o600))
+		loaded, err = LoadNetworkWalletFile(home, address, network)
+		require.ErrorContains(t, err, "decode legacy wallet")
+		require.Nil(t, loaded)
+		require.NoFileExists(t, scoped)
+		original, readErr := os.ReadFile(legacy)
+		require.NoError(t, readErr)
+		require.Equal(t, raw, string(original))
+	}
+
+	note, tx := newScanServiceDepositTx(t, []byte("legacy-wallet-repair"), big.NewInt(7), "uclair", 9)
+	repaired := mustSecretFoundNoteFromLegacy(t, BuildFoundNote(note, tx))
+	require.NoError(t, SaveLocalWalletFile(legacy, &LocalWalletData{LastHeight: 9, Notes: []SecretFoundNote{repaired}}))
+	loaded, err = LoadNetworkWalletFile(home, address, network)
+	require.NoError(t, err)
+	require.Equal(t, scoped, loaded.Path)
+	require.Equal(t, []SecretFoundNote{repaired}, loaded.Wallet.Notes)
+}
+
 func TestSaveLocalWalletFileRoundTrip(t *testing.T) {
 	tempDir := t.TempDir()
 	userAddress := "clair1roundtrip"

@@ -4,11 +4,15 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"io"
 	"math/big"
 	"testing"
 
+	cmttypes "github.com/cometbft/cometbft/rpc/core/types"
 	"github.com/cosmos/cosmos-sdk/client"
+	"github.com/cosmos/cosmos-sdk/client/flags"
 	sdkkeyring "github.com/cosmos/cosmos-sdk/crypto/keyring"
+	sdk "github.com/cosmos/cosmos-sdk/types"
 	"github.com/spf13/cobra"
 	"github.com/stretchr/testify/require"
 )
@@ -87,9 +91,45 @@ func TestPrintCommandJSONWritesIndentedJSON(t *testing.T) {
 }
 
 func TestScanNotesWithOptionsRequiresFromAccount(t *testing.T) {
-	_, err := scanNotesWithOptions(client.Context{}, nil, scanNotesOptions{})
+	_, err := scanNotesWithOptions(context.Background(), client.Context{}, nil, scanNotesOptions{})
 
 	require.ErrorContains(t, err, "a transparent --from account is required to scan shielded notes")
+}
+
+func TestScanNotesSourcesPropagateCancellation(t *testing.T) {
+	for _, load := range []func(client.Context, context.Context) ([]FoundNote, error){
+		func(clientCtx client.Context, ctx context.Context) ([]FoundNote, error) {
+			return (&withdrawExactMatchNoteSource{clientCtx: clientCtx}).LoadFoundNotes(ctx)
+		},
+		func(clientCtx client.Context, ctx context.Context) ([]FoundNote, error) {
+			return (&transferRecursiveNoteSource{clientCtx: clientCtx}).LoadFoundNotes(ctx)
+		},
+	} {
+		ctx, cancel := context.WithCancel(context.Background())
+		rpc := &cancelingWalletRPC{cancel: cancel}
+		clientCtx := client.Context{}.WithFromAddress(sdk.AccAddress{1}).WithClient(rpc)
+		notes, err := load(clientCtx, ctx)
+		cancel()
+		require.ErrorIs(t, err, context.Canceled)
+		require.Nil(t, notes)
+		require.Same(t, ctx, rpc.received)
+	}
+}
+
+type cancelingWalletRPC struct {
+	client.CometRPC
+	cancel   context.CancelFunc
+	received context.Context
+}
+
+func (r *cancelingWalletRPC) Status(ctx context.Context) (*cmttypes.ResultStatus, error) {
+	r.received = ctx
+	r.cancel()
+	return nil, ctx.Err()
+}
+
+func (r *cancelingWalletRPC) Genesis(context.Context) (*cmttypes.ResultGenesis, error) {
+	panic("unexpected genesis query after canceled status")
 }
 
 func TestShowShieldedAddressOutputModes(t *testing.T) {
@@ -211,4 +251,50 @@ func executeOutputCommand(t *testing.T, cmd *cobra.Command, clientCtx client.Con
 	require.NoError(t, err)
 
 	return stdout.String(), stderr.String()
+}
+
+func TestPrintCommandJSONPropagatesOutputFailure(t *testing.T) {
+	cmd, _ := newOutputTestCommand()
+	cmd.SetOut(closedOutputWriter{})
+	value := map[string]string{"status": "test"}
+	require.ErrorIs(t, printCommandJSON(cmd, value), io.ErrClosedPipe)
+	err := printSubmittedCommandJSON(cmd, "ABCD", value)
+	require.ErrorIs(t, err, io.ErrClosedPipe)
+	require.ErrorContains(t, err, "tx ABCD was submitted")
+}
+
+type closedOutputWriter struct{}
+
+func (closedOutputWriter) Write([]byte) (int, error) {
+	return 0, io.ErrClosedPipe
+}
+
+func TestPrintBatchTransferSubmissionReportsCheckTxStatus(t *testing.T) {
+	for _, mode := range []string{flags.BroadcastSync, flags.BroadcastAsync} {
+		t.Run(mode, func(t *testing.T) {
+			cmd := CmdBroadcastBatchTransfer()
+			var stdout bytes.Buffer
+			cmd.SetOut(&stdout)
+			require.NoError(t, cmd.ParseFlags([]string{"--output=json"}))
+			output := batchTransferCommandOutput{InputCount: 2, OutputCount: 3}
+			rejected := &sdk.TxResponse{TxHash: "ABCD", Code: 7, RawLog: "check rejected"}
+			err := printBatchTransferSubmission(cmd, mode, rejected, output)
+			require.ErrorContains(t, err, "ABCD rejected with code 7: check rejected")
+			var rejectedOutput batchTransferCommandOutput
+			require.NoError(t, json.Unmarshal(stdout.Bytes(), &rejectedOutput))
+			require.Equal(t, uint32(7), rejectedOutput.Code)
+			require.Equal(t, "rejected", rejectedOutput.Status)
+			stdout.Reset()
+
+			require.NoError(t, printBatchTransferSubmission(cmd, mode, &sdk.TxResponse{TxHash: "ABCD"}, output))
+			require.NoError(t, json.Unmarshal(stdout.Bytes(), &output))
+			require.Zero(t, output.Height)
+			require.Equal(t, "ABCD", output.TxHash)
+			if mode == flags.BroadcastSync {
+				require.Equal(t, "check_tx_accepted", output.Status)
+			} else {
+				require.Equal(t, "submitted_async", output.Status)
+			}
+		})
+	}
 }

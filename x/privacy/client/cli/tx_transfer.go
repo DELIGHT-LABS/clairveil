@@ -3,17 +3,16 @@ package cli
 import (
 	"context"
 	"fmt"
-	privacycrypto "github.com/DELIGHT-LABS/clairveil/x/privacy/crypto"
 	"io"
 	"math/big"
 	"os"
 	"strings"
 	"time"
 
+	sdkmath "cosmossdk.io/math"
 	"github.com/spf13/cobra"
 
 	"github.com/cosmos/cosmos-sdk/client"
-	"github.com/cosmos/cosmos-sdk/client/flags"
 	sdk "github.com/cosmos/cosmos-sdk/types"
 
 	"github.com/consensys/gnark/backend/groth16"
@@ -24,6 +23,7 @@ import (
 
 	privacyprovider "github.com/DELIGHT-LABS/clairveil/x/privacy/client/sdk/provider"
 	privacytransfer "github.com/DELIGHT-LABS/clairveil/x/privacy/client/sdk/transfer"
+	privacycrypto "github.com/DELIGHT-LABS/clairveil/x/privacy/crypto"
 	"github.com/DELIGHT-LABS/clairveil/x/privacy/types"
 	"github.com/DELIGHT-LABS/clairveil/x/privacy/zk"
 )
@@ -78,7 +78,7 @@ Use the single latest shielded transfer flow.
 			var runErr error
 			defer latencyFlow.finishCommand(cmd.ErrOrStderr(), &resultErr)
 
-			clientCtx, err := client.GetClientTxContext(cmd)
+			clientCtx, err := getShieldedTxContext(cmd)
 			if err != nil {
 				return err
 			}
@@ -89,7 +89,7 @@ Use the single latest shielded transfer flow.
 				return err
 			}
 
-			targetCoin, err := sdk.ParseCoinNormalized(args[1])
+			targetCoin, err := parseExactTransferCoin(args[1])
 			if err != nil {
 				return err
 			}
@@ -124,6 +124,7 @@ Use the single latest shielded transfer flow.
 				latencyFlow.flowProfile = transferLatencyFlowProfile(config.userPrivacyPolicy)
 			}
 
+			var preparation shieldedPreparation
 			txRes, err := executeTransferFlow(
 				cmd,
 				clientCtx,
@@ -141,13 +142,13 @@ Use the single latest shielded transfer flow.
 					DisableSelfViewDisclosure:    config.disableSelfViewDisclosure,
 				},
 				latencyFlow,
+				&preparation,
 			)
 			if err != nil {
-				runErr = err
-				return err
+				return preparation.reportIncomplete(cmd, "final transaction", err)
 			}
-			if privacyCommandOutputJSONEnabled(cmd) {
-				runErr = printCommandJSON(cmd, txRes)
+			if txRes != nil && privacyCommandOutputJSONEnabled(cmd) {
+				runErr = printSubmittedCommandJSON(cmd, txRes.TxHash, txRes)
 				return runErr
 			}
 			return nil
@@ -161,7 +162,7 @@ Use the single latest shielded transfer flow.
 	cmd.Flags().Int64(flagTransferExpiresIn, int64(defaultPreparedWithdrawExpiry/time.Second), "owner intent validity window in seconds")
 	cmd.Flags().Bool(flagRescanWallet, false, "reset the local privacy wallet cache and rescan from genesis before planner note selection")
 	addAuditV2Flags(cmd)
-	flags.AddTxFlagsToCmd(cmd)
+	addShieldedTxFlags(cmd)
 	return cmd
 }
 
@@ -239,6 +240,7 @@ func executeTransferFlow(
 	expiresAtUnix int64,
 	disclosure privacytransfer.StepDisclosureConfig,
 	latencyFlow *privacyLatencyFlow,
+	preparation *shieldedPreparation,
 ) (*sdk.TxResponse, error) {
 	identity, err := resolveTransferExecutionIdentity(clientCtx)
 	if err != nil {
@@ -257,6 +259,8 @@ func executeTransferFlow(
 		expiresAtUnix,
 		disclosure,
 		latencyFlow,
+		preparation,
+		false,
 	)
 }
 
@@ -272,6 +276,8 @@ func executeTransferFlowWithIdentity(
 	expiresAtUnix int64,
 	disclosure privacytransfer.StepDisclosureConfig,
 	latencyFlow *privacyLatencyFlow,
+	preparation *shieldedPreparation,
+	finalIsPreparation bool,
 ) (*sdk.TxResponse, error) {
 	if identity == nil {
 		return nil, fmt.Errorf("transfer execution identity is required")
@@ -287,12 +293,25 @@ func executeTransferFlowWithIdentity(
 	if err != nil {
 		return nil, err
 	}
-	runtime, err := resolveAuditV2Runtime(cmd, clientCtx)
+	runtime, err := resolveAuditV2RuntimeWithExpiry(cmd, clientCtx, expiresAtUnix)
 	if err != nil {
 		return nil, err
 	}
-	runtime.expiresAt = expiresAtUnix
-	executor := &auditTransferStepExecutor{cmd: cmd, clientCtx: clientCtx, identity: identity, runtime: runtime, disclosure: disclosure, denom: targetDenom, latencyFlow: latencyFlow}
+	executor := &auditTransferStepExecutor{
+		cmd:                cmd,
+		clientCtx:          clientCtx,
+		identity:           identity,
+		runtime:            runtime,
+		disclosure:         disclosure,
+		denom:              targetDenom,
+		latencyFlow:        latencyFlow,
+		preparation:        preparation,
+		finalIsPreparation: finalIsPreparation,
+	}
+	var observer privacytransfer.RecursiveTransferObserver
+	if !shieldedTxIsNonSubmitting(clientCtx) {
+		observer = transferRecursiveObserver{cmd: cmd}
+	}
 	_, err = privacytransfer.ExecuteRecursiveTransfer(
 		cmd.Context(),
 		&transferRecursiveNoteSource{
@@ -305,10 +324,12 @@ func executeTransferFlowWithIdentity(
 			cmd:         cmd,
 			clientCtx:   clientCtx,
 			latencyFlow: latencyFlow,
+			runtime:     runtime,
+			preparation: preparation,
 		},
 		executor,
 		transferRecursiveBlockWaiter{clientCtx: clientCtx, executor: executor},
-		transferRecursiveObserver{cmd: cmd},
+		observer,
 		privacytransfer.ExecuteRecursiveTransferInput{
 			FinalRecipientSpendPubKey: finalRecipientSpend,
 			FinalRecipientViewPubKey:  finalRecipientView,
@@ -324,26 +345,41 @@ func executeTransferFlowWithIdentity(
 	if err != nil {
 		return nil, err
 	}
-	if executor.lastResponse == nil {
+	if executor.lastResponse == nil && !shieldedTxIsNonSubmitting(clientCtx) {
 		return nil, fmt.Errorf("recursive transfer did not return a final tx response")
 	}
 	return executor.lastResponse, nil
 }
 
 type auditTransferStepExecutor struct {
-	cmd          *cobra.Command
-	clientCtx    client.Context
-	identity     *transferExecutionIdentity
-	runtime      *auditV2Runtime
-	disclosure   privacytransfer.StepDisclosureConfig
-	denom        string
-	latencyFlow  *privacyLatencyFlow
-	lastResponse *sdk.TxResponse
+	cmd                *cobra.Command
+	clientCtx          client.Context
+	identity           *transferExecutionIdentity
+	runtime            *auditV2Runtime
+	disclosure         privacytransfer.StepDisclosureConfig
+	denom              string
+	latencyFlow        *privacyLatencyFlow
+	lastResponse       *sdk.TxResponse
+	preparation        *shieldedPreparation
+	finalIsPreparation bool
 }
 
 func (e *auditTransferStepExecutor) ExecuteTransferStep(ctx context.Context, decision *privacytransfer.RecursivePlannerDecision) (*privacytransfer.RecursiveTransferTxResult, error) {
 	if e == nil || decision == nil {
 		return nil, fmt.Errorf("audit transfer step is required")
+	}
+	var purpose string
+	if decision.IsFinal {
+		recipient, err := types.EncodeShieldedAddressWithView(decision.RecipientSpendPubKey, decision.RecipientViewPubKey)
+		if err != nil {
+			return nil, err
+		}
+		purpose = fmt.Sprintf("shielded transfer of %s%s to %s", decision.SendAmount, e.denom, recipient)
+	} else {
+		purpose = fmt.Sprintf("planner self-merge for %s%s", decision.SendAmount, e.denom)
+		if err := requireShieldedPreparationBroadcast(e.clientCtx, purpose); err != nil {
+			return nil, err
+		}
 	}
 	disclosure := privacytransfer.EffectiveStepDisclosureConfig(e.disclosure, decision.IsFinal)
 	snapshot, err := e.runtime.snapshotSource(ctx)
@@ -368,12 +404,22 @@ func (e *auditTransferStepExecutor) ExecuteTransferStep(ctx context.Context, dec
 	if err != nil {
 		return nil, err
 	}
+	return e.submitTransferStep(purpose, msg, decision.IsFinal)
+}
+
+func (e *auditTransferStepExecutor) submitTransferStep(purpose string, msg sdk.Msg, isFinal bool) (*privacytransfer.RecursiveTransferTxResult, error) {
 	startedAt := time.Now()
-	response, err := (privacyprovider.CosmosTxBroadcaster{ClientContext: e.clientCtx, Flags: e.cmd.Flags(), FromName: e.clientCtx.GetFromName()}).BroadcastSDKMessage(ctx, msg)
-	txHash := ""
-	if response != nil {
-		txHash = response.TxHash
+	if shieldedTxIsNonSubmitting(e.clientCtx) {
+		err := shieldedTxBroadcaster(e.cmd, e.clientCtx).GenerateOrBroadcast(msg)
+		e.latencyFlow.recordSubmit(startedAt, "", err)
+		return &privacytransfer.RecursiveTransferTxResult{}, err
 	}
+	preparation := e.preparation
+	if isFinal && !e.finalIsPreparation {
+		preparation = nil
+	}
+	response, err := broadcastShieldedTx(e.cmd, e.clientCtx, purpose, msg, true, preparation)
+	txHash := shieldedSubmissionHash(response, err)
 	if err == nil && response != nil && response.Code == 0 {
 		e.latencyFlow.markSubmitted()
 	}
@@ -381,22 +427,53 @@ func (e *auditTransferStepExecutor) ExecuteTransferStep(ctx context.Context, dec
 	if err != nil {
 		return nil, err
 	}
-	if response.Code != 0 {
-		return nil, fmt.Errorf("tx failed with code %d: %s", response.Code, response.RawLog)
-	}
 	e.lastResponse = response
 	return &privacytransfer.RecursiveTransferTxResult{TxHash: response.TxHash, Height: response.Height}, nil
 }
 
+func parseExactTransferCoin(input string) (sdk.Coin, error) {
+	decimal, err := sdk.ParseDecCoin(input)
+	if err != nil {
+		return sdk.Coin{}, err
+	}
+
+	denom := decimal.Denom
+	sourceUnit, targetUnit := sdkmath.LegacyOneDec(), sdkmath.LegacyOneDec()
+	if base, err := sdk.GetBaseDenom(); err == nil {
+		if unit, ok := sdk.GetDenomUnit(denom); ok {
+			denom, sourceUnit = base, unit
+			targetUnit, _ = sdk.GetDenomUnit(base)
+		}
+	}
+	return exactTransferCoin(decimal.Amount, denom, sourceUnit, targetUnit)
+}
+
+func exactTransferCoin(amount sdkmath.LegacyDec, denom string, sourceUnit, targetUnit sdkmath.LegacyDec) (sdk.Coin, error) {
+	if !sourceUnit.IsPositive() || !targetUnit.IsPositive() {
+		return sdk.Coin{}, fmt.Errorf("transfer denomination unit must be positive")
+	}
+	// Use the SDK's units without rounding an intermediate decimal before
+	// checking for a fractional atomic amount.
+	numerator := new(big.Int).Mul(amount.BigInt(), sourceUnit.BigInt())
+	divisor := new(big.Int).Mul(sdkmath.LegacyOneDec().BigInt(), targetUnit.BigInt())
+	integer, remainder := new(big.Int), new(big.Int)
+	integer.QuoRem(numerator, divisor, remainder)
+	if remainder.Sign() != 0 {
+		return sdk.Coin{}, fmt.Errorf("transfer amount must be an exact multiple of the smallest unit %s", denom)
+	}
+	if err := types.ValidateShieldedAmount("transfer amount", integer); err != nil {
+		return sdk.Coin{}, err
+	}
+	// Exact zero remains available for intentional zero-value transfers.
+	return sdk.NewCoin(denom, sdkmath.NewIntFromBigInt(integer)), nil
+}
+
 func resolveTransferExpiresAtUnix(cmd *cobra.Command) (int64, error) {
-	expiresInSeconds, err := cmd.Flags().GetInt64(flagTransferExpiresIn)
+	expiresAt, err := resolveAuditV2Expiry(cmd, time.Now())
 	if err != nil {
 		return 0, err
 	}
-	if expiresInSeconds <= 0 {
-		return 0, fmt.Errorf("expires-in must be positive")
-	}
-	return time.Now().Add(time.Duration(expiresInSeconds) * time.Second).Unix(), nil
+	return expiresAt.Unix(), nil
 }
 
 type transferRecursiveNoteSource struct {
@@ -406,22 +483,24 @@ type transferRecursiveNoteSource struct {
 	forceRescan bool
 }
 
-func (s *transferRecursiveNoteSource) LoadFoundNotes(_ context.Context) ([]FoundNote, error) {
+func (s *transferRecursiveNoteSource) LoadFoundNotes(ctx context.Context) ([]FoundNote, error) {
 	opts := scanNotesOptions{
 		logWriter:   s.logWriter,
 		forceRescan: consumeOneShotBool(&s.forceRescan),
 	}
-	return scanNotesWithOptions(s.clientCtx, s.seed, opts)
+	return scanNotesWithOptions(ctx, s.clientCtx, s.seed, opts)
 }
 
 type transferRecursiveDummyPreparer struct {
 	cmd         *cobra.Command
 	clientCtx   client.Context
 	latencyFlow *privacyLatencyFlow
+	runtime     *auditV2Runtime
+	preparation *shieldedPreparation
 }
 
 func (p transferRecursiveDummyPreparer) PrepareDummyNote(_ context.Context, denom string) error {
-	return autoPrepareDummyNote(p.cmd, p.clientCtx, denom, p.latencyFlow)
+	return autoPrepareDummyNote(p.cmd, p.clientCtx, denom, p.runtime, p.latencyFlow, p.preparation)
 }
 
 type transferRecursiveBlockWaiter struct {

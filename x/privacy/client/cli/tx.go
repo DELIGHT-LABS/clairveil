@@ -178,6 +178,11 @@ func privacyCommandLogWriter(cmd *cobra.Command) io.Writer {
 		return cmd.ErrOrStderr()
 	}
 
+	for _, name := range []string{flags.FlagGenerateOnly, flags.FlagAux} {
+		if enabled, _ := cmd.Flags().GetBool(name); enabled {
+			return cmd.ErrOrStderr()
+		}
+	}
 	return cmd.OutOrStdout()
 }
 
@@ -203,12 +208,16 @@ func printCommandJSON(cmd *cobra.Command, value any) error {
 		return err
 	}
 
-	if cmd == nil {
-		fmt.Println(string(jsonBytes))
-		return nil
+	if _, err := fmt.Fprintln(privacyCommandOutputWriter(cmd), string(jsonBytes)); err != nil {
+		return fmt.Errorf("write JSON output: %w", err)
 	}
+	return nil
+}
 
-	privacyCommandOutputPrintln(cmd, string(jsonBytes))
+func printSubmittedCommandJSON(cmd *cobra.Command, txHash string, value any) error {
+	if err := printCommandJSON(cmd, value); err != nil {
+		return fmt.Errorf("tx %s was submitted: %w", txHash, err)
+	}
 	return nil
 }
 
@@ -324,21 +333,33 @@ func manualSign(msg *big.Int, scalar crypto.SecretScalar, pubKey *crypto_tedward
 	return crypto.SignOwnerIntent(digest, scalar, nil)
 }
 
-func scanNotes(clientCtx client.Context, seed []byte) ([]FoundNote, error) {
-	return scanNotesWithOptions(clientCtx, seed, scanNotesOptions{logWriter: os.Stdout})
-}
-
-func scanNotesWithOptions(clientCtx client.Context, seed []byte, opts scanNotesOptions) ([]FoundNote, error) {
+func scanNotesWithOptions(ctx context.Context, clientCtx client.Context, seed []byte, opts scanNotesOptions) ([]FoundNote, error) {
+	if ctx == nil {
+		ctx = clientCtx.GetCmdContextWithFallback()
+	}
 	userAddr := clientCtx.GetFromAddress().String()
 	if userAddr == "" {
 		return nil, fmt.Errorf("a transparent --from account is required to scan shielded notes")
 	}
 
-	loadResult, err := privacyscan.LoadLocalWalletFile(clientCtx.HomeDir, userAddr)
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	// Keep scan and nullifier queries on the RPC that supplies the genesis.
+	scanCtx := clientCtx.WithCmdContext(ctx).WithGRPCClient(nil)
+	scanProvider := privacyprovider.NewScanQueryProvider(scanCtx.Client, types.NewQueryClient(scanCtx))
+	network, err := scanProvider.WalletNetwork(ctx, clientCtx.ChainID)
+	if err != nil {
+		return nil, err
+	}
+	loadResult, err := privacyscan.LoadNetworkWalletFile(clientCtx.HomeDir, userAddr, network.Identity)
 	if err != nil {
 		return nil, err
 	}
 	printLocalWalletLoadRecoveryWarning(os.Stderr, loadResult)
+	if loadResult.CorruptBackupRenameErr != nil {
+		return nil, fmt.Errorf("preserve unreadable wallet: %w", loadResult.CorruptBackupRenameErr)
+	}
 
 	if opts.diagnostics != nil {
 		opts.diagnostics.WalletPath = loadResult.Path
@@ -351,9 +372,8 @@ func scanNotesWithOptions(clientCtx client.Context, seed []byte, opts scanNotesO
 		}
 	}
 
-	scanProvider := privacyprovider.NewScanQueryProvider(clientCtx.Client, types.NewQueryClient(clientCtx))
 	result, err := privacyscan.SyncNotes(
-		context.Background(),
+		ctx,
 		scanProvider,
 		scanProvider,
 		newScanNotesObserver(opts.logWriter),
@@ -361,6 +381,7 @@ func scanNotesWithOptions(clientCtx client.Context, seed []byte, opts scanNotesO
 			UserAddress: userAddr,
 			RootSeed:    seed,
 			Wallet:      loadResult.Wallet,
+			Network:     network,
 			ForceRescan: opts.forceRescan,
 		},
 	)
@@ -380,6 +401,9 @@ func scanNotesWithOptions(clientCtx client.Context, seed []byte, opts scanNotesO
 		opts.diagnostics.FinalNoteCount = result.Diagnostics.FinalNoteCount
 	}
 
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
 	if result.WalletChanged {
 		if err := privacyscan.SaveLocalWalletFile(loadResult.Path, result.Wallet); err != nil {
 			printLocalWalletSaveWarning(os.Stderr, err)
@@ -388,6 +412,9 @@ func scanNotesWithOptions(clientCtx client.Context, seed []byte, opts scanNotesO
 		}
 	}
 
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
 	return result.Notes, nil
 }
 
@@ -438,7 +465,11 @@ func buildListNotesJSONOutput(foundNotes []FoundNote, diagnostics *scanNotesDiag
 	return output
 }
 
-func autoPrepareDummyNote(cmd *cobra.Command, clientCtx client.Context, denom string, latencyFlow *privacyLatencyFlow) error {
+func autoPrepareDummyNote(cmd *cobra.Command, clientCtx client.Context, denom string, runtime *auditV2Runtime, latencyFlow *privacyLatencyFlow, preparation *shieldedPreparation) error {
+	purpose := fmt.Sprintf("automatic dummy deposit of 0%s to self", denom)
+	if err := requireShieldedPreparationBroadcast(clientCtx, purpose); err != nil {
+		return err
+	}
 	_, pubKey, seed, err := getExplicitKeys(clientCtx)
 	if err != nil {
 		return err
@@ -447,10 +478,6 @@ func autoPrepareDummyNote(cmd *cobra.Command, clientCtx client.Context, denom st
 		return err
 	}
 	coin := sdk.NewInt64Coin(denom, 0)
-	runtime, err := resolveAuditV2Runtime(cmd, clientCtx)
-	if err != nil {
-		return err
-	}
 	snapshot, err := runtime.snapshotSource(cmd.Context())
 	if err != nil {
 		return err
@@ -469,18 +496,12 @@ func autoPrepareDummyNote(cmd *cobra.Command, clientCtx client.Context, denom st
 	}
 	printAutoDummyPreparationSummary(cmd, denom)
 	startedAt := time.Now()
-	response, err := (privacyprovider.CosmosTxBroadcaster{ClientContext: clientCtx, Flags: cmd.Flags(), FromName: clientCtx.GetFromName()}).BroadcastSDKMessage(cmd.Context(), deposit)
+	response, err := broadcastShieldedTx(cmd, clientCtx, purpose, deposit, true, preparation)
+	latencyFlow.recordSubmit(startedAt, shieldedSubmissionHash(response, err), err)
 	if err != nil {
 		return err
 	}
-	if response == nil {
-		return fmt.Errorf("dummy deposit broadcaster returned no response")
-	}
-	if response.Code != 0 {
-		return fmt.Errorf("dummy deposit tx failed with code %d: %s", response.Code, response.RawLog)
-	}
 	latencyFlow.markSubmitted()
-	latencyFlow.recordSubmit(startedAt, response.TxHash, nil)
 	printAutoDummySubmitted(cmd, response.TxHash)
 	if err := waitForTransactionConfirmation(cmd.Context(), clientCtx, response.TxHash); err != nil {
 		return fmt.Errorf("waiting to rescan dummy deposit: %w", err)
@@ -489,15 +510,15 @@ func autoPrepareDummyNote(cmd *cobra.Command, clientCtx client.Context, denom st
 	return nil
 }
 
-func buildAuditV2WithdrawMsg(cmd *cobra.Command, clientCtx client.Context, targetCoin sdk.Coin, recipientAddr sdk.AccAddress, expiresAt time.Time, autoPlan bool, latencyFlow *privacyLatencyFlow) (sdk.Msg, error) {
-	artifact, err := buildAuditV2WithdrawArtifact(cmd, clientCtx, targetCoin, recipientAddr, expiresAt, autoPlan, latencyFlow)
+func buildAuditV2WithdrawMsg(cmd *cobra.Command, clientCtx client.Context, targetCoin sdk.Coin, recipientAddr sdk.AccAddress, expiresAt time.Time, autoPlan bool, latencyFlow *privacyLatencyFlow, preparation *shieldedPreparation) (sdk.Msg, error) {
+	artifact, err := buildAuditV2WithdrawArtifact(cmd, clientCtx, targetCoin, recipientAddr, expiresAt, autoPlan, latencyFlow, preparation)
 	if err != nil {
 		return nil, err
 	}
 	return artifact.Message, nil
 }
 
-func buildAuditV2WithdrawArtifact(cmd *cobra.Command, clientCtx client.Context, targetCoin sdk.Coin, recipientAddr sdk.AccAddress, expiresAt time.Time, autoPlan bool, latencyFlow *privacyLatencyFlow) (*preparedAuditWithdrawArtifact, error) {
+func buildAuditV2WithdrawArtifact(cmd *cobra.Command, clientCtx client.Context, targetCoin sdk.Coin, recipientAddr sdk.AccAddress, expiresAt time.Time, autoPlan bool, latencyFlow *privacyLatencyFlow, preparation *shieldedPreparation) (*preparedAuditWithdrawArtifact, error) {
 	clientCtx = latencyFlow.withBroadcastClient(clientCtx)
 	scalar, pubKey, seed, err := getExplicitKeys(clientCtx)
 	if err != nil {
@@ -507,12 +528,11 @@ func buildAuditV2WithdrawArtifact(cmd *cobra.Command, clientCtx client.Context, 
 	if err != nil {
 		return nil, err
 	}
-	runtime, err := resolveAuditV2Runtime(cmd, clientCtx)
+	runtime, err := resolveAuditV2RuntimeWithExpiry(cmd, clientCtx, expiresAt.Unix())
 	if err != nil {
 		return nil, err
 	}
-	runtime.expiresAt = expiresAt.Unix()
-	selected, err := privacywithdraw.ResolveExactMatchSpendableNote(cmd.Context(), &withdrawExactMatchNoteSource{clientCtx: clientCtx, seed: seed, logWriter: privacyCommandLogWriter(cmd), forceRescan: forceRescan}, withdrawExactMatchAutoPlanner{cmd: cmd, clientCtx: clientCtx}, targetCoin, autoPlan)
+	selected, err := privacywithdraw.ResolveExactMatchSpendableNote(cmd.Context(), &withdrawExactMatchNoteSource{clientCtx: clientCtx, seed: seed, logWriter: privacyCommandLogWriter(cmd), forceRescan: forceRescan}, withdrawExactMatchAutoPlanner{cmd: cmd, clientCtx: clientCtx, expiresAt: expiresAt, preparation: preparation}, targetCoin, autoPlan)
 	if err != nil {
 		return nil, err
 	}
@@ -570,26 +590,34 @@ type withdrawExactMatchNoteSource struct {
 	forceRescan bool
 }
 
-func (s *withdrawExactMatchNoteSource) LoadFoundNotes(_ context.Context) ([]FoundNote, error) {
+func (s *withdrawExactMatchNoteSource) LoadFoundNotes(ctx context.Context) ([]FoundNote, error) {
 	opts := scanNotesOptions{
 		logWriter:   s.logWriter,
 		forceRescan: consumeOneShotBool(&s.forceRescan),
 	}
-	return scanNotesWithOptions(s.clientCtx, s.seed, opts)
+	return scanNotesWithOptions(ctx, s.clientCtx, s.seed, opts)
 }
 
 type withdrawExactMatchAutoPlanner struct {
-	cmd       *cobra.Command
-	clientCtx client.Context
+	cmd         *cobra.Command
+	clientCtx   client.Context
+	expiresAt   time.Time
+	preparation *shieldedPreparation
 }
 
 func (p withdrawExactMatchAutoPlanner) AutoPlanExactMatchNote(_ context.Context, targetCoin sdk.Coin) error {
-	return autoPlanWithdrawExactMatchNote(p.cmd, p.clientCtx, targetCoin)
+	return autoPlanWithdrawExactMatchNote(p.cmd, p.clientCtx, targetCoin, p.expiresAt, p.preparation)
 }
 
-func autoPlanWithdrawExactMatchNote(cmd *cobra.Command, clientCtx client.Context, targetCoin sdk.Coin) error {
+func autoPlanWithdrawExactMatchNote(cmd *cobra.Command, clientCtx client.Context, targetCoin sdk.Coin, expiresAt time.Time, preparation *shieldedPreparation) error {
 	if cmd == nil {
 		return fmt.Errorf("withdraw auto-planner requires a command context")
+	}
+	if err := requireShieldedPreparationBroadcast(clientCtx, "withdraw auto-planning"); err != nil {
+		return err
+	}
+	if expiresAt.Unix() <= time.Now().Unix() {
+		return fmt.Errorf("withdraw expiry must be in the future before auto-planning")
 	}
 	autoDummy, err := cmd.Flags().GetBool(flagAutoDummy)
 	if err != nil {
@@ -607,10 +635,6 @@ func autoPlanWithdrawExactMatchNote(cmd *cobra.Command, clientCtx client.Context
 	}
 
 	printPlannerSelfTransferSummary(cmd, targetCoin.String(), selfShieldedAddress)
-	expiresAtUnix, err := resolveTransferExpiresAtUnix(cmd)
-	if err != nil {
-		return err
-	}
 
 	res, err := executeTransferFlowWithIdentity(
 		cmd,
@@ -621,12 +645,14 @@ func autoPlanWithdrawExactMatchNote(cmd *cobra.Command, clientCtx client.Context
 		targetCoin.Amount.BigInt(),
 		targetCoin.Denom,
 		autoDummy,
-		expiresAtUnix,
+		expiresAt.Unix(),
 		privacytransfer.StepDisclosureConfig{
 			UserPrivacyPolicy:  types.TransferPrivacyPolicyAllPrivate,
 			UserDisclosureMode: types.UserDisclosureMode_USER_DISCLOSURE_MODE_NONE,
 		},
 		nil,
+		preparation,
+		true,
 	)
 	if err != nil {
 		return err
@@ -767,7 +793,7 @@ If you want exact-match-only behavior without the planner, run with --auto-plan=
 			var runErr error
 			defer latencyFlow.finishCommand(cmd.ErrOrStderr(), &resultErr)
 
-			clientCtx, err := client.GetClientTxContext(cmd)
+			clientCtx, err := getShieldedTxContext(cmd)
 			if err != nil {
 				return err
 			}
@@ -798,21 +824,31 @@ If you want exact-match-only behavior without the planner, run with --auto-plan=
 			if err != nil {
 				return err
 			}
-			expiresAt := time.Now().Add(defaultPreparedWithdrawExpiry)
-			printWithdrawCommandSummary(cmd, "Shielded withdraw", recipientAddr.String(), targetCoin.String(), autoPlan, autoDummy, clientCtx.ChainID, expiresAt.Unix())
-			msg, err := buildAuditV2WithdrawMsg(cmd, clientCtx, targetCoin, recipientAddr, expiresAt, autoPlan, latencyFlow)
+			expiresAt, err := resolveAuditV2Expiry(cmd, time.Now())
 			if err != nil {
-				runErr = err
 				return err
+			}
+			printWithdrawCommandSummary(cmd, "Shielded withdraw", recipientAddr.String(), targetCoin.String(), autoPlan, autoDummy, clientCtx.ChainID, expiresAt.Unix())
+			var preparation shieldedPreparation
+			msg, err := buildAuditV2WithdrawMsg(cmd, clientCtx, targetCoin, recipientAddr, expiresAt, autoPlan, latencyFlow, &preparation)
+			if err != nil {
+				return preparation.reportIncomplete(cmd, "final transaction", err)
 			}
 
 			submitStartedAt := time.Now()
-			runErr = privacyprovider.CosmosTxBroadcaster{
-				ClientContext: latencyFlow.withBroadcastClient(clientCtx),
-				Flags:         cmd.Flags(),
-			}.GenerateOrBroadcast(msg)
-			latencyFlow.recordSubmit(submitStartedAt, "", runErr)
-			return runErr
+			if shieldedTxIsNonSubmitting(clientCtx) {
+				runErr = shieldedTxBroadcaster(cmd, clientCtx).GenerateOrBroadcast(msg)
+				latencyFlow.recordSubmit(submitStartedAt, "", runErr)
+				return runErr
+			}
+
+			response, err := broadcastConfirmedShieldedTx(cmd, clientCtx, "shielded withdraw", msg, false)
+			latencyFlow.recordSubmit(submitStartedAt, shieldedSubmissionHash(response, err), err)
+			if err != nil {
+				return preparation.reportIncomplete(cmd, "final transaction", err)
+			}
+			latencyFlow.markSubmitted()
+			return printShieldedTxResponse(cmd, clientCtx, response)
 		},
 	}
 	cmd.Flags().String("recipient", "", "recipient public address (default: sender address)")
@@ -820,7 +856,7 @@ If you want exact-match-only behavior without the planner, run with --auto-plan=
 	cmd.Flags().Bool(flagAutoDummy, true, "Automatically create a zero-value dummy note with a zero-value deposit of the same denom when the planner needs it")
 	cmd.Flags().Bool(flagRescanWallet, false, "reset the local privacy wallet cache and rescan from genesis before exact-match note selection")
 	addAuditV2Flags(cmd)
-	flags.AddTxFlagsToCmd(cmd)
+	addShieldedTxFlags(cmd)
 	return cmd
 }
 
@@ -850,7 +886,7 @@ If you want exact-match-only behavior without the planner, run with --auto-plan=
 			var runErr error
 			defer latencyFlow.finishCommand(cmd.ErrOrStderr(), &resultErr)
 
-			clientCtx, err := client.GetClientTxContext(cmd)
+			clientCtx, err := getShieldedTxContext(cmd)
 			if err != nil {
 				return err
 			}
@@ -879,18 +915,17 @@ If you want exact-match-only behavior without the planner, run with --auto-plan=
 			if err != nil {
 				return err
 			}
-			expiresInSec, err := cmd.Flags().GetInt64("expires-in")
+			expiresAt, err := resolveAuditV2Expiry(cmd, time.Now())
 			if err != nil {
 				return err
 			}
-			if expiresInSec <= 0 {
-				return fmt.Errorf("expires-in must be positive")
-			}
-
-			expiresAt := time.Now().Add(time.Duration(expiresInSec) * time.Second)
 			printWithdrawCommandSummary(cmd, "Prepare shielded withdraw", recipientAddr.String(), targetCoin.String(), autoPlan, autoDummy, clientCtx.ChainID, expiresAt.Unix())
 
-			artifact, err := buildAuditV2WithdrawArtifact(cmd, clientCtx, targetCoin, recipientAddr, expiresAt, autoPlan, latencyFlow)
+			var preparation shieldedPreparation
+			defer func() {
+				resultErr = preparation.reportIncomplete(cmd, "withdraw payload preparation", resultErr)
+			}()
+			artifact, err := buildAuditV2WithdrawArtifact(cmd, clientCtx, targetCoin, recipientAddr, expiresAt, autoPlan, latencyFlow, &preparation)
 			if err != nil {
 				runErr = err
 				return err
@@ -920,12 +955,12 @@ If you want exact-match-only behavior without the planner, run with --auto-plan=
 
 	cmd.Flags().String("recipient", "", "recipient public address (default: sender address)")
 	cmd.Flags().String("out", "", "output file path for prepared payload")
-	cmd.Flags().Int64("expires-in", int64(defaultPreparedWithdrawExpiry/time.Second), "prepared payload validity window in seconds")
+	cmd.Flags().Int64(flagTransferExpiresIn, int64(defaultPreparedWithdrawExpiry/time.Second), "prepared payload validity window in seconds")
 	cmd.Flags().Bool(flagWithdrawAutoPlan, true, "Automatically create an exact-match note with a preparatory shielded self-transfer when needed")
 	cmd.Flags().Bool(flagAutoDummy, true, "Automatically create a zero-value dummy note with a zero-value deposit of the same denom when the planner needs it")
 	cmd.Flags().Bool(flagRescanWallet, false, "reset the local privacy wallet cache and rescan from genesis before exact-match note selection")
 	addAuditV2Flags(cmd)
-	flags.AddTxFlagsToCmd(cmd)
+	addShieldedTxFlags(cmd)
 	return cmd
 }
 
@@ -1045,7 +1080,7 @@ func CmdListNotes() *cobra.Command {
 			if jsonOutput {
 				opts.logWriter = nil
 			}
-			foundNotes, err := scanNotesWithOptions(clientCtx, seed, opts)
+			foundNotes, err := scanNotesWithOptions(cmd.Context(), clientCtx, seed, opts)
 			if err != nil {
 				return err
 			}

@@ -4,6 +4,8 @@ import (
 	"bytes"
 	"context"
 	"fmt"
+	"github.com/consensys/gnark-crypto/ecc"
+	"github.com/consensys/gnark/backend/groth16"
 	"math/big"
 	"os"
 	"testing"
@@ -15,6 +17,7 @@ import (
 	privacyfield "github.com/DELIGHT-LABS/clairveil/x/privacy/client/sdk/field"
 	privacyscan "github.com/DELIGHT-LABS/clairveil/x/privacy/client/sdk/scan"
 	privacycrypto "github.com/DELIGHT-LABS/clairveil/x/privacy/crypto"
+	"github.com/DELIGHT-LABS/clairveil/x/privacy/crypto/auditfield"
 	privacytypes "github.com/DELIGHT-LABS/clairveil/x/privacy/types"
 	privacyzk "github.com/DELIGHT-LABS/clairveil/x/privacy/zk"
 	sdk "github.com/cosmos/cosmos-sdk/types"
@@ -36,7 +39,7 @@ func TestAuditV2FromNormalSpendUsesFinalOwnerIntent(t *testing.T) {
 	creator := sdk.AccAddress(bytes.Repeat([]byte{4}, 20)).String()
 	recipientAddress := sdk.AccAddress(bytes.Repeat([]byte{5}, 20))
 	recipient := recipientAddress.String()
-	legacy, err := PrepareSpendWithdraw(context.Background(), &stubMerklePathProvider{paths: map[string]*MerklePathResult{commitmentHex: {Root: root, Path: []string{"01", "02"}, PathHelper: []uint32{0, 1}}}}, &stubSpendNoteHashSigner{signature: testSignatureBytes()}, PrepareSpendWithdrawInput{
+	legacy, err := PrepareSpendWithdraw(context.Background(), &stubMerklePathProvider{paths: map[string]*MerklePathResult{commitmentHex: {Root: root, Path: testMerkleSiblings(1, 2), PathHelper: testMerkleHelpers(0, 1)}}}, &stubSpendNoteHashSigner{signature: testSignatureBytes()}, PrepareSpendWithdrawInput{
 		Note: privacyscan.SecretFoundNote{Note: note}, RecipientBytes: recipientAddress, ChainID: "clairveil-test-1", ExpiresAtUnix: 2_000_000_000,
 	})
 	require.NoError(t, err)
@@ -49,6 +52,15 @@ func TestAuditV2FromNormalSpendUsesFinalOwnerIntent(t *testing.T) {
 	public, err := full.Public()
 	require.NoError(t, err)
 	require.Len(t, public.Vector().(fr.Vector), 23)
+	require.Equal(t, auditfield.Field32FromUint64(uint64(legacy.ExpiresAtUnix)), prepared.PublicInputs()[7])
+	var encoded bytes.Buffer
+	_, err = groth16.NewProof(ecc.BN254).WriteTo(&encoded)
+	require.NoError(t, err)
+	msg, err := prepared.BuildMessage(encoded.Bytes())
+	require.NoError(t, err)
+	expiring, ok := msg.(interface{ GetExpiresAtUnix() int64 })
+	require.True(t, ok)
+	require.Equal(t, legacy.ExpiresAtUnix, expiring.GetExpiresAtUnix())
 }
 
 func TestAuditV2WithdrawWitnessSatisfiesP3R1CS(t *testing.T) {

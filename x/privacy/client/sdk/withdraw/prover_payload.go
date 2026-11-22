@@ -82,8 +82,14 @@ func BuildPreparedWithdrawProverPayload(
 		return nil, err
 	}
 
+	if planner != nil && input.AutoPlan {
+		planner = expiringWithdrawAutoPlanner{ExactMatchAutoPlanner: planner, expiresAt: input.ExpiresAt}
+	}
 	selectedFoundNote, err := ResolveExactMatchSpendableNote(ctx, source, planner, input.TargetCoin, input.AutoPlan)
 	if err != nil {
+		return nil, err
+	}
+	if err := checkWithdrawPayloadExpiry(input.ExpiresAt); err != nil {
 		return nil, err
 	}
 
@@ -491,7 +497,10 @@ func buildSpendAssignmentFromPreparedWithdrawPayload(payload PreparedWithdrawPro
 		return nil, fmt.Errorf("invalid spend intent signature: %w", err)
 	}
 
-	pathNodes, pathHelpers := decodeMerkleProof(payload.MerklePath, payload.MerklePathHelper)
+	pathNodes, pathHelpers, err := privacyfield.DecodeMerkleProof(payload.MerklePath, payload.MerklePathHelper, circuit.MerkleDepth)
+	if err != nil {
+		return nil, fmt.Errorf("invalid withdraw merkle path: %w", err)
+	}
 	for depth := 0; depth < circuit.MerkleDepth; depth++ {
 		assignment.Path[depth] = pathNodes[depth]
 		assignment.PathHelper[depth] = pathHelpers[depth]
@@ -515,6 +524,25 @@ func validateBuildWithdrawPayloadInput(input BuildWithdrawPayloadInput) error {
 	}
 	if input.ExpiresAt.IsZero() {
 		return fmt.Errorf("expires_at is required to build a withdraw payload")
+	}
+	return checkWithdrawPayloadExpiry(input.ExpiresAt)
+}
+
+type expiringWithdrawAutoPlanner struct {
+	ExactMatchAutoPlanner
+	expiresAt time.Time
+}
+
+func (p expiringWithdrawAutoPlanner) AutoPlanExactMatchNote(ctx context.Context, targetCoin sdk.Coin) error {
+	if err := checkWithdrawPayloadExpiry(p.expiresAt); err != nil {
+		return err
+	}
+	return p.ExactMatchAutoPlanner.AutoPlanExactMatchNote(ctx, targetCoin)
+}
+
+func checkWithdrawPayloadExpiry(expiresAt time.Time) error {
+	if expiresAt.Unix() <= time.Now().Unix() {
+		return fmt.Errorf("withdraw prover payload expires_at must be in the future")
 	}
 	return nil
 }

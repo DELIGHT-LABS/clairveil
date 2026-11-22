@@ -62,11 +62,7 @@ func TestBroadcastTransferStepPropagatesBroadcasterError(t *testing.T) {
 
 func TestBroadcastTransferStepReturnsFailedTxResponse(t *testing.T) {
 	input, merkleProvider, signer, artifacts, runner := testBuildTransferMessageDeps(t)
-	broadcaster := &stubTransferMessageBroadcaster{
-		response: &sdk.TxResponse{Code: 7, RawLog: "denied"},
-	}
-
-	res, err := BroadcastTransferStep(context.Background(), merkleProvider, signer, artifacts, runner, broadcaster, BuildTransferStepMessageInput{
+	step := BuildTransferStepMessageInput{
 		Creator:              input.Creator,
 		ChainID:              input.ChainID,
 		ExpiresAtUnix:        input.ExpiresAtUnix,
@@ -79,9 +75,27 @@ func TestBroadcastTransferStepReturnsFailedTxResponse(t *testing.T) {
 		SenderViewPubKey:     input.SenderViewPubKey,
 		IsFinal:              true,
 		Disclosure:           testStepDisclosureConfig(input),
+	}
+	t.Run("rejected", func(t *testing.T) {
+		broadcaster := &stubTransferMessageBroadcaster{response: &sdk.TxResponse{Code: 7, RawLog: "denied"}}
+		res, err := BroadcastTransferStep(context.Background(), merkleProvider, signer, artifacts, runner, broadcaster, step)
+		require.ErrorContains(t, err, "tx failed with code 7")
+		require.Equal(t, uint32(7), res.Code)
 	})
-	require.ErrorContains(t, err, "tx failed with code 7")
-	require.Equal(t, uint32(7), res.Code)
+	t.Run("partial rejection", func(t *testing.T) {
+		transportErr := errors.New("RPC connection interrupted")
+		broadcaster := &stubTransferMessageBroadcaster{response: &sdk.TxResponse{TxHash: "ABCD", Code: 7}, err: transportErr}
+		res, err := BroadcastTransferStep(context.Background(), merkleProvider, signer, artifacts, runner, broadcaster, step)
+		require.ErrorIs(t, err, transportErr)
+		require.Equal(t, broadcaster.response, res)
+	})
+	t.Run("missing response", func(t *testing.T) {
+		broadcaster := &stubTransferMessageBroadcaster{}
+		res, err := BroadcastTransferStep(context.Background(), merkleProvider, signer, artifacts, runner, broadcaster, step)
+		require.ErrorContains(t, err, "transfer broadcaster returned no response")
+		require.Nil(t, res)
+		require.NotNil(t, broadcaster.msg)
+	})
 }
 
 type stubTransferMessageBroadcaster struct {
@@ -92,11 +106,5 @@ type stubTransferMessageBroadcaster struct {
 
 func (s *stubTransferMessageBroadcaster) BroadcastTransferMessage(_ context.Context, msg *privacytypes.MsgTransfer) (*sdk.TxResponse, error) {
 	s.msg = msg
-	if s.err != nil {
-		return nil, s.err
-	}
-	if s.response == nil {
-		return &sdk.TxResponse{}, nil
-	}
-	return s.response, nil
+	return s.response, s.err
 }

@@ -160,6 +160,9 @@ func ValidatePrivacyScanPage(req *privacytypes.QueryPrivacyScanRequest, resp *pr
 	if compareCursor(resp.NextCursor, after) < 0 {
 		return fmt.Errorf("next cursor regressed")
 	}
+	if _, err := privacytypes.ValidatePrivacyScanEventCompletion(after, 0, resp); err != nil {
+		return err
+	}
 	if err := validatePrivacyScanNextCursor(req, resp, summaries); err != nil {
 		return err
 	}
@@ -582,6 +585,7 @@ func (p ScanQueryProvider) CommitmentPathsAtRoot(ctx context.Context, commitment
 			return nil, fmt.Errorf("commitment path order mismatch at %d", i)
 		}
 		current := new(big.Int).SetBytes(canonicalCommitments[i])
+		var leafIndex uint64
 		for level, siblingHex := range path.Path {
 			if len(siblingHex) != 64 || siblingHex != strings.ToLower(siblingHex) {
 				return nil, fmt.Errorf("commitment path %d sibling %d is not canonical", i, level)
@@ -594,8 +598,12 @@ func (p ScanQueryProvider) CommitmentPathsAtRoot(ctx context.Context, commitment
 			if path.PathHelper[level] == 0 {
 				current = privacytypes.ComputeNoteTreeNodeV1(uint32(level), current, sibling)
 			} else {
+				leafIndex |= uint64(1) << level
 				current = privacytypes.ComputeNoteTreeNodeV1(uint32(level), sibling, current)
 			}
+		}
+		if leafIndex != path.LeafIndex {
+			return nil, fmt.Errorf("commitment path %d directions disagree with leaf index", i)
 		}
 		if !bytes.Equal(current.FillBytes(make([]byte, 32)), root) {
 			return nil, fmt.Errorf("commitment path %d does not reconstruct the snapshot root", i)

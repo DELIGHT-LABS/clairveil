@@ -3,6 +3,7 @@ package transfer
 import (
 	"context"
 	"fmt"
+	"github.com/DELIGHT-LABS/clairveil/x/privacy/circuit"
 	"math/big"
 	"testing"
 
@@ -59,8 +60,8 @@ func TestPrepareJoinSplitTransferBuildsAssignmentAndOutputs(t *testing.T) {
 		require.NoError(t, err)
 		merkleProvider.paths[commitmentHex] = &MerklePathResult{
 			Root:       rootBytes,
-			Path:       []string{"01", "02"},
-			PathHelper: []uint32{0, 1},
+			Path:       testMerkleSiblings(1, 2),
+			PathHelper: testMerkleHelpers(0, 1),
 		}
 	}
 
@@ -146,8 +147,8 @@ func TestPrepareJoinSplitTransferRejectsMerkleRootMismatch(t *testing.T) {
 		}
 		merkleProvider.paths[commitmentHex] = &MerklePathResult{
 			Root:       root,
-			Path:       []string{"03"},
-			PathHelper: []uint32{1},
+			Path:       testMerkleSiblings(3),
+			PathHelper: testMerkleHelpers(1),
 		}
 	}
 
@@ -321,8 +322,8 @@ func newPrepareJoinSplitFixture(t *testing.T, pathHelper []uint32) prepareJoinSp
 		require.NoError(t, err)
 		merkleProvider.paths[commitmentHex] = &MerklePathResult{
 			Root:       rootBytes,
-			Path:       []string{"01", "02"},
-			PathHelper: append([]uint32(nil), pathHelper...),
+			Path:       testMerkleSiblings(1, 2),
+			PathHelper: testMerkleHelpers(pathHelper...),
 		}
 	}
 
@@ -392,4 +393,22 @@ func mustEncryptPreparedNote(t *testing.T, note privacytypes.Note) []byte {
 	raw, err := privacytypes.UnwrapEncryptedEnvelopeV1(cipherTexts[0], privacytypes.EnvelopeTransferNoteV1)
 	require.NoError(t, err)
 	return raw
+}
+
+func testMerkleSiblings(first ...int) []string {
+	path := make([]string, circuit.MerkleDepth)
+	for i := range path {
+		var value int
+		if i < len(first) {
+			value = first[i]
+		}
+		path[i] = fmt.Sprintf("%064x", value)
+	}
+	return path
+}
+
+func testMerkleHelpers(first ...uint32) []uint32 {
+	helpers := make([]uint32, circuit.MerkleDepth)
+	copy(helpers, first)
+	return helpers
 }
