@@ -907,9 +907,11 @@ func (k Keeper) getPrivacyScanPageV2(ctx sdk.Context, after *types.PrivacyScanCu
 		sameEventAsCursor := height == after.Height && sequence == after.GlobalSequence
 		cursorComplete := sameEventAsCursor && (summary.OutputCount == 0 || after.OutputIndex >= summary.OutputCount-1)
 		pageFull := response.ScannedEventCount == eventLimit || uint32(len(response.Outputs)) == outputLimit
+		summaryBytes := uint64(proto.Size(&summary))
+		summaryFits := response.EncodedBytes+summaryBytes <= byteLimit
 		validation := privacyScanValidation{
 			meter:      auditMeter,
-			skipCrypto: auditMeter != nil && (!allowed || cursorComplete || pageFull),
+			skipCrypto: auditMeter != nil && (!allowed || cursorComplete || pageFull || !summaryFits),
 		}
 		if err := validation.validateSummary(&summary); err != nil {
 			return nil, err
@@ -953,8 +955,7 @@ func (k Keeper) getPrivacyScanPageV2(ctx sdk.Context, after *types.PrivacyScanCu
 			continue
 		}
 
-		summaryBytes := uint64(proto.Size(&summary))
-		if response.EncodedBytes+summaryBytes > byteLimit {
+		if !summaryFits {
 			if len(response.Summaries) == 0 && len(response.Outputs) == 0 {
 				return nil, &PrivacyScanInputError{PrivacyScanFieldMaxEncodedBytes, fmt.Sprint(byteLimit), errPrivacyScanRecordExceedsBudget}
 			}

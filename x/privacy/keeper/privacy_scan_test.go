@@ -408,3 +408,48 @@ func TestMeteredAuditScanValidatesWholeIncludedBatch(t *testing.T) {
 	_, err = k.GetPrivacyScanPageV2(ctx, nil, 1, 0, 0, filter)
 	require.EqualError(t, err, publicErr+"invalid DisclosurePlaintextV1 domain tag")
 }
+
+func TestMeteredAuditScanSummaryByteLimit(t *testing.T) {
+	f := newAuditApplyBoundaryFixture(t, auditfield.KindBatch16x32)
+	k, ctx := f.k, f.ctx
+	first, firstOutputs := auditScanProjection(1, ctx.BlockHeight(), f.record, f.validated.Outputs(), [32]byte{})
+	require.NoError(t, k.appendCommitment(ctx, firstOutputs[0].Commitment))
+	require.NoError(t, k.storePrivacyScan(ctx, first, firstOutputs))
+
+	second, outputs := auditScanProjection(2, ctx.BlockHeight(), f.record, f.validated.Outputs(), [32]byte{})
+	output := outputs[0]
+	output.Commitment, output.LeafIndex = fixedFieldBytes(833), 1
+	output.UserPrivacyPolicy = privacytypes.TransferPrivacyPolicyDiscloseAmount
+	output.UserDisclosureMode = privacytypes.UserDisclosureMode_USER_DISCLOSURE_MODE_RECIPIENT_ENCRYPTED.String()
+	output.UserDisclosureTargetPubkey = testKeeperDisclosurePubKey()
+	output.UserDisclosureDigest = fixedFieldBytes(834)
+	output.UserDisclosurePayload = testKeeperEnvelope(t, privacytypes.EnvelopeUserDisclosureV1)
+	require.NoError(t, k.appendCommitment(ctx, output.Commitment))
+	require.NoError(t, k.storePrivacyScan(ctx, second, outputs))
+
+	// One byte decides whether the second summary and its output incur crypto gas.
+	exact := uint64(first.Size() + firstOutputs[0].Size() + second.Size())
+	for _, limit := range []uint64{exact - 1, exact} {
+		meter := newRecordingGasMeter()
+		got, err := k.GetMeteredAuditScanPageV2(ctx.WithGasMeter(meter), nil, 0, 0, limit, nil)
+		require.NoError(t, err)
+		want, err := k.GetPrivacyScanPageV2(ctx, nil, 0, 0, limit, nil)
+		require.NoError(t, err)
+		require.Equal(t, want, got)
+		require.True(t, got.HasMore)
+		require.Equal(t, scanOutputCursor(firstOutputs[0]), got.NextCursor)
+		require.Len(t, got.Outputs, 1)
+		if limit == exact {
+			require.Len(t, got.Summaries, 2)
+			require.Equal(t, privacyScanPointGas, meter.consumed["privacy scan encrypted disclosure target"])
+		} else {
+			require.Len(t, got.Summaries, 1)
+			require.Zero(t, meter.consumed["privacy scan encrypted disclosure target"])
+		}
+		require.Equal(t, uint64(len(got.Summaries))*privacyScanAuditKeyGas, meter.consumed["privacy scan audit key validation"])
+	}
+
+	require.NoError(t, k.storeService.OpenKVStore(ctx).Delete(privacytypes.GetPrivacyScanOutputKey(second.Height, second.GlobalSequence, 0)))
+	_, err := k.GetMeteredAuditScanPageV2(ctx, nil, 0, 0, exact-1, nil)
+	require.ErrorContains(t, err, "incomplete output records")
+}
