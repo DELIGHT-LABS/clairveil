@@ -148,18 +148,32 @@ func TestTypedScannerAllowsLegacy2x2SelfViewOnlyOnRealOutput(t *testing.T) {
 	require.NoError(t, validateTypedScanResponseForSync(response, &privacytypes.PrivacyScanCursorV1{}, make(map[string]bool)))
 }
 
-func TestTypedScannerRejectsBatchSelfViewMismatchAcrossPages(t *testing.T) {
-	state := make(map[string]bool)
+func TestTypedScannerBatchSelfViewAcrossPages(t *testing.T) {
+	size, err := privacytypes.EncryptedEnvelopeV1Size(privacytypes.EnvelopeSelfViewDisclosureV1)
+	require.NoError(t, err)
+	payload, err := privacytypes.WrapEncryptedEnvelopeV1(privacytypes.EnvelopeSelfViewDisclosureV1, make([]byte, size-privacytypes.EncryptedEnvelopeV1HeaderSize))
+	require.NoError(t, err)
 	first := &privacytypes.QueryPrivacyScanResponse{
-		Outputs:    []*privacytypes.PrivacyScanOutputV2{{Height: 10, GlobalSequence: 7, OutputIndex: 0, EventType: privacytypes.EventTypeBatchTransferV1, SelfViewDisclosurePayload: []byte{1}}},
+		Outputs:    []*privacytypes.PrivacyScanOutputV2{{Height: 10, GlobalSequence: 7, OutputIndex: 0, EventType: privacytypes.EventTypeBatchTransferV1, SelfViewDisclosurePayload: payload}},
 		NextCursor: &privacytypes.PrivacyScanCursorV1{Height: 10, GlobalSequence: 7}, HasMore: true, ScanSchemaVersion: privacytypes.PrivacyScanSchemaVersionV2,
 	}
-	require.NoError(t, validateTypedScanResponseForSync(first, &privacytypes.PrivacyScanCursorV1{}, state))
 	second := &privacytypes.QueryPrivacyScanResponse{
 		Outputs:    []*privacytypes.PrivacyScanOutputV2{{Height: 10, GlobalSequence: 7, OutputIndex: 1, EventType: privacytypes.EventTypeBatchTransferV1}},
 		NextCursor: &privacytypes.PrivacyScanCursorV1{Height: 10, GlobalSequence: 7, OutputIndex: 1}, ScanSchemaVersion: privacytypes.PrivacyScanSchemaVersionV2,
 	}
-	require.ErrorContains(t, validateTypedScanResponseForSync(second, first.NextCursor, state), "batch self-view disclosure is not all-or-none")
+	for _, setID := range []string{privacytypes.ActiveCircuitSetID, privacytypes.AuditFieldCircuitSetID} {
+		t.Run(setID, func(t *testing.T) {
+			first.Outputs[0].CircuitSetId, second.Outputs[0].CircuitSetId = setID, setID
+			state := make(map[string]bool)
+			require.NoError(t, validateTypedScanResponseForSync(first, &privacytypes.PrivacyScanCursorV1{}, state))
+			err := validateTypedScanResponseForSync(second, first.NextCursor, state)
+			if setID == privacytypes.ActiveCircuitSetID {
+				require.ErrorContains(t, err, "batch self-view disclosure is not all-or-none")
+			} else {
+				require.NoError(t, err)
+			}
+		})
+	}
 }
 
 func typedOwnedBatchOutputs(t *testing.T, rootSeed []byte, count int) ([]*privacytypes.PrivacyScanOutputV2, map[string]bool) {

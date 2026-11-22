@@ -312,7 +312,8 @@ func validateTypedScanResponseForSync(response *privacytypes.QueryPrivacyScanRes
 		if previous != nil && (previous.Height != cursor.Height || previous.GlobalSequence != cursor.GlobalSequence) && cursor.OutputIndex != 0 {
 			return fmt.Errorf("typed event output does not start at zero")
 		}
-		if output.EventType == privacytypes.EventTypeBatchTransferV1 {
+		// Audit-field batches bind an optional self-view envelope per output.
+		if output.EventType == privacytypes.EventTypeBatchTransferV1 && output.CircuitSetId != privacytypes.AuditFieldCircuitSetID {
 			event := fmt.Sprintf("%d/%d", output.Height, output.GlobalSequence)
 			selfViewPresent := len(output.SelfViewDisclosurePayload) > 0
 			if expected, exists := selfViewByEvent[event]; exists && expected != selfViewPresent {
