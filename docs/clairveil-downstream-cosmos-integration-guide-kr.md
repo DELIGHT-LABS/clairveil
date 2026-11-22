@@ -309,7 +309,7 @@ Current initialization은 `--audit-config`로 작은 public V4 configuration을 
 
 Host는 `ConfigureAuditRuntime`에 `ExpectedInitialAuditKey: config.InitialAuditKey`를 반드시 전달해야 합니다. Runtime은 epoch 1의 epoch·ID·suite·public key를 복사해 고정하고, 저장된 PoP는 chain ID·network nonce·원래 initial height에 대해 별도로 검증합니다. Config와 저장 상태의 PoP bytes 자체가 같을 필요는 없습니다. Fresh와 restore 모두 cache publish 전에 `ValidateLoadedAuditIdentity`를 통과해야 합니다.
 
-`LoadHeight` 또는 `LoadLatestVersion` 성공 직후, 실제 chain ID와 로드한 높이의 context에서 `ValidateLoadedAuditIdentity`를 호출해야 합니다. 초기화 전 예외는 committed version이 0이고 privacy store 전체가 비어 있을 때만 허용합니다. 일부 metadata만 있는 version 0 상태와 metadata가 누락된 committed DB는 거부하며 DB를 자동 수정하지 않습니다. 기준 app의 `ValidateLoadedAuditState`가 이 경계를 구현합니다. 정상 key rotation 후에도 config는 최초 키를 유지합니다.
+커밋된 DB에서 `LoadHeight` 또는 `LoadLatestVersion`이 성공하면 실제 chain ID와 로드한 높이의 context로 `app.PrivacyKeeper.ValidateLoadedAuditState(ctx)`를 호출합니다. 이 함수는 감사 키의 전체 이력과 genesis anchor를 검증합니다. 초기화 전 예외는 committed version이 0이고 privacy store 전체가 비어 있을 때만 허용합니다. 일부 metadata만 있는 version 0 상태와 metadata가 누락된 committed DB는 거부하며 DB를 자동 수정하지 않습니다. 기준 app의 `ValidateLoadedAuditState`가 이 경계를 구현합니다. 정상 key rotation 후에도 config는 최초 키를 유지합니다.
 
 Export context에도 실제 chain ID를 설정합니다. V4의 `State`는 `ValidateAuditV4`로 검증하는 projection-only 형식이며 `PrivacyEvents`는 비어 있어야 합니다. Legacy `GenesisState.Validate`의 event/summary 일대일 계약은 유지됩니다. Audit import는 trusted genesis scope에서 구성된 네 V2 verifier와 snapshot을 검증합니다. Export를 복원할 때 요청 `InitialHeight`는 `RestartHeight`와 같아야 하며, pending activation이 그 높이와 같으면 첫 `BeginAuditBlock`에서 한 번 활성화됩니다. 더 미래의 activation은 pending으로 유지됩니다.
 
