@@ -98,6 +98,8 @@ Downstream repo가 별도 proto generation pipeline을 갖고 있다면 `proto/c
 
 `privacy_scan`은 Deposit, native 2x2 JoinSplit, BatchJoinSplit16x32, zero-output withdraw summary를 위한 typed state projection입니다. Lexicographic cursor `(height, global_sequence, output_index)`, `privacy-sequence-v1`, `privacy-scan-v2`를 사용합니다. `commitment_paths_at_root`는 exact root/height snapshot 하나에서 최대 16개 path를 반환하며 remote 사용은 query provider에게 input linkage를 노출할 수 있습니다.
 
+EVM audit precompile에서는 호출의 SDK gas meter를 담은 context로 `Keeper.GetMeteredAuditScanPageV2(ctx, after, outputLimit, eventLimit, byteLimit, eventTypes)`를 호출합니다. Keeper는 암호 연산 직전에 가스를 차감하며, 페이지에 일부 출력만 담기는 이벤트도 모든 출력을 검증합니다. 필터로 제외된 이벤트, 커서가 완료된 이벤트, 이벤트·출력 한도를 채운 뒤 확인하는 다음 이벤트는 구조와 commitment index를 검사합니다. gRPC/LCD는 기존 `GetPrivacyScanPageV2`의 전체 검증을 사용합니다. Precompile에서 `*keeper.PrivacyScanInputError`의 `Field`와 `Value`를 ABI 오류로 변환하고 응답 매핑과 인코딩 비용을 차감합니다.
+
 Downstream web/mobile client는 batch `nullifiers` check에 POST JSON body binding을 사용하되, 요청당 1000개 단위로 chunk해야 합니다. GET은 작은 compatibility call을 위해 유지하지만, 큰 nullifier batch는 일반적인 URL 길이 제한을 넘기 쉽습니다.
 
 아래 NoteV1 field 설명은 보존 V1 fixture와 inner circuit relation을 설명하며 current transaction wire가 아닙니다. Current V2 asset message는 `proto/clairveil/privacy/v2/tx.proto`에 정의된 `AuditAuthorization`, proof/expiry, structured output effect를 사용합니다.

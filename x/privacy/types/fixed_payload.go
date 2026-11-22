@@ -174,7 +174,7 @@ func UnmarshalNotePlaintextV1(encoded []byte) (*Note, error) {
 }
 
 func MarshalDisclosurePlaintextV1(payload *DisclosurePlaintextV1) ([]byte, error) {
-	if err := validateDisclosurePlaintextV1(payload); err != nil {
+	if err := payload.Validate(); err != nil {
 		return nil, err
 	}
 	result := make([]byte, DisclosurePlaintextV1Size)
@@ -215,21 +215,62 @@ func UnmarshalDisclosurePlaintextV1(encoded []byte) (*DisclosurePlaintextV1, err
 	if len(encoded) != DisclosurePlaintextV1Size {
 		return nil, fmt.Errorf("DisclosurePlaintextV1 must be exactly %d bytes, got %d", DisclosurePlaintextV1Size, len(encoded))
 	}
-	offset := 0
-	if !bytes.Equal(encoded[offset:offset+16], disclosurePlaintextV1DomainTag[:]) {
-		return nil, fmt.Errorf("invalid DisclosurePlaintextV1 domain tag")
+	plane, err := disclosurePlaintextHeaderV1(encoded)
+	if err != nil {
+		return nil, err
 	}
-	offset += 16
-	if version := binary.BigEndian.Uint16(encoded[offset : offset+2]); version != fixedBinaryVersionV1 {
-		return nil, fmt.Errorf("unsupported DisclosurePlaintextV1 version %d", version)
+	payload, err := decodeDisclosurePlaintextFieldsV1(encoded, plane)
+	if err != nil {
+		return nil, err
 	}
-	offset += 2
-	plane := DisclosurePlaneV1(encoded[offset])
-	offset++
-	if encoded[offset] != 0 {
-		return nil, fmt.Errorf("DisclosurePlaintextV1 reserved byte must be zero")
+	if err := payload.Validate(); err != nil {
+		return nil, err
 	}
-	offset++
+	return payload, nil
+}
+
+// DecodeScanDisclosurePlaintextV1 checks the user-plane structure in scan ABI
+// error order. Included records must also call Validate after charging for points.
+func DecodeScanDisclosurePlaintextV1(encoded []byte) (*DisclosurePlaintextV1, error) {
+	if len(encoded) != DisclosurePlaintextV1Size {
+		return nil, fmt.Errorf("invalid privacy scan disclosure plaintext length")
+	}
+	plane, err := disclosurePlaintextHeaderV1(encoded)
+	if err != nil || plane != DisclosurePlaneUserV1 {
+		return nil, fmt.Errorf("invalid privacy scan disclosure plaintext header")
+	}
+	payload, err := decodeDisclosurePlaintextFieldsV1(encoded, plane)
+	if err != nil {
+		return nil, fmt.Errorf("field element must be canonical")
+	}
+	if payload.Commitment.Sign() == 0 || payload.AssetID.Sign() == 0 || payload.DisclosureBlinding.Sign() == 0 ||
+		payload.Policy == 0 || payload.Policy > TransferPrivacyPolicyDiscloseAmountToFrom || payload.DisclosedFieldBitmap != payload.Policy {
+		return nil, fmt.Errorf("invalid privacy scan disclosure plaintext fields")
+	}
+	if err := ValidateShieldedAmount("disclosure amount", payload.Amount); err != nil {
+		return nil, err
+	}
+	if err := payload.validateUserDisclosureSelection(true); err != nil {
+		return nil, err
+	}
+	return payload, nil
+}
+
+func disclosurePlaintextHeaderV1(encoded []byte) (DisclosurePlaneV1, error) {
+	if !bytes.Equal(encoded[:16], disclosurePlaintextV1DomainTag[:]) {
+		return 0, fmt.Errorf("invalid DisclosurePlaintextV1 domain tag")
+	}
+	if version := binary.BigEndian.Uint16(encoded[16:18]); version != fixedBinaryVersionV1 {
+		return 0, fmt.Errorf("unsupported DisclosurePlaintextV1 version %d", version)
+	}
+	if encoded[19] != 0 {
+		return 0, fmt.Errorf("DisclosurePlaintextV1 reserved byte must be zero")
+	}
+	return DisclosurePlaneV1(encoded[18]), nil
+}
+
+func decodeDisclosurePlaintextFieldsV1(encoded []byte, plane DisclosurePlaneV1) (*DisclosurePlaintextV1, error) {
+	offset := 20
 	payload := &DisclosurePlaintextV1{Plane: plane}
 	payload.OutputIndex = binary.BigEndian.Uint32(encoded[offset : offset+4])
 	offset += 4
@@ -260,9 +301,6 @@ func UnmarshalDisclosurePlaintextV1(encoded []byte) (*DisclosurePlaintextV1, err
 	}
 	if offset != len(encoded) {
 		return nil, fmt.Errorf("DisclosurePlaintextV1 trailing bytes are not allowed")
-	}
-	if err := validateDisclosurePlaintextV1(payload); err != nil {
-		return nil, err
 	}
 	return payload, nil
 }
@@ -343,7 +381,8 @@ func encryptedCiphertextSizeV1(kind EncryptedEnvelopeKindV1) (int, error) {
 	}
 }
 
-func validateDisclosurePlaintextV1(payload *DisclosurePlaintextV1) error {
+// Validate checks the plaintext fields, including selected public key subgroups.
+func (payload *DisclosurePlaintextV1) Validate() error {
 	if payload == nil {
 		return fmt.Errorf("disclosure plaintext is required")
 	}
@@ -384,33 +423,7 @@ func validateDisclosurePlaintextV1(payload *DisclosurePlaintextV1) error {
 		if payload.DisclosedFieldBitmap != payload.Policy {
 			return fmt.Errorf("user disclosure bitmap must equal policy in v1")
 		}
-		if payload.Policy&TransferPrivacyPolicyDiscloseAmount == 0 && payload.Amount.Sign() != 0 {
-			return fmt.Errorf("undisclosed amount must use zero sentinel")
-		}
-		if payload.Policy&TransferPrivacyPolicyDiscloseFrom == 0 && !allZeroBigInts(
-			payload.SenderSpendKeyX, payload.SenderSpendKeyY, payload.SenderViewKeyX, payload.SenderViewKeyY,
-		) {
-			return fmt.Errorf("undisclosed sender keys must use zero sentinel")
-		}
-		if payload.Policy&TransferPrivacyPolicyDiscloseFrom != 0 {
-			if err := validateDisclosureKeyBundleV1(
-				"sender", payload.SenderSpendKeyX, payload.SenderSpendKeyY, payload.SenderViewKeyX, payload.SenderViewKeyY,
-			); err != nil {
-				return err
-			}
-		}
-		if payload.Policy&TransferPrivacyPolicyDiscloseTo == 0 && !allZeroBigInts(
-			payload.RecipientSpendKeyX, payload.RecipientSpendKeyY, payload.RecipientViewKeyX, payload.RecipientViewKeyY,
-		) {
-			return fmt.Errorf("undisclosed recipient keys must use zero sentinel")
-		}
-		if payload.Policy&TransferPrivacyPolicyDiscloseTo != 0 {
-			if err := validateDisclosureKeyBundleV1(
-				"recipient", payload.RecipientSpendKeyX, payload.RecipientSpendKeyY, payload.RecipientViewKeyX, payload.RecipientViewKeyY,
-			); err != nil {
-				return err
-			}
-		}
+		return payload.validateUserDisclosureSelection(false)
 	case DisclosurePlaneFullV1:
 		if payload.Policy != DisclosureFullMarkerV1 || payload.DisclosedFieldBitmap != TransferPrivacyPolicyDiscloseAmountToFrom {
 			return fmt.Errorf("full disclosure must use the full marker and bitmap")
@@ -429,6 +442,31 @@ func validateDisclosurePlaintextV1(payload *DisclosurePlaintextV1) error {
 		return fmt.Errorf("unsupported disclosure plane %d", payload.Plane)
 	}
 	return nil
+}
+
+func (payload *DisclosurePlaintextV1) validateUserDisclosureSelection(scanStructureOnly bool) error {
+	if payload.Policy&TransferPrivacyPolicyDiscloseAmount == 0 && payload.Amount.Sign() != 0 {
+		return fmt.Errorf("undisclosed amount must use zero sentinel")
+	}
+	checkKeys := func(name string, mask uint32, spendX, spendY, viewX, viewY *big.Int) error {
+		if payload.Policy&mask != 0 {
+			if scanStructureOnly {
+				return nil
+			}
+			return validateDisclosureKeyBundleV1(name, spendX, spendY, viewX, viewY)
+		}
+		if allZeroBigInts(spendX, spendY, viewX, viewY) {
+			return nil
+		}
+		if scanStructureOnly {
+			return fmt.Errorf("undisclosed %s keys must use zero sentinels", name)
+		}
+		return fmt.Errorf("undisclosed %s keys must use zero sentinel", name)
+	}
+	if err := checkKeys("sender", TransferPrivacyPolicyDiscloseFrom, payload.SenderSpendKeyX, payload.SenderSpendKeyY, payload.SenderViewKeyX, payload.SenderViewKeyY); err != nil {
+		return err
+	}
+	return checkKeys("recipient", TransferPrivacyPolicyDiscloseTo, payload.RecipientSpendKeyX, payload.RecipientSpendKeyY, payload.RecipientViewKeyX, payload.RecipientViewKeyY)
 }
 
 func validateDisclosureKeyBundleV1(name string, spendX, spendY, viewX, viewY *big.Int) error {

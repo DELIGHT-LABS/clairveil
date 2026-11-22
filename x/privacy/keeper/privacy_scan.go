@@ -89,10 +89,10 @@ func validatePrivacyScanCursor(cursor *types.PrivacyScanCursorV1) error {
 		return nil
 	}
 	if cursor.Height < 0 {
-		return fmt.Errorf("privacy scan cursor height must not be negative")
+		return &PrivacyScanInputError{PrivacyScanFieldAfter, cursor.String(), errors.New("privacy scan cursor height must not be negative")}
 	}
 	if cursor.GlobalSequence == 0 && cursor.OutputIndex != 0 {
-		return fmt.Errorf("privacy scan cursor output_index requires a global_sequence")
+		return &PrivacyScanInputError{PrivacyScanFieldAfter, cursor.String(), errors.New("privacy scan cursor output_index requires a global_sequence")}
 	}
 	return nil
 }
@@ -197,7 +197,7 @@ func validatePrivacyScanSummaryEventV2(summary *types.PrivacyScanSummaryV2) erro
 	}
 }
 
-func validatePrivacyScanSummaryV2(summary *types.PrivacyScanSummaryV2) error {
+func (v privacyScanValidation) validateSummary(summary *types.PrivacyScanSummaryV2) error {
 	if summary == nil {
 		return fmt.Errorf("privacy scan summary is required")
 	}
@@ -206,6 +206,9 @@ func validatePrivacyScanSummaryV2(summary *types.PrivacyScanSummaryV2) error {
 	}
 	if strings.TrimSpace(summary.EventType) == "" || summary.EventType != strings.TrimSpace(summary.EventType) {
 		return fmt.Errorf("privacy scan summary event_type is invalid")
+	}
+	if v.meter != nil && summary.CircuitSetId != auditfield.CircuitSetID {
+		return fmt.Errorf("privacy scan summary circuit_set_id must be %q", auditfield.CircuitSetID)
 	}
 	if summary.CircuitSetId != types.ActiveCircuitSetID && summary.CircuitSetId != auditfield.CircuitSetID {
 		return fmt.Errorf("privacy scan summary circuit_set_id must be %q", types.ActiveCircuitSetID)
@@ -237,7 +240,7 @@ func validatePrivacyScanSummaryV2(summary *types.PrivacyScanSummaryV2) error {
 		return fmt.Errorf("privacy scan summary effect_id must be empty or 32 bytes")
 	}
 	if summary.CircuitSetId == auditfield.CircuitSetID {
-		return validateAuditScanSummary(summary)
+		return v.validateAuditScanSummary(summary)
 	}
 	return validatePrivacyScanSummaryEventV2(summary)
 }
@@ -251,7 +254,7 @@ func validatePrivacyScanEmptyDisclosureV2(output *types.PrivacyScanOutputV2) err
 	return nil
 }
 
-func validatePrivacyScanUserDisclosureV2(output *types.PrivacyScanOutputV2) error {
+func (v privacyScanValidation) validateUserDisclosure(output *types.PrivacyScanOutputV2) error {
 	if output.UserPrivacyPolicy > types.TransferPrivacyPolicyDiscloseAmountToFrom {
 		return fmt.Errorf("privacy scan user disclosure policy is invalid")
 	}
@@ -270,15 +273,31 @@ func validatePrivacyScanUserDisclosureV2(output *types.PrivacyScanOutputV2) erro
 		if len(output.UserDisclosureTargetPubkey) != 0 {
 			return fmt.Errorf("privacy scan public user disclosure target must be empty")
 		}
-		plaintext, err := types.UnmarshalDisclosurePlaintextV1(output.UserDisclosurePayload)
+		decode := types.UnmarshalDisclosurePlaintextV1
+		if v.meter != nil {
+			decode = types.DecodeScanDisclosurePlaintextV1
+		}
+		plaintext, err := decode(output.UserDisclosurePayload)
 		if err != nil {
 			return fmt.Errorf("privacy scan public user disclosure is not canonical: %w", err)
 		}
 		if plaintext.Plane != types.DisclosurePlaneUserV1 || plaintext.OutputIndex != output.OutputIndex || plaintext.Policy != output.UserPrivacyPolicy || !bytes.Equal(plaintext.Commitment.FillBytes(make([]byte, 32)), output.Commitment) {
 			return fmt.Errorf("privacy scan public user disclosure metadata does not match output")
 		}
+		if v.skipCrypto {
+			return nil
+		}
+		if v.meter != nil {
+			v.meter.ConsumeGas(scanDisclosurePointsGas(plaintext.Policy), "privacy scan public disclosure points")
+			if err := plaintext.Validate(); err != nil {
+				return err
+			}
+		}
 		var expected []byte
 		if output.EventType == types.EventTypeBatchTransferV1 {
+			if v.meter != nil {
+				v.meter.ConsumeGas(scanDisclosurePointsGas(plaintext.Policy)+16*privacyScanMiMCFieldGas+privacyScanBatchDomainGas, "privacy scan batch disclosure digest")
+			}
 			digest, digestErr := types.ComputeBatchUserDisclosureDigestV1(types.BatchUserDisclosureV1Input{
 				OutputIndex: plaintext.OutputIndex, Commitment: plaintext.Commitment,
 				Policy: plaintext.Policy, DisclosedFieldBitmap: plaintext.DisclosedFieldBitmap,
@@ -294,6 +313,9 @@ func validatePrivacyScanUserDisclosureV2(output *types.PrivacyScanOutputV2) erro
 			}
 			err = digestErr
 		} else {
+			if v.meter != nil {
+				v.meter.ConsumeGas(15*privacyScanMiMCFieldGas+privacyScanTransferDomainGas, "privacy scan transfer disclosure digest")
+			}
 			expected, err = types.ComputeTransferDisclosureDigestBytes(
 				plaintext.Policy, plaintext.OutputIndex, output.Commitment,
 				plaintext.Amount, plaintext.AssetID,
@@ -308,8 +330,20 @@ func validatePrivacyScanUserDisclosureV2(output *types.PrivacyScanOutputV2) erro
 			return fmt.Errorf("privacy scan public user disclosure digest does not match plaintext")
 		}
 	case types.UserDisclosureMode_USER_DISCLOSURE_MODE_RECIPIENT_ENCRYPTED.String():
-		if err := validatePrivacyScanPointV2("privacy scan user disclosure target", output.UserDisclosureTargetPubkey); err != nil {
-			return err
+		if v.meter == nil {
+			if err := validatePrivacyScanPointV2("privacy scan user disclosure target", output.UserDisclosureTargetPubkey); err != nil {
+				return err
+			}
+		} else {
+			if len(output.UserDisclosureTargetPubkey) != privacycrypto.CanonicalPointSize {
+				return fmt.Errorf("privacy scan user disclosure target must be %d bytes", privacycrypto.CanonicalPointSize)
+			}
+			if !v.skipCrypto {
+				v.meter.ConsumeGas(privacyScanPointGas, "privacy scan encrypted disclosure target")
+				if _, err := privacycrypto.DecodeCanonicalPoint(output.UserDisclosureTargetPubkey); err != nil {
+					return err
+				}
+			}
 		}
 		if _, err := types.UnwrapEncryptedEnvelopeV1(output.UserDisclosurePayload, types.EnvelopeUserDisclosureV1); err != nil {
 			return fmt.Errorf("privacy scan user disclosure envelope is invalid: %w", err)
@@ -335,27 +369,36 @@ func validatePrivacyScanFullDisclosureV2(output *types.PrivacyScanOutputV2) erro
 	return nil
 }
 
-func validatePrivacyScanOutputEventV2(output *types.PrivacyScanOutputV2) error {
+func (v privacyScanValidation) validateOutputEvent(output *types.PrivacyScanOutputV2) error {
 	switch output.EventType {
 	case types.EventTypeDeposit:
 		if len(output.Ciphertext) != 0 || len(output.ViewTag) != 0 {
 			return fmt.Errorf("privacy scan deposit output must use encrypted_note and an empty ciphertext/view tag")
 		}
 		if _, err := types.UnwrapEncryptedEnvelopeV1(output.EncryptedNote, types.EnvelopeDepositNoteV1); err != nil {
+			if v.meter != nil {
+				return err
+			}
 			return fmt.Errorf("privacy scan deposit note envelope is invalid: %w", err)
 		}
 		return validatePrivacyScanEmptyDisclosureV2(output)
 	case types.EventTypeShieldedTransfer, types.EventTypeBatchTransferV1:
 		if len(output.EncryptedNote) != 0 || len(output.ViewTag) != types.ViewTagLength {
+			if v.meter != nil {
+				return fmt.Errorf("invalid audit recovery output")
+			}
 			return fmt.Errorf("privacy scan transfer output must use ciphertext and an exact view tag")
 		}
 		if _, err := types.UnwrapEncryptedEnvelopeV1(output.Ciphertext, types.EnvelopeTransferNoteV1); err != nil {
+			if v.meter != nil {
+				return err
+			}
 			return fmt.Errorf("privacy scan transfer note envelope is invalid: %w", err)
 		}
 		if output.EventType == types.EventTypeShieldedTransfer && output.OutputIndex == 1 {
 			return validatePrivacyScanEmptyDisclosureV2(output)
 		}
-		if err := validatePrivacyScanUserDisclosureV2(output); err != nil {
+		if err := v.validateUserDisclosure(output); err != nil {
 			return err
 		}
 		return validatePrivacyScanFullDisclosureV2(output)
@@ -364,7 +407,7 @@ func validatePrivacyScanOutputEventV2(output *types.PrivacyScanOutputV2) error {
 	}
 }
 
-func (k Keeper) validatePrivacyScanOutputV2(summary *types.PrivacyScanSummaryV2, output *types.PrivacyScanOutputV2, expectedIndex uint32) error {
+func (v privacyScanValidation) validateOutput(summary *types.PrivacyScanSummaryV2, output *types.PrivacyScanOutputV2, expectedIndex uint32) error {
 	if output == nil {
 		return fmt.Errorf("privacy scan output is required")
 	}
@@ -388,13 +431,13 @@ func (k Keeper) validatePrivacyScanOutputV2(summary *types.PrivacyScanSummaryV2,
 		return fmt.Errorf("privacy scan output view_tag must be empty or %d bytes", types.ViewTagLength)
 	}
 	if summary.CircuitSetId == auditfield.CircuitSetID {
-		return validateAuditScanOutput(output)
+		return v.validateAuditScanOutput(output)
 	}
-	return validatePrivacyScanOutputEventV2(output)
+	return v.validateOutputEvent(output)
 }
 
-func (k Keeper) validatePrivacyScanOutputStateV2(ctx sdk.Context, summary *types.PrivacyScanSummaryV2, output *types.PrivacyScanOutputV2, expectedIndex uint32) error {
-	if err := k.validatePrivacyScanOutputV2(summary, output, expectedIndex); err != nil {
+func (k Keeper) validatePrivacyScanOutputStateV2(ctx sdk.Context, summary *types.PrivacyScanSummaryV2, output *types.PrivacyScanOutputV2, expectedIndex uint32, v privacyScanValidation) error {
+	if err := v.validateOutput(summary, output, expectedIndex); err != nil {
 		return err
 	}
 	if !output.LeafIndexFound {
@@ -410,7 +453,7 @@ func (k Keeper) validatePrivacyScanOutputStateV2(ctx sdk.Context, summary *types
 	return nil
 }
 
-func (k Keeper) getPrivacyScanEventOutputsV2(ctx sdk.Context, summary *types.PrivacyScanSummaryV2) ([]*types.PrivacyScanOutputV2, error) {
+func (k Keeper) getPrivacyScanEventOutputsV2(ctx sdk.Context, summary *types.PrivacyScanSummaryV2, v privacyScanValidation) ([]*types.PrivacyScanOutputV2, error) {
 	store := k.storeService.OpenKVStore(ctx)
 	prefix := types.GetPrivacyScanOutputEventPrefix(summary.Height, summary.GlobalSequence)
 	iterator, err := store.Iterator(prefix, storetypes.PrefixEndBytes(prefix))
@@ -435,7 +478,7 @@ func (k Keeper) getPrivacyScanEventOutputsV2(ctx sdk.Context, summary *types.Pri
 		if err := output.Unmarshal(iterator.Value()); err != nil {
 			return nil, fmt.Errorf("privacy scan output is corrupt: %w", err)
 		}
-		if err := k.validatePrivacyScanOutputStateV2(ctx, summary, &output, expectedIndex); err != nil {
+		if err := k.validatePrivacyScanOutputStateV2(ctx, summary, &output, expectedIndex, v); err != nil {
 			return nil, fmt.Errorf("privacy scan output %d does not match summary/state: %w", expectedIndex, err)
 		}
 		outputCopy := output
@@ -458,14 +501,14 @@ func (k Keeper) StorePrivacyScanV2(ctx sdk.Context, summary *types.PrivacyScanSu
 }
 
 func (k Keeper) storePrivacyScan(ctx sdk.Context, summary *types.PrivacyScanSummaryV2, outputs []*types.PrivacyScanOutputV2) error {
-	if err := validatePrivacyScanSummaryV2(summary); err != nil {
+	if err := (privacyScanValidation{}).validateSummary(summary); err != nil {
 		return err
 	}
 	if uint32(len(outputs)) != summary.OutputCount {
 		return fmt.Errorf("privacy scan output count does not match summary")
 	}
 	for i, output := range outputs {
-		if err := k.validatePrivacyScanOutputStateV2(ctx, summary, output, uint32(i)); err != nil {
+		if err := k.validatePrivacyScanOutputStateV2(ctx, summary, output, uint32(i), privacyScanValidation{}); err != nil {
 			return fmt.Errorf("privacy scan output %d: %w", i, err)
 		}
 		if output.Size() > MaxPrivacyScanStateRecordSize {
@@ -742,7 +785,7 @@ func (k Keeper) getPrivacyScanSummaryV2(ctx sdk.Context, height int64, sequence 
 	if summary.Height != height || summary.GlobalSequence != sequence {
 		return nil, fmt.Errorf("privacy scan summary key/body mismatch")
 	}
-	if err := validatePrivacyScanSummaryV2(&summary); err != nil {
+	if err := (privacyScanValidation{}).validateSummary(&summary); err != nil {
 		return nil, err
 	}
 	return &summary, nil
@@ -785,18 +828,30 @@ func normalizePrivacyScanLimits(outputLimit, eventLimit uint32, byteLimit uint64
 		byteLimit = DefaultPrivacyScanByteLimit
 	}
 	if outputLimit > MaxPrivacyScanOutputLimit {
-		return 0, 0, 0, fmt.Errorf("privacy scan output_limit exceeds %d", MaxPrivacyScanOutputLimit)
+		return 0, 0, 0, &PrivacyScanInputError{PrivacyScanFieldOutputLimit, fmt.Sprint(outputLimit), fmt.Errorf("privacy scan output_limit exceeds %d", MaxPrivacyScanOutputLimit)}
 	}
 	if eventLimit > MaxPrivacyScanEventLimit {
-		return 0, 0, 0, fmt.Errorf("privacy scan event_limit exceeds %d", MaxPrivacyScanEventLimit)
+		return 0, 0, 0, &PrivacyScanInputError{PrivacyScanFieldEventLimit, fmt.Sprint(eventLimit), fmt.Errorf("privacy scan event_limit exceeds %d", MaxPrivacyScanEventLimit)}
 	}
 	if byteLimit > MaxPrivacyScanByteLimit {
-		return 0, 0, 0, fmt.Errorf("privacy scan max_encoded_bytes exceeds %d", MaxPrivacyScanByteLimit)
+		return 0, 0, 0, &PrivacyScanInputError{PrivacyScanFieldMaxEncodedBytes, fmt.Sprint(byteLimit), fmt.Errorf("privacy scan max_encoded_bytes exceeds %d", MaxPrivacyScanByteLimit)}
 	}
 	return outputLimit, eventLimit, byteLimit, nil
 }
 
 func (k Keeper) GetPrivacyScanPageV2(ctx sdk.Context, after *types.PrivacyScanCursorV1, outputLimit, eventLimit uint32, byteLimit uint64, eventTypes []string) (*types.QueryPrivacyScanResponse, error) {
+	return k.getPrivacyScanPageV2(ctx, after, outputLimit, eventLimit, byteLimit, eventTypes, false)
+}
+
+// GetMeteredAuditScanPageV2 reads current audit-field records and charges the SDK
+// gas meter before cryptographic validation. Every visited record is checked for
+// structure and state consistency. An included event pays for all its outputs,
+// including outputs outside the returned page.
+func (k Keeper) GetMeteredAuditScanPageV2(ctx sdk.Context, after *types.PrivacyScanCursorV1, outputLimit, eventLimit uint32, byteLimit uint64, eventTypes []string) (*types.QueryPrivacyScanResponse, error) {
+	return k.getPrivacyScanPageV2(ctx, after, outputLimit, eventLimit, byteLimit, eventTypes, true)
+}
+
+func (k Keeper) getPrivacyScanPageV2(ctx sdk.Context, after *types.PrivacyScanCursorV1, outputLimit, eventLimit uint32, byteLimit uint64, eventTypes []string, meteredAudit bool) (*types.QueryPrivacyScanResponse, error) {
 	if after == nil {
 		after = &types.PrivacyScanCursorV1{}
 	}
@@ -806,6 +861,13 @@ func (k Keeper) GetPrivacyScanPageV2(ctx sdk.Context, after *types.PrivacyScanCu
 	outputLimit, eventLimit, byteLimit, err := normalizePrivacyScanLimits(outputLimit, eventLimit, byteLimit)
 	if err != nil {
 		return nil, err
+	}
+	var auditMeter storetypes.GasMeter
+	if meteredAudit {
+		auditMeter = ctx.GasMeter()
+		if auditMeter == nil {
+			return nil, errors.New("metered audit scan requires a gas meter")
+		}
 	}
 	store := k.storeService.OpenKVStore(ctx)
 	prefix := types.GetPrivacyScanSummaryPrefix()
@@ -841,33 +903,39 @@ func (k Keeper) GetPrivacyScanPageV2(ctx sdk.Context, after *types.PrivacyScanCu
 		if summary.Height != height || summary.GlobalSequence != sequence {
 			return nil, fmt.Errorf("privacy scan summary key/body mismatch")
 		}
-		if err := validatePrivacyScanSummaryV2(&summary); err != nil {
+		allowed := privacyEventTypeAllowed(summary.EventType, typeFilter)
+		sameEventAsCursor := height == after.Height && sequence == after.GlobalSequence
+		cursorComplete := sameEventAsCursor && (summary.OutputCount == 0 || after.OutputIndex >= summary.OutputCount-1)
+		pageFull := response.ScannedEventCount == eventLimit || uint32(len(response.Outputs)) == outputLimit
+		validation := privacyScanValidation{
+			meter:      auditMeter,
+			skipCrypto: auditMeter != nil && (!allowed || cursorComplete || pageFull),
+		}
+		if err := validation.validateSummary(&summary); err != nil {
 			return nil, err
 		}
-		eventOutputs, err := k.getPrivacyScanEventOutputsV2(ctx, &summary)
+		eventOutputs, err := k.getPrivacyScanEventOutputsV2(ctx, &summary, validation)
 		if err != nil {
 			return nil, err
 		}
 
-		sameEventAsCursor := height == after.Height && sequence == after.GlobalSequence
 		startOutput := uint32(0)
 		if sameEventAsCursor {
 			if summary.OutputCount > 0 && after.OutputIndex >= summary.OutputCount {
-				return nil, fmt.Errorf("privacy scan cursor output_index exceeds event output_count")
+				return nil, &PrivacyScanInputError{PrivacyScanFieldAfter, after.String(), errors.New("privacy scan cursor output_index exceeds event output_count")}
 			}
-			if summary.OutputCount == 0 || after.OutputIndex >= summary.OutputCount-1 {
+			if cursorComplete {
 				continue
 			}
 			startOutput = after.OutputIndex + 1
 		}
 
-		if response.ScannedEventCount == eventLimit || uint32(len(response.Outputs)) == outputLimit {
+		if pageFull {
 			response.HasMore = true
 			break
 		}
 		response.ScannedEventCount++
 
-		allowed := privacyEventTypeAllowed(summary.EventType, typeFilter)
 		if !allowed {
 			// Keep pages that already returned event evidence pinned to their last
 			// visible cursor. The filtered event is consumed on the next page, so a
@@ -888,7 +956,7 @@ func (k Keeper) GetPrivacyScanPageV2(ctx sdk.Context, after *types.PrivacyScanCu
 		summaryBytes := uint64(proto.Size(&summary))
 		if response.EncodedBytes+summaryBytes > byteLimit {
 			if len(response.Summaries) == 0 && len(response.Outputs) == 0 {
-				return nil, errPrivacyScanRecordExceedsBudget
+				return nil, &PrivacyScanInputError{PrivacyScanFieldMaxEncodedBytes, fmt.Sprint(byteLimit), errPrivacyScanRecordExceedsBudget}
 			}
 			response.HasMore = true
 			break
@@ -911,7 +979,7 @@ func (k Keeper) GetPrivacyScanPageV2(ctx sdk.Context, after *types.PrivacyScanCu
 			outputBytes := uint64(proto.Size(output))
 			if response.EncodedBytes+outputBytes > byteLimit {
 				if len(response.Outputs) == 0 {
-					return nil, errPrivacyScanRecordExceedsBudget
+					return nil, &PrivacyScanInputError{PrivacyScanFieldMaxEncodedBytes, fmt.Sprint(byteLimit), errPrivacyScanRecordExceedsBudget}
 				}
 				response.HasMore = true
 				return response, nil
@@ -936,7 +1004,7 @@ func (k Keeper) getPrivacyScanOutputV2(ctx sdk.Context, summary *types.PrivacySc
 	if err := output.Unmarshal(bz); err != nil {
 		return nil, fmt.Errorf("privacy scan output is corrupt: %w", err)
 	}
-	if err := k.validatePrivacyScanOutputStateV2(ctx, summary, &output, outputIndex); err != nil {
+	if err := k.validatePrivacyScanOutputStateV2(ctx, summary, &output, outputIndex, privacyScanValidation{}); err != nil {
 		return nil, fmt.Errorf("privacy scan output %d does not match summary/state: %w", outputIndex, err)
 	}
 	return &output, nil
@@ -1005,7 +1073,7 @@ func (k Keeper) ExportGenesisPrivacyScanV2(ctx sdk.Context) ([]*types.PrivacySca
 		if err := summary.Unmarshal(summaryIterator.Value()); err != nil {
 			return nil, nil, err
 		}
-		if err := validatePrivacyScanSummaryV2(&summary); err != nil {
+		if err := (privacyScanValidation{}).validateSummary(&summary); err != nil {
 			return nil, nil, err
 		}
 		if summary.Height != height || summary.GlobalSequence != sequence {
@@ -1048,7 +1116,7 @@ func (k Keeper) ExportGenesisPrivacyScanV2(ctx sdk.Context) ([]*types.PrivacySca
 		if !found {
 			return nil, nil, fmt.Errorf("privacy scan output summary is missing")
 		}
-		if err := k.validatePrivacyScanOutputStateV2(ctx, summary, &output, outputCounts[eventKey]); err != nil {
+		if err := k.validatePrivacyScanOutputStateV2(ctx, summary, &output, outputCounts[eventKey], privacyScanValidation{}); err != nil {
 			return nil, nil, err
 		}
 		outputCounts[eventKey]++

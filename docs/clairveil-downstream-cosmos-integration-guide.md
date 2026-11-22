@@ -100,6 +100,8 @@ If the downstream repo has its own proto generation pipeline, include both `prot
 
 `privacy_scan` is the typed state projection for Deposit, native 2x2 JoinSplit, BatchJoinSplit16x32, and zero-output withdraw summaries. It uses the lexicographic cursor `(height, global_sequence, output_index)`, `privacy-sequence-v1`, and `privacy-scan-v2`. `commitment_paths_at_root` returns at most 16 paths from one exact root/height snapshot; remote use can reveal input linkage to the query provider.
 
+For an EVM audit precompile, call `Keeper.GetMeteredAuditScanPageV2(ctx, after, outputLimit, eventLimit, byteLimit, eventTypes)` with the call’s SDK gas meter. It precharges cryptographic checks and validates every output of an included event, even on partial pages. Filtered events, completed cursors, and event/output-limit lookahead retain structural and commitment-index checks. The gRPC/LCD path continues to use `GetPrivacyScanPageV2` with full validation. Map `*keeper.PrivacyScanInputError` (`Field`, `Value`) to the host ABI and charge for response mapping and encoding in the precompile.
+
 Downstream web and mobile clients should use the POST JSON body binding for batch `nullifiers` checks, chunking requests at 1000 nullifiers. GET is retained for small compatibility calls, but large nullifier batches are likely to exceed common URL length limits.
 
 The detailed NoteV1 field descriptions below document retained V1 fixtures and inner circuit relations; they are not the current transaction wire. Current V2 asset messages carry `AuditAuthorization`, proof/expiry, and structured output effects as defined in `proto/clairveil/privacy/v2/tx.proto`.

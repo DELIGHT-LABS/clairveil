@@ -227,7 +227,7 @@ func auditExecutionID(network [32]byte, origin auditOrigin, global uint64, messa
 	binary.BigEndian.PutUint64(encoded[8:], uint64(messageIndex))
 	return sha256.Sum256(append(append(append(append([]byte("clairveil/privacy/execution-id/v1"), network[:]...), origin.Anchor[:]...), encoded[:]...), byte(origin.Kind)))
 }
-func validateAuditScanSummary(s *types.PrivacyScanSummaryV2) error {
+func (v privacyScanValidation) validateAuditScanSummary(s *types.PrivacyScanSummaryV2) error {
 	if s.CircuitSetId != auditfield.CircuitSetID || s.AuditKeyEpoch == 0 || len(s.EffectId) != 32 {
 		return fmt.Errorf("invalid audit scan identity")
 	}
@@ -235,8 +235,22 @@ func validateAuditScanSummary(s *types.PrivacyScanSummaryV2) error {
 	if err != nil || hex.EncodeToString(id) != s.AuditKeyId {
 		return fmt.Errorf("invalid audit scan key ID")
 	}
-	if _, err := auditfield.ParseAuditKey(s.AuditTargetPubkey, id); err != nil {
-		return err
+	if v.meter == nil {
+		if _, err := auditfield.ParseAuditKey(s.AuditTargetPubkey, id); err != nil {
+			return err
+		}
+	} else {
+		if len(id) != sha256.Size {
+			return fmt.Errorf("invalid audit scan key ID")
+		}
+		if len(s.AuditTargetPubkey) != auditfield.PointSize {
+			return fmt.Errorf("invalid audit scan point length")
+		}
+		for offset := 0; offset < auditfield.PointSize; offset += auditfield.FieldSize {
+			if _, err := validateFieldElementBytesStrict(s.AuditTargetPubkey[offset : offset+auditfield.FieldSize]); err != nil {
+				return err
+			}
+		}
 	}
 	var kind auditfield.Kind
 	for k := auditfield.Kind(1); k <= 4; k++ {
@@ -244,14 +258,22 @@ func validateAuditScanSummary(s *types.PrivacyScanSummaryV2) error {
 			kind = k
 		}
 	}
-	return kind.ValidateActiveCounts(uint8(len(s.Nullifiers)), uint8(s.OutputCount))
+	if err := kind.ValidateActiveCounts(uint8(len(s.Nullifiers)), uint8(s.OutputCount)); err != nil {
+		return err
+	}
+	if v.meter != nil && !v.skipCrypto {
+		v.meter.ConsumeGas(privacyScanAuditKeyGas, "privacy scan audit key validation")
+		_, err := auditfield.ParseAuditKey(s.AuditTargetPubkey, id)
+		return err
+	}
+	return nil
 }
-func validateAuditScanOutput(o *types.PrivacyScanOutputV2) error {
+func (v privacyScanValidation) validateAuditScanOutput(o *types.PrivacyScanOutputV2) error {
 	if len(o.AuditDisclosurePayload) != 0 {
 		return fmt.Errorf("audit scan must not carry legacy audit ciphertext")
 	}
 	if o.EventType == types.EventTypeDeposit || (o.EventType == types.EventTypeShieldedTransfer && o.OutputIndex == 1) {
-		return validatePrivacyScanOutputEventV2(o)
+		return v.validateOutputEvent(o)
 	}
 	if len(o.EncryptedNote) != 0 || len(o.ViewTag) != types.ViewTagLength {
 		return fmt.Errorf("invalid audit recovery output")
@@ -259,7 +281,7 @@ func validateAuditScanOutput(o *types.PrivacyScanOutputV2) error {
 	if _, err := types.UnwrapEncryptedEnvelopeV1(o.Ciphertext, types.EnvelopeTransferNoteV1); err != nil {
 		return err
 	}
-	if err := validatePrivacyScanUserDisclosureV2(o); err != nil {
+	if err := v.validateUserDisclosure(o); err != nil {
 		return err
 	}
 	if err := validatePrivacyScanActiveFieldV2("self full digest", o.FullDisclosureDigest); err != nil {

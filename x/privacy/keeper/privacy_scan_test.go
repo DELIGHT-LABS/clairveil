@@ -7,12 +7,14 @@ import (
 	"strings"
 	"testing"
 
+	storetypes "github.com/cosmos/cosmos-sdk/store/v2/types"
+	sdk "github.com/cosmos/cosmos-sdk/types"
 	"github.com/stretchr/testify/require"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
 
-	sdk "github.com/cosmos/cosmos-sdk/types"
-
+	privacycrypto "github.com/DELIGHT-LABS/clairveil/x/privacy/crypto"
+	"github.com/DELIGHT-LABS/clairveil/x/privacy/crypto/auditfield"
 	privacytypes "github.com/DELIGHT-LABS/clairveil/x/privacy/types"
 )
 
@@ -333,4 +335,76 @@ func TestPrivacyScanV2AcceptsExactBatchPublicDisclosureContract(t *testing.T) {
 	require.Len(t, page.Summaries, 1)
 	require.Len(t, page.Outputs, 1)
 	require.Equal(t, auditID, page.Summaries[0].AuditKeyId)
+}
+
+func TestMeteredAuditScanValidatesWholeIncludedBatch(t *testing.T) {
+	f := newAuditApplyBoundaryFixture(t, auditfield.KindBatch16x32)
+	k, ctx := f.k, f.ctx
+	summary, outputs := auditScanProjection(1, ctx.BlockHeight(), f.record, f.validated.Outputs(), [32]byte{})
+	second := *outputs[0]
+	second.OutputIndex, second.LeafIndex = 1, 1
+	second.Commitment = fixedFieldBytes(833)
+	second.UserPrivacyPolicy = privacytypes.TransferPrivacyPolicyDiscloseAmount
+	second.UserDisclosureMode = privacytypes.UserDisclosureMode_USER_DISCLOSURE_MODE_RECIPIENT_ENCRYPTED.String()
+	second.UserDisclosureTargetPubkey = testKeeperDisclosurePubKey()
+	second.UserDisclosureDigest = fixedFieldBytes(834)
+	second.UserDisclosurePayload = testKeeperEnvelope(t, privacytypes.EnvelopeUserDisclosureV1)
+	outputs = append(outputs, &second)
+	summary.OutputCount = uint32(len(outputs))
+	for _, output := range outputs {
+		require.NoError(t, k.appendCommitment(ctx, output.Commitment))
+	}
+	require.NoError(t, k.storePrivacyScan(ctx, summary, outputs))
+
+	// A one-output page must charge for the encrypted target on the second output.
+	included := newRecordingGasMeter()
+	got, err := k.GetMeteredAuditScanPageV2(ctx.WithGasMeter(included), nil, 1, 0, 0, nil)
+	require.NoError(t, err)
+	want, err := k.GetPrivacyScanPageV2(ctx, nil, 1, 0, 0, nil)
+	require.NoError(t, err)
+	require.Equal(t, want, got)
+	filter := []string{privacytypes.EventTypeWithdraw}
+	excluded := newRecordingGasMeter()
+	_, err = k.GetMeteredAuditScanPageV2(ctx.WithGasMeter(excluded), nil, 1, 0, 0, filter)
+	require.NoError(t, err)
+	require.Equal(t, privacyScanAuditKeyGas, included.consumed["privacy scan audit key validation"])
+	require.Equal(t, privacyScanPointGas, included.consumed["privacy scan encrypted disclosure target"])
+	require.Zero(t, excluded.consumed["privacy scan audit key validation"])
+	require.Zero(t, excluded.consumed["privacy scan encrypted disclosure target"])
+
+	store := k.storeService.OpenKVStore(ctx)
+	writeSecond := func() {
+		raw, err := second.Marshal()
+		require.NoError(t, err)
+		require.NoError(t, store.Set(privacytypes.GetPrivacyScanOutputKey(summary.Height, 1, 1), raw))
+	}
+	second.UserDisclosureTargetPubkey = bytes.Repeat([]byte{0xff}, 32)
+	writeSecond()
+	corrupt := newRecordingGasMeter()
+	_, err = k.GetMeteredAuditScanPageV2(ctx.WithGasMeter(corrupt), nil, 1, 0, 0, nil)
+	_, targetErr := privacycrypto.DecodeCanonicalPoint(second.UserDisclosureTargetPubkey)
+	require.Error(t, targetErr)
+	require.EqualError(t, err, "privacy scan output 1 does not match summary/state: "+targetErr.Error())
+	limited := storetypes.NewGasMeter(corrupt.GasConsumed() - 1)
+	require.PanicsWithValue(t, storetypes.ErrorOutOfGas{Descriptor: "privacy scan encrypted disclosure target"}, func() {
+		_, _ = k.GetMeteredAuditScanPageV2(ctx.WithGasMeter(limited), nil, 1, 0, 0, nil)
+	})
+	_, err = k.GetMeteredAuditScanPageV2(ctx, nil, 1, 0, 0, filter)
+	require.NoError(t, err)
+	_, err = k.GetPrivacyScanPageV2(ctx, nil, 1, 0, 0, filter)
+	require.Error(t, err)
+	second.LeafIndex++
+	writeSecond()
+	_, err = k.GetMeteredAuditScanPageV2(ctx, nil, 1, 0, 0, filter)
+	require.ErrorContains(t, err, "leaf index")
+
+	second.UserDisclosureMode = privacytypes.UserDisclosureMode_USER_DISCLOSURE_MODE_PUBLIC.String()
+	second.UserDisclosureTargetPubkey = nil
+	second.UserDisclosurePayload = make([]byte, privacytypes.DisclosurePlaintextV1Size)
+	writeSecond()
+	const publicErr = "privacy scan output 1 does not match summary/state: privacy scan public user disclosure is not canonical: "
+	_, err = k.GetMeteredAuditScanPageV2(ctx, nil, 1, 0, 0, filter)
+	require.EqualError(t, err, publicErr+"invalid privacy scan disclosure plaintext header")
+	_, err = k.GetPrivacyScanPageV2(ctx, nil, 1, 0, 0, filter)
+	require.EqualError(t, err, publicErr+"invalid DisclosurePlaintextV1 domain tag")
 }
