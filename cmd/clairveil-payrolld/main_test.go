@@ -39,6 +39,7 @@ func TestRunOnceCompletesDurableState(t *testing.T) {
 
 	store, err := privacyreservation.OpenDurableFileStore(statePath)
 	require.NoError(t, err)
+	require.NoError(t, store.BindPayrollMode(ctx, privacyreservation.PayrollStateSimulated))
 	svc := privacypayroll.Service{Reservation: privacyreservation.Service{Store: store}}
 	input := privacypayroll.PayrollInput{
 		CompanyID: "company-demo",
@@ -60,7 +61,7 @@ func TestRunOnceCompletesDurableState(t *testing.T) {
 	_, err = svc.ConfirmPlan(ctx, *plan)
 	require.NoError(t, err)
 
-	require.NoError(t, run([]string{"-state", statePath, "-once", "-out", reportPath}))
+	require.NoError(t, run([]string{"-mode", "simulated", "-state", statePath, "-once", "-out", reportPath}))
 	reportBytes, err := os.ReadFile(reportPath)
 	require.NoError(t, err)
 	var report privacypayroll.ReferenceDaemonRunReport
@@ -128,6 +129,14 @@ func TestRunLiveModeReconcilesSubmittedState(t *testing.T) {
 		},
 	})
 
+	before, err := os.ReadFile(statePath)
+	require.NoError(t, err)
+	require.ErrorContains(t, run([]string{"-state", statePath, "-once"}), "-mode is required")
+	require.ErrorContains(t, run([]string{"-mode", "simulated", "-state", statePath, "-once"}), "unclassified payroll state")
+	after, err := os.ReadFile(statePath)
+	require.NoError(t, err)
+	require.Equal(t, before, after)
+
 	require.NoError(t, run([]string{"-mode", "live", "-state", statePath, "-plan", planPath, "-tx-query", txPath, "-once", "-out", reportPath}))
 	reportBytes, err := os.ReadFile(reportPath)
 	require.NoError(t, err)
@@ -142,11 +151,25 @@ func TestRunLiveModeReconcilesSubmittedState(t *testing.T) {
 	operation, err := reloadedStore.GetOperation(ctx, confirmed.Items[0].OperationID)
 	require.NoError(t, err)
 	require.Equal(t, privacyreservation.OperationStatusSucceeded, operation.Status)
+	snapshot, err := reloadedStore.Snapshot(ctx)
+	require.NoError(t, err)
+	require.Equal(t, privacyreservation.PayrollStateLive, snapshot.PayrollMode)
+	require.NoError(t, run([]string{"-mode", "live", "-state", statePath, "-plan", planPath, "-tx-query", txPath, "-once", "-out", reportPath}))
+	require.ErrorContains(t, run([]string{"-mode", "simulated", "-state", statePath, "-once"}), "bound to live")
+
+	snapshot.PayrollMode = ""
+	writeJSONForPayrolldTest(t, statePath, snapshot)
+	before, err = os.ReadFile(statePath)
+	require.NoError(t, err)
+	require.ErrorContains(t, run([]string{"-mode", "live", "-state", statePath, "-plan", planPath, "-tx-query", txPath, "-once", "-out", reportPath}), "unclassified payroll state")
+	after, err = os.ReadFile(statePath)
+	require.NoError(t, err)
+	require.Equal(t, before, after)
 }
 
 func TestRunRejectsMissingStatePath(t *testing.T) {
 	statePath := filepath.Join(t.TempDir(), "missing-state.json")
-	err := run([]string{"-state", statePath, "-once"})
+	err := run([]string{"-mode", "live", "-state", statePath, "-once"})
 	require.Error(t, err)
 	require.Contains(t, err.Error(), "does not exist")
 }
@@ -157,6 +180,7 @@ func TestDaemonRunnerReopensStateEachTick(t *testing.T) {
 	statePath := filepath.Join(dir, "reservation-state.json")
 	store, err := privacyreservation.OpenDurableFileStore(statePath)
 	require.NoError(t, err)
+	require.NoError(t, store.BindPayrollMode(ctx, privacyreservation.PayrollStateSimulated))
 	svc := privacypayroll.Service{Reservation: privacyreservation.Service{Store: store}}
 	input := privacypayroll.PayrollInput{
 		CompanyID: "company-live",
@@ -180,7 +204,7 @@ func TestDaemonRunnerReopensStateEachTick(t *testing.T) {
 	confirmed, err := svc.ConfirmPlan(ctx, *plan)
 	require.NoError(t, err)
 
-	runner, err := buildDaemonRunner("simulated", statePath, "", "", "", "clairveil-payrolld-test", time.Minute, 0)
+	runner, err := buildDaemonRunner("simulated", statePath, "", "", "", "", "clairveil-payrolld-test", time.Minute, 0)
 	require.NoError(t, err)
 	externalStore, err := privacyreservation.OpenDurableFileStore(statePath)
 	require.NoError(t, err)

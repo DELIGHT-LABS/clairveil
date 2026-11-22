@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"math/big"
 	"sort"
+	"strings"
 
 	privacytypes "github.com/DELIGHT-LABS/clairveil/x/privacy/types"
 )
@@ -90,7 +91,7 @@ func allocatePayrollInputNotes(items []PayrollItemInput, available []TreasuryNot
 		}
 	}
 
-	allocation := newNoteAllocationState(available)
+	allocation := newPayrollNoteAllocation(available)
 	allocated := make([][]TreasuryNote, len(items))
 	var greedyErr error
 	for _, itemIndex := range itemOrder {
@@ -305,7 +306,7 @@ func boundedPayrollPairCandidates(available []TreasuryNote, target *big.Int, lim
 		})
 		addedForLeft := 0
 		for ; right < len(available) && addedForLeft < 4; right++ {
-			if right == left || available[right].Amount.Sign() <= 0 {
+			if right == left || available[right].Amount.Sign() <= 0 || available[left].OwnerKeyID != available[right].OwnerKeyID {
 				continue
 			}
 			i, j := left, right
@@ -371,7 +372,7 @@ func exactPairCandidates(available []TreasuryNote, usedMask uint64, target *big.
 			continue
 		}
 		for j := i + 1; j < len(available); j++ {
-			if usedMask&(uint64(1)<<j) != 0 {
+			if usedMask&(uint64(1)<<j) != 0 || available[i].OwnerKeyID != available[j].OwnerKeyID {
 				continue
 			}
 			total := new(big.Int).Add(available[i].Amount, available[j].Amount)
@@ -431,6 +432,7 @@ func filterAvailableNotes(denom string, notes []TreasuryNote) []TreasuryNote {
 		if note.Amount == nil {
 			continue
 		}
+		note.OwnerKeyID = strings.TrimSpace(note.OwnerKeyID)
 		available = append(available, note)
 	}
 	sort.Slice(available, func(i, j int) bool {
@@ -493,21 +495,67 @@ func newNoteAllocationState(available []TreasuryNote) *noteAllocationState {
 	}
 }
 
-func (s *noteAllocationState) selectInputNotes(target *big.Int) ([]TreasuryNote, error) {
+type payrollNoteAllocation struct {
+	owners []*noteAllocationState
+}
+
+func newPayrollNoteAllocation(available []TreasuryNote) payrollNoteAllocation {
+	byOwner := make(map[string][]TreasuryNote)
+	var owners []string
+	for _, note := range available {
+		if _, exists := byOwner[note.OwnerKeyID]; !exists {
+			owners = append(owners, note.OwnerKeyID)
+		}
+		byOwner[note.OwnerKeyID] = append(byOwner[note.OwnerKeyID], note)
+	}
+	allocation := payrollNoteAllocation{owners: make([]*noteAllocationState, 0, len(owners))}
+	for _, owner := range owners {
+		allocation.owners = append(allocation.owners, newNoteAllocationState(byOwner[owner]))
+	}
+	return allocation
+}
+
+func (a payrollNoteAllocation) selectInputNotes(target *big.Int) ([]TreasuryNote, error) {
 	if target == nil || target.Sign() <= 0 {
 		return nil, fmt.Errorf("%w: target amount must be positive", ErrInvalidPayrollInput)
 	}
 
-	if zeroIndex, ok := s.firstAvailableZero(); ok {
-		if positiveIndex, ok := s.firstPositiveWithinBound(target); ok {
-			selected := []TreasuryNote{s.notes[positiveIndex], s.notes[zeroIndex]}
-			s.remove(positiveIndex)
-			s.remove(zeroIndex)
-			return cloneTreasuryNotes(selected), nil
+	for _, owner := range a.owners {
+		if zero, ok := owner.firstAvailableZero(); ok {
+			if positive, ok := owner.firstPositiveWithinBound(target); ok {
+				return owner.takePair(positive, zero), nil
+			}
 		}
 	}
 
-	return s.selectPositivePair(target)
+	var selected *noteAllocationState
+	var bestTotal *big.Int
+	var bestLeft, bestRight int
+	var selectionErr error = ErrInsufficientNotes
+	for _, owner := range a.owners {
+		left, right, err := owner.findPositivePair(target)
+		if err != nil {
+			if err != ErrInsufficientNotes {
+				selectionErr = err
+			}
+			continue
+		}
+		total := new(big.Int).Add(owner.notes[left].Amount, owner.notes[right].Amount)
+		if bestTotal == nil || total.Cmp(bestTotal) < 0 {
+			selected, bestTotal, bestLeft, bestRight = owner, total, left, right
+		}
+	}
+	if selected == nil {
+		return nil, selectionErr
+	}
+	return selected.takePair(bestLeft, bestRight), nil
+}
+
+func (s *noteAllocationState) takePair(left, right int) []TreasuryNote {
+	selected := []TreasuryNote{s.notes[left], s.notes[right]}
+	s.remove(left)
+	s.remove(right)
+	return cloneTreasuryNotes(selected)
 }
 
 func (s *noteAllocationState) firstAvailableZero() (int, bool) {
@@ -529,7 +577,7 @@ func (s *noteAllocationState) firstPositiveWithinBound(target *big.Int) (int, bo
 	return index, true
 }
 
-func (s *noteAllocationState) selectPositivePair(target *big.Int) ([]TreasuryNote, error) {
+func (s *noteAllocationState) findPositivePair(target *big.Int) (int, int, error) {
 	maxTotal := privacytypes.MaxShieldedAmount()
 	left := s.findNext(s.positiveFrom)
 	right := s.lastAvailablePositive()
@@ -552,15 +600,12 @@ func (s *noteAllocationState) selectPositivePair(target *big.Int) ([]TreasuryNot
 		}
 	}
 	if bestLeft >= 0 {
-		selected := []TreasuryNote{s.notes[bestLeft], s.notes[bestRight]}
-		s.remove(bestLeft)
-		s.remove(bestRight)
-		return cloneTreasuryNotes(selected), nil
+		return bestLeft, bestRight, nil
 	}
 	if exceedsOperationLimit {
-		return nil, fmt.Errorf("note preparation required: no input pair fits the 128-bit operation limit")
+		return -1, -1, fmt.Errorf("note preparation required: no input pair fits the 128-bit operation limit")
 	}
-	return nil, ErrInsufficientNotes
+	return -1, -1, ErrInsufficientNotes
 }
 
 func (s *noteAllocationState) lastAvailablePositive() int {

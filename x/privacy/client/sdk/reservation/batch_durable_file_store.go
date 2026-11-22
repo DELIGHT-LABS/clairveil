@@ -8,8 +8,10 @@ import (
 var _ BatchOperationStore = (*DurableFileStore)(nil)
 
 func (s *DurableFileStore) CreateBatchOperation(ctx context.Context, reservations []NoteReservation, graph BatchOperationGraph) (*BatchOperationGraph, error) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
+	if err := s.lock(ctx); err != nil {
+		return nil, err
+	}
+	defer s.unlock()
 	if err := s.refreshLocked(ctx); err != nil {
 		return nil, err
 	}
@@ -25,8 +27,10 @@ func (s *DurableFileStore) CreateBatchOperation(ctx context.Context, reservation
 }
 
 func (s *DurableFileStore) GetBatchOperation(ctx context.Context, operationID string) (*BatchOperationGraph, error) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
+	if err := s.lock(ctx); err != nil {
+		return nil, err
+	}
+	defer s.unlock()
 	if err := s.refreshLocked(ctx); err != nil {
 		return nil, err
 	}
@@ -82,8 +86,10 @@ func (s *DurableFileStore) RecordBatchBroadcast(ctx context.Context, operationID
 }
 
 func (s *DurableFileStore) ReconcileBatchOperation(ctx context.Context, operationID string, update BatchReconcileUpdate, now time.Time) (*BatchOperationGraph, error) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
+	if err := s.lock(ctx); err != nil {
+		return nil, err
+	}
+	defer s.unlock()
 	if err := s.refreshLocked(ctx); err != nil {
 		return nil, err
 	}
@@ -99,8 +105,10 @@ func (s *DurableFileStore) ReconcileBatchOperation(ctx context.Context, operatio
 }
 
 func (s *DurableFileStore) mutateBatchOperation(ctx context.Context, mutate func() (*BatchOperation, error)) (*BatchOperation, error) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
+	if err := s.lock(ctx); err != nil {
+		return nil, err
+	}
+	defer s.unlock()
 	if err := s.refreshLocked(ctx); err != nil {
 		return nil, err
 	}

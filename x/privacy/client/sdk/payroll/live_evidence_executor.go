@@ -12,6 +12,7 @@ type TransferBatchEvidenceExecutor struct {
 	Plan       PayrollPlan
 	Tx         TxObservation
 	Nullifiers []NullifierStatus
+	LookupKeys privacyreservation.NullifierLookupKeys
 }
 
 func (e TransferBatchEvidenceExecutor) BuildProofReady(context.Context, LiveOperationGroup) (privacyreservation.ProofReadyOperationUpdate, string, error) {
@@ -26,7 +27,7 @@ func (e TransferBatchEvidenceExecutor) ScanSubmitted(ctx context.Context, group 
 	if e.Store == nil {
 		return nil, "", fmt.Errorf("reservation store is required")
 	}
-	report, err := (EvidenceScanner{Store: e.Store}).ScanTransferBatch(ctx, e.Plan, e.Tx, e.Nullifiers)
+	report, err := (EvidenceScanner{Store: e.Store, LookupKeys: e.LookupKeys}).ScanTransferBatch(ctx, e.Plan, e.Tx, e.Nullifiers)
 	if err != nil {
 		return nil, "", err
 	}

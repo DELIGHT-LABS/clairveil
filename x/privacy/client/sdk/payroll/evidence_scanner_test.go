@@ -3,6 +3,7 @@ package payroll
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"math/big"
 	"strings"
 	"testing"
@@ -421,4 +422,75 @@ func markReservationProofReadyForScannerTest(t *testing.T, ctx context.Context, 
 	_, err = service.TransitionWithLease(ctx, reservationID, lease.Token, privacyreservation.StatusProving, privacyreservation.StatusProofReady)
 	require.NoError(t, err)
 	return privacyreservation.SubmittedReservationRef{ReservationID: reservationID, LeaseToken: lease.Token}
+}
+
+func TestParseTxObservationJSONChecksCodeFormat(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		json string
+		code uint32
+	}{
+		{"omitted", `{"tx_response":{"txhash":"ABC"}}`, 0},
+		{"numeric zero", `{"tx_hash":"ABC","code":0}`, 0},
+		{"string nonzero", `{"tx_response":{"txhash":"ABC","code":"17"}}`, 17},
+		{"maximum", `{"tx_hash":"ABC","code":4294967295}`, 4294967295},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			tx, err := ParseTxObservationJSON([]byte(tc.json))
+			require.NoError(t, err)
+			require.Equal(t, tc.code, tx.Code)
+		})
+	}
+	for _, code := range []string{`"invalid"`, `""`, "null", "true", "1.5", "1e-1000", "-1", "4294967296"} {
+		for _, format := range []string{`{"tx_hash":"ABC","code":%s}`, `{"tx_response":{"txhash":"ABC","code":%s}}`} {
+			_, err := ParseTxObservationJSON([]byte(fmt.Sprintf(format, code)))
+			require.ErrorContains(t, err, "transaction code")
+		}
+	}
+}
+
+func TestEvidenceScannerUsesStoredNullifierKeyVersions(t *testing.T) {
+	ctx := context.Background()
+	store := privacyreservation.NewMemoryStore()
+	service := Service{Reservation: privacyreservation.Service{Store: store}, Now: testNow}
+	keys := privacyreservation.NullifierLookupKeys{IndexKeys: map[string][]byte{"v1": []byte("fixture-v1"), "v2": []byte("fixture-v2")}}
+	notes := []TreasuryNote{
+		testTreasuryNote("large", "uclair", 100, false, ""),
+		testTreasuryNote("zero", "uclair", 0, false, ""),
+	}
+	for i, raw := range []string{"abcd", "dcba"} {
+		version := fmt.Sprintf("v%d", i+1)
+		lookup, err := privacyreservation.NullifierLookupKeyFromHex(keys.IndexKeys[version], raw)
+		require.NoError(t, err)
+		notes[i].NullifierLookupKey = lookup
+		notes[i].NullifierLookupKeyID = version
+	}
+	plan, err := service.CreatePlan(ctx, testPayrollInput(), notes)
+	require.NoError(t, err)
+	confirmed, err := service.ConfirmPlan(ctx, *plan)
+	require.NoError(t, err)
+	tx := TxObservation{TxHash: "ABC", Events: []ChainEvent{{
+		Type: privacytypes.EventTypeShieldedTransfer,
+		Attributes: []ChainEventAttribute{
+			{Key: privacytypes.AttributeKeyNullifier1, Value: "0xABCD"},
+			{Key: privacytypes.AttributeKeyNullifier2, Value: "dcba"},
+		},
+	}}}
+	_, err = (EvidenceScanner{Store: store}).ScanTransferBatch(ctx, *confirmed, tx, nil)
+	require.ErrorContains(t, err, "nullifier lookup key version")
+
+	// Only the stored reservation determines how raw evidence is indexed.
+	confirmed.Items[0].InputNotes[0].NullifierLookupKeyID = "other"
+	scanner := EvidenceScanner{Store: store, LookupKeys: keys}
+	report, err := scanner.ScanTransferBatch(ctx, *confirmed, tx, nil)
+	require.NoError(t, err)
+	require.Len(t, report.Evidence, 2)
+	require.True(t, report.Evidence[0].Evidence.NullifierSpent)
+	require.True(t, report.Evidence[1].Evidence.NullifierSpent)
+
+	report, err = scanner.ScanTransferBatch(ctx, *confirmed, TxObservation{}, []NullifierStatus{{Nullifier: "ABCD", Used: true}})
+	require.NoError(t, err)
+	require.Len(t, report.Evidence, 2)
+	require.True(t, report.Evidence[0].Evidence.NullifierSpent)
+	require.False(t, report.Evidence[1].Evidence.NullifierSpent)
 }

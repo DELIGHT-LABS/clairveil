@@ -52,6 +52,13 @@ func (d ReferenceDaemon) RunOnce(ctx context.Context) (*ReferenceDaemonRunReport
 	if d.Reservation.Store == nil {
 		return nil, fmt.Errorf("reservation service is required")
 	}
+	if store, ok := d.Reservation.Store.(interface {
+		BindPayrollMode(context.Context, privacyreservation.PayrollStateMode) error
+	}); ok {
+		if err := store.BindPayrollMode(ctx, privacyreservation.PayrollStateSimulated); err != nil {
+			return nil, err
+		}
+	}
 	started := d.now()
 	report := &ReferenceDaemonRunReport{
 		StartedAt: started,
@@ -112,6 +119,24 @@ func referenceDaemonGroupsByStatus(ctx context.Context, store privacyreservation
 	groups := make([]referenceReservationGroup, 0, len(operationIDs))
 	for _, operationID := range operationIDs {
 		operation, err := store.GetOperation(ctx, operationID)
+		if errors.Is(err, privacyreservation.ErrOperationNotFound) {
+			if batchStore, ok := store.(privacyreservation.BatchOperationStore); ok {
+				if batch, batchErr := batchStore.GetBatchOperation(ctx, operationID); batchErr == nil {
+					linked := make(map[string]struct{}, len(batch.Inputs))
+					for _, input := range batch.Inputs {
+						linked[input.ReservationID] = struct{}{}
+					}
+					for _, reservation := range byOperation[operationID] {
+						if _, ok := linked[reservation.ReservationID]; !ok {
+							return nil, fmt.Errorf("%w: reservation %s is not a batch input", err, reservation.ReservationID)
+						}
+					}
+					continue
+				} else if !errors.Is(batchErr, privacyreservation.ErrOperationNotFound) {
+					return nil, batchErr
+				}
+			}
+		}
 		if err != nil {
 			return nil, err
 		}

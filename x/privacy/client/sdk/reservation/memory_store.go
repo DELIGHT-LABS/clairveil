@@ -178,14 +178,8 @@ func (s *MemoryStore) CompareAndSetReservationStatusWithOperation(_ context.Cont
 	if !CanTransitionReservation(from, to) {
 		return nil, nil, ErrInvalidTransition
 	}
-	candidate := reservation
-	candidate.Status = to
-	if IsActiveReservationStatus(to) && s.activeReservationConflictLocked(candidate, reservationID) {
-		return nil, nil, ErrActiveReservationExists
-	}
-	clearLeaseForStatusTransition(&candidate, to)
-
 	var operationUpdate *PayrollOperation
+	redirectedToReview := false
 	if operation != nil {
 		if operation.OperationID == "" {
 			return nil, nil, fmt.Errorf("%w: operation_id is required", ErrInvalidReservation)
@@ -198,12 +192,37 @@ func (s *MemoryStore) CompareAndSetReservationStatusWithOperation(_ context.Cont
 			return nil, nil, fmt.Errorf("%w: reservation %s belongs to operation %s", ErrInvalidReservation, reservationID, reservation.OperationID)
 		}
 		cloned := cloneOperation(*operation)
-		cloned.ReservationID = existing.ReservationID
-		if existing.ReservationID == "" {
-			cloned.ReservationID = reservationID
+		if IsTerminalOperationStatus(existing.Status) {
+			// Contradictory evidence still needs review on the input whose
+			// reconciliation arrived after the terminal operation result.
+			if existing.Status != operation.Status &&
+				(to == StatusFailed || operation.Status == OperationStatusConflictSpent) {
+				to = StatusManualReview
+				redirectedToReview = true
+			}
+			cloned = cloneOperation(existing)
+		} else {
+			cloned.ReservationID = existing.ReservationID
+			if existing.ReservationID == "" {
+				cloned.ReservationID = reservationID
+			}
 		}
 		operationUpdate = &cloned
 	}
+
+	if redirectedToReview && from == StatusManualReview {
+		cloned := cloneReservation(reservation)
+		return &cloned, operationUpdate, nil
+	}
+	if !CanTransitionReservation(from, to) {
+		return nil, nil, ErrInvalidTransition
+	}
+	candidate := reservation
+	candidate.Status = to
+	if IsActiveReservationStatus(to) && s.activeReservationConflictLocked(candidate, reservationID) {
+		return nil, nil, ErrActiveReservationExists
+	}
+	clearLeaseForStatusTransition(&candidate, to)
 
 	candidate.UpdatedAt = now
 	s.storeReservationLocked(candidate)

@@ -286,3 +286,64 @@ func resetSQLIntegrationSchema(ctx context.Context, db *sql.DB, dialect SQLDiale
 	}
 	return nil
 }
+
+// Capture the operation before its first sibling commits, then apply the
+// second sibling's status update from that stale read through each adapter.
+func TestReconcileCASPreservesSiblingTerminalOperationAcrossAdapters(t *testing.T) {
+	for _, adapter := range []struct {
+		name     string
+		newStore func(*testing.T) Store
+	}{
+		{"memory", func(*testing.T) Store { return NewMemoryStore() }},
+		{"file", func(t *testing.T) Store {
+			store, err := OpenDurableFileStore(filepath.Join(t.TempDir(), "state.json"))
+			require.NoError(t, err)
+			return store
+		}},
+		{"sqlite", func(t *testing.T) Store {
+			db, err := sql.Open("sqlite", filepath.Join(t.TempDir(), "state.db"))
+			require.NoError(t, err)
+			t.Cleanup(func() { _ = db.Close() })
+			require.NoError(t, InitSQLStore(context.Background(), db, SQLDialectSQLite))
+			return &SQLStore{DB: db, Dialect: SQLDialectSQLite}
+		}},
+	} {
+		t.Run(adapter.name, func(t *testing.T) {
+			for _, tc := range []struct {
+				first, stale OperationStatus
+				wantSecond   ReservationStatus
+			}{
+				{OperationStatusConflictSpent, OperationStatusSucceeded, StatusConfirmedSpent},
+				{OperationStatusSucceeded, OperationStatusConflictSpent, StatusManualReview},
+			} {
+				t.Run(string(tc.first), func(t *testing.T) {
+					ctx := context.Background()
+					store := adapter.newStore(t)
+					svc := Service{Store: store, Now: fixedNow}
+					secondary := testReservation("r2", "note-b", "op-a")
+					secondary.NullifierLookupKey = "lookup-b"
+					_, err := svc.ReserveBatch(ctx, []ReserveInput{
+						{Reservation: testReservation("r1", "note-a", "op-a"), Operation: &PayrollOperation{OperationID: "op-a"}},
+						{Reservation: secondary},
+					})
+					require.NoError(t, err)
+					submitReservationsForReconcile(t, ctx, svc, "r1", "r2")
+					stale, err := store.GetOperation(ctx, "op-a")
+					require.NoError(t, err)
+					first := *stale
+					first.Status = tc.first
+					_, _, err = store.CompareAndSetReservationStatusWithOperation(ctx, "r1", StatusSubmitted, StatusConfirmedSpent, &first, fixedNow())
+					require.NoError(t, err)
+					stale.Status = tc.stale
+					second, returned, err := store.CompareAndSetReservationStatusWithOperation(ctx, "r2", StatusSubmitted, StatusConfirmedSpent, stale, fixedNow())
+					require.NoError(t, err)
+					require.Equal(t, tc.wantSecond, second.Status)
+					require.Equal(t, tc.first, returned.Status)
+					persisted, err := store.GetOperation(ctx, "op-a")
+					require.NoError(t, err)
+					require.Equal(t, tc.first, persisted.Status)
+				})
+			}
+		})
+	}
+}

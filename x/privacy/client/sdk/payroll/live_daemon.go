@@ -38,6 +38,13 @@ func (d LiveDaemon) RunOnce(ctx context.Context) (*ReferenceDaemonRunReport, err
 	if d.Executor == nil {
 		return nil, fmt.Errorf("live operation executor is required")
 	}
+	if store, ok := d.Reservation.Store.(interface {
+		BindPayrollMode(context.Context, privacyreservation.PayrollStateMode) error
+	}); ok {
+		if err := store.BindPayrollMode(ctx, privacyreservation.PayrollStateLive); err != nil {
+			return nil, err
+		}
+	}
 	started := d.now()
 	report := &ReferenceDaemonRunReport{
 		StartedAt: started,
@@ -260,6 +267,12 @@ func (d LiveDaemon) broadcastProofReady(ctx context.Context, group LiveOperation
 		result, reason, broadcastErr = d.Executor.BroadcastProofReady(broadcastCtx, group)
 		return result, broadcastErr
 	})
+	operationIDs := []string{group.Operation.OperationID}
+	if err != nil && broadcast != nil && firstNonEmptyString(broadcast.TxHash, broadcast.TxBytesHash, broadcast.SignDocHash) != "" {
+		recordCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), d.leaseTTL())
+		defer cancel()
+		return errors.Join(err, markProofResultsBroadcastUnknown(recordCtx, d.Reservation, refs, operationIDs, broadcast, err))
+	}
 	if err != nil {
 		if errors.Is(err, ErrLiveDaemonSkip) {
 			if clearErr := clearAcquiredSubmissionLeases(ctx, d.Reservation, acquiredRefs); clearErr != nil {
@@ -274,15 +287,8 @@ func (d LiveDaemon) broadcastProofReady(ctx context.Context, group LiveOperation
 	if broadcast == nil {
 		return fmt.Errorf("live executor returned nil broadcast result")
 	}
-	operationIDs := []string{group.Operation.OperationID}
 	if broadcast.Code != 0 {
-		_, _, markErr := d.Reservation.MarkBroadcastUnknownBatch(ctx, refs, operationIDs, privacyreservation.BroadcastAttemptUpdate{
-			TxHash:             broadcast.TxHash,
-			TxBytesHash:        broadcast.TxBytesHash,
-			SignDocHash:        broadcast.SignDocHash,
-			AccountSequence:    broadcast.AccountSequence,
-			LastBroadcastError: broadcastCodeError(broadcast).Error(),
-		})
+		markErr := markProofResultsBroadcastUnknown(ctx, d.Reservation, refs, operationIDs, broadcast, broadcastCodeError(broadcast))
 		if markErr != nil {
 			return markErr
 		}

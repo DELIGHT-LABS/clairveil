@@ -1,10 +1,13 @@
 package payroll
 
 import (
+	"context"
 	"math/big"
 	"testing"
 
 	"github.com/stretchr/testify/require"
+
+	privacyreservation "github.com/DELIGHT-LABS/clairveil/x/privacy/client/sdk/reservation"
 
 	privacytypes "github.com/DELIGHT-LABS/clairveil/x/privacy/types"
 )
@@ -104,6 +107,14 @@ func TestNoteAllocatorPreservesZeroDummyForLargerItems(t *testing.T) {
 	require.Len(t, items, 2)
 	require.Equal(t, []string{"two", "three"}, []string{items[0].InputNotes[0].NoteID, items[0].InputNotes[1].NoteID})
 	require.Equal(t, []string{"hundred", "zero"}, []string{items[1].InputNotes[0].NoteID, items[1].InputNotes[1].NoteID})
+
+	report, err := AnalyzeNotePreparation(NotePreparationInput{PayrollInput: input, TreasuryNotes: notes})
+	require.NoError(t, err)
+	require.Equal(t, 2, report.ReadyItems)
+	require.Zero(t, report.BlockedItems)
+	require.Empty(t, report.Recommendations)
+	require.Equal(t, []string{"two", "three"}, report.Items[0].SelectedNoteIDs)
+	require.Equal(t, []string{"hundred", "zero"}, report.Items[1].SelectedNoteIDs)
 }
 
 func TestNoteAllocatorBacktracksSmallFeasiblePayroll(t *testing.T) {
@@ -375,4 +386,27 @@ func TestPayrollIDsDoNotCollideAcrossDelimitedInputs(t *testing.T) {
 		operationID("company-a", "batch-a", "payroll", "item", 0),
 		operationID("company-b", "batch-a", "payroll", "item", 0),
 	)
+}
+
+func TestNoteAllocatorAndConfirmationRequireSameOwner(t *testing.T) {
+	input := testPayrollInput()
+	notes := []TreasuryNote{testTreasuryNote("large", "uclair", 100, false, ""), testTreasuryNote("zero", "uclair", 0, false, "")}
+	ctx := context.Background()
+	store := privacyreservation.NewMemoryStore()
+	service := Service{Reservation: privacyreservation.Service{Store: store}, Now: testNow}
+	plan, err := service.CreatePlan(ctx, input, notes)
+	require.NoError(t, err)
+
+	plan.Items[0].InputNotes[1].OwnerKeyID = "other-owner"
+	_, err = service.ConfirmPlan(ctx, *plan)
+	require.ErrorContains(t, err, "same owner_key_id")
+	reservations, err := store.ListReservations(ctx, privacyreservation.ReservationFilter{})
+	require.NoError(t, err)
+	require.Empty(t, reservations)
+
+	notes[1].OwnerKeyID = "other-owner"
+	_, err = (NoteAllocator{}).Allocate(input, notes)
+	require.ErrorIs(t, err, ErrInsufficientNotes)
+	_, err = newPayrollNoteAllocation(filterAvailableNotes(input.Denom, notes)).selectInputNotes(input.Items[0].Amount)
+	require.ErrorIs(t, err, ErrInsufficientNotes)
 }

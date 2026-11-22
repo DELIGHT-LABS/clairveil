@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -121,6 +122,23 @@ func (s FileArtifactStore) writeJSON(ctx context.Context, kind FileArtifactKind,
 	}
 	if err := tmp.Close(); err != nil {
 		return "", err
+	}
+	if plan, ok := value.(PayrollPlan); ok {
+		// Publish a complete file without replacing an artifact whose
+		// identity a concurrent writer may have claimed.
+		if err := os.Link(tmpPath, path); err == nil {
+			return path, nil
+		} else if !errors.Is(err, os.ErrExist) {
+			return "", err
+		}
+		existing, err := readFileArtifact[PayrollPlan](ctx, path, nil)
+		if err != nil {
+			return "", err
+		}
+		if plan.CompanyID != existing.CompanyID || plan.PayrollID != existing.PayrollID ||
+			plan.BatchID != existing.BatchID || plan.Attempt != existing.Attempt {
+			return "", fmt.Errorf("%w: artifact %q belongs to a different payroll plan", ErrInvalidPayrollInput, artifactID)
+		}
 	}
 	if err := os.Rename(tmpPath, path); err != nil {
 		return "", err

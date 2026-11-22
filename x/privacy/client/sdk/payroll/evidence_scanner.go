@@ -1,6 +1,7 @@
 package payroll
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -53,7 +54,8 @@ type EvidenceScanReport struct {
 }
 
 type EvidenceScanner struct {
-	Store privacyreservation.Store
+	Store      privacyreservation.Store
+	LookupKeys privacyreservation.NullifierLookupKeys
 }
 
 func (s EvidenceScanner) ScanTransferBatch(ctx context.Context, plan PayrollPlan, tx TxObservation, nullifiers []NullifierStatus) (*EvidenceScanReport, error) {
@@ -76,29 +78,65 @@ func (s EvidenceScanner) ScanTransferBatch(ctx context.Context, plan PayrollPlan
 		report.Warnings = append(report.Warnings, fmt.Sprintf("observed %d shielded_transfer events for %d payroll items", len(transferEvents), len(plan.Items)))
 	}
 
+	hasFailedTxEvidence := report.TxFailed && report.TxKnown
+	if len(transferEvents) == 0 && len(spentByNullifier) == 0 && !hasFailedTxEvidence {
+		return report, nil
+	}
+	stored, err := s.Store.ListReservations(ctx, privacyreservation.ReservationFilter{})
+	if err != nil {
+		return nil, err
+	}
+	reservationsByID := make(map[string]privacyreservation.NoteReservation, len(stored))
+	for _, reservation := range stored {
+		reservationsByID[reservation.ReservationID] = reservation
+	}
+
 	usedEvents := make(map[int]struct{}, len(transferEvents))
+	eventsHaveNullifiers := transferEventsHaveNullifierEvidence(transferEvents)
 	for itemIndex, item := range plan.Items {
-		attrs, hasEvent := transferEventAttributesForItem(item, itemIndex, transferEvents, usedEvents)
-		hasFailedTxEvidence := report.TxFailed && report.TxKnown
-		if !hasEvent {
-			if !hasFailedTxEvidence && !itemHasExplicitNullifierStatus(item, spentByNullifier) {
-				continue
-			}
-			attrs = map[string]string{}
-		}
+		reservations := make([]privacyreservation.NoteReservation, 0, len(item.InputNotes))
+		matchers := make([]func(string) bool, 0, len(item.InputNotes))
 		for _, note := range item.InputNotes {
 			reservationID := note.ReservationID
 			if reservationID == "" {
 				reservationID = ReservationIDForInputNote(item.OperationID, note.NoteID)
 			}
-			reservation, err := s.Store.GetReservation(ctx, reservationID)
-			if err != nil {
-				return nil, err
+			reservation, exists := reservationsByID[reservationID]
+			if !exists {
+				return nil, fmt.Errorf("reservation %s: %w", reservationID, privacyreservation.ErrReservationNotFound)
 			}
-			operation, err := s.Store.GetOperation(ctx, reservation.OperationID)
-			if err != nil {
-				return nil, err
+			if reservation.OperationID != item.OperationID {
+				return nil, fmt.Errorf("reservation %s does not belong to operation %s", reservationID, item.OperationID)
 			}
+			reservations = append(reservations, reservation)
+			if eventsHaveNullifiers || len(spentByNullifier) > 0 {
+				match, err := s.LookupKeys.Matcher(reservation)
+				if err != nil {
+					return nil, err
+				}
+				matchers = append(matchers, match)
+			}
+		}
+		attrs, hasEvent := transferEventAttributesForItem(itemIndex, transferEvents, usedEvents, eventsHaveNullifiers, matchers)
+		spent := make([]bool, len(reservations))
+		hasExplicitStatus := false
+		for i, match := range matchers {
+			if used, known := observedNullifierStatus(match, spentByNullifier); known {
+				hasExplicitStatus = true
+				spent[i] = used
+			} else {
+				spent[i] = matchesTransferNullifier(match, attrs)
+			}
+		}
+		if len(reservations) == 0 || (!hasEvent && !hasFailedTxEvidence && !hasExplicitStatus) {
+			continue
+		}
+		operation, err := s.Store.GetOperation(ctx, item.OperationID)
+		if err != nil {
+			return nil, err
+		}
+		for i := range reservations {
+			reservation := &reservations[i]
 			if !hasEvent && hasFailedTxEvidence && !reservationOrOperationTxMatchesObservation(reservation, operation, tx) {
 				continue
 			}
@@ -114,7 +152,7 @@ func (s EvidenceScanner) ScanTransferBatch(ctx context.Context, plan PayrollPlan
 				Denom:                    item.Denom,
 				BatchItemIndex:           itemIndex,
 				BatchItemIndexKnown:      true,
-				NullifierSpent:           reservationNullifierSpent(reservation, attrs, spentByNullifier),
+				NullifierSpent:           spent[i],
 				TxSucceeded:              report.TxSucceeded && hasEvent,
 				TxFailed:                 hasFailedTxEvidence,
 				TxKnown:                  report.TxKnown && (hasEvent || hasFailedTxEvidence),
@@ -131,14 +169,14 @@ func (s EvidenceScanner) ScanTransferBatch(ctx context.Context, plan PayrollPlan
 	return report, nil
 }
 
-func transferEventAttributesForItem(item PayrollPlanItem, fallbackIndex int, events []ChainEvent, usedEvents map[int]struct{}) (map[string]string, bool) {
-	if transferEventsHaveNullifierEvidence(events) {
+func transferEventAttributesForItem(fallbackIndex int, events []ChainEvent, usedEvents map[int]struct{}, eventsHaveNullifiers bool, matchers []func(string) bool) (map[string]string, bool) {
+	if eventsHaveNullifiers {
 		for eventIndex, event := range events {
 			if _, used := usedEvents[eventIndex]; used {
 				continue
 			}
 			attrs := eventAttributes(event)
-			if eventMatchesItemNullifiers(item, attrs) {
+			if eventMatchesItemNullifiers(matchers, attrs) {
 				usedEvents[eventIndex] = struct{}{}
 				return attrs, true
 			}
@@ -162,41 +200,26 @@ func transferEventsHaveNullifierEvidence(events []ChainEvent) bool {
 	return false
 }
 
-func eventMatchesItemNullifiers(item PayrollPlanItem, attrs map[string]string) bool {
-	eventNullifiers := map[string]struct{}{}
-	for _, key := range []string{privacytypes.AttributeKeyNullifier1, privacytypes.AttributeKeyNullifier2} {
-		if value := normalizeEvidenceHex(attrs[key]); value != "" {
-			eventNullifiers[value] = struct{}{}
-		}
-	}
-	if len(eventNullifiers) == 0 {
-		return false
-	}
-	required := 0
-	for _, note := range item.InputNotes {
-		lookup := normalizeEvidenceHex(note.NullifierLookupKey)
-		if lookup == "" {
-			continue
-		}
-		required++
-		if _, ok := eventNullifiers[lookup]; !ok {
+func eventMatchesItemNullifiers(matchers []func(string) bool, attrs map[string]string) bool {
+	for _, match := range matchers {
+		if !matchesTransferNullifier(match, attrs) {
 			return false
 		}
 	}
-	return required > 0
+	return len(matchers) > 0
 }
 
-func itemHasExplicitNullifierStatus(item PayrollPlanItem, spentByNullifier map[string]bool) bool {
-	for _, note := range item.InputNotes {
-		lookup := normalizeEvidenceHex(note.NullifierLookupKey)
-		if lookup == "" {
-			continue
-		}
-		if _, ok := spentByNullifier[lookup]; ok {
-			return true
+func matchesTransferNullifier(match func(string) bool, attrs map[string]string) bool {
+	return match(attrs[privacytypes.AttributeKeyNullifier1]) || match(attrs[privacytypes.AttributeKeyNullifier2])
+}
+
+func observedNullifierStatus(match func(string) bool, statuses map[string]bool) (used bool, known bool) {
+	for nullifier, spent := range statuses {
+		if match(nullifier) {
+			return spent, true
 		}
 	}
-	return false
+	return false, false
 }
 
 func reservationOrOperationTxMatchesObservation(reservation *privacyreservation.NoteReservation, operation *privacyreservation.PayrollOperation, tx TxObservation) bool {
@@ -214,25 +237,46 @@ func reservationOrOperationTxMatchesObservation(reservation *privacyreservation.
 }
 
 func ParseTxObservationJSON(bz []byte) (TxObservation, error) {
-	var direct TxObservation
-	if err := json.Unmarshal(bz, &direct); err == nil && (direct.TxHash != "" || direct.RawLog != "" || direct.Height != 0 || len(direct.Events) > 0) {
-		return normalizeTxObservation(direct), nil
+	if !json.Valid(bz) {
+		return TxObservation{}, fmt.Errorf("invalid transaction observation JSON")
 	}
-
+	decoder := json.NewDecoder(bytes.NewReader(bz))
+	decoder.UseNumber()
 	var raw map[string]any
-	if err := json.Unmarshal(bz, &raw); err != nil {
+	if err := decoder.Decode(&raw); err != nil {
 		return TxObservation{}, err
 	}
-	tx := TxObservation{}
 	source := raw
-	if txResponse, ok := raw["tx_response"].(map[string]any); ok {
-		source = txResponse
+	if response, exists := raw["tx_response"]; exists {
+		var ok bool
+		source, ok = response.(map[string]any)
+		if !ok {
+			return TxObservation{}, fmt.Errorf("tx_response must be a JSON object")
+		}
 	}
-	tx.TxHash = firstMapString(source, "txhash", "tx_hash", "hash")
-	tx.RawLog = firstMapString(source, "raw_log", "rawLog", "log")
-	tx.Height = firstMapInt64(source, "height")
-	tx.Code = uint32(firstMapInt64(source, "code"))
-	tx.Events = parseChainEvents(source["events"])
+	tx := TxObservation{
+		TxHash: firstMapString(source, "txhash", "tx_hash", "hash"),
+		RawLog: firstMapString(source, "raw_log", "rawLog", "log"),
+		Height: firstMapInt64(source, "height"),
+		Events: parseChainEvents(source["events"]),
+	}
+	// Cosmos and TxObservation omit their default success code.
+	if value, exists := source["code"]; exists {
+		var code string
+		switch typed := value.(type) {
+		case string:
+			code = strings.TrimSpace(typed)
+		case json.Number:
+			code = typed.String()
+		default:
+			return TxObservation{}, fmt.Errorf("transaction code must be a uint32")
+		}
+		parsed, err := strconv.ParseUint(code, 10, 32)
+		if err != nil {
+			return TxObservation{}, fmt.Errorf("invalid transaction code: %w", err)
+		}
+		tx.Code = uint32(parsed)
+	}
 	return normalizeTxObservation(tx), nil
 }
 
@@ -316,19 +360,6 @@ func nullifierStatusMap(statuses []NullifierStatus) map[string]bool {
 		out[nullifier] = status.Used
 	}
 	return out
-}
-
-func reservationNullifierSpent(reservation *privacyreservation.NoteReservation, attrs map[string]string, spentByNullifier map[string]bool) bool {
-	lookup := normalizeEvidenceHex(reservation.NullifierLookupKey)
-	if lookup != "" {
-		if spent, ok := spentByNullifier[lookup]; ok {
-			return spent
-		}
-		if lookup == normalizeEvidenceHex(attrs[privacytypes.AttributeKeyNullifier1]) || lookup == normalizeEvidenceHex(attrs[privacytypes.AttributeKeyNullifier2]) {
-			return true
-		}
-	}
-	return false
 }
 
 func normalizeEvidenceHex(value string) string {

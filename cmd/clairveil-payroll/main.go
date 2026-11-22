@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"crypto/sha256"
 	"encoding/json"
 	"errors"
 	"flag"
@@ -9,6 +10,7 @@ import (
 	"math/big"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"time"
 
@@ -41,14 +43,15 @@ type payrollItemFile struct {
 }
 
 type treasuryNoteFile struct {
-	NoteID               string `json:"note_id"`
-	OwnerKeyID           string `json:"owner_key_id"`
-	NullifierLookupKey   string `json:"nullifier_lookup_key"`
-	NullifierLookupKeyID string `json:"nullifier_lookup_key_id,omitempty"`
-	Denom                string `json:"denom"`
-	Amount               string `json:"amount"`
-	IsSpent              bool   `json:"is_spent,omitempty"`
-	ReservationID        string `json:"reservation_id,omitempty"`
+	NoteID                  string `json:"note_id"`
+	OwnerKeyID              string `json:"owner_key_id"`
+	NullifierLookupKey      string `json:"nullifier_lookup_key"`
+	NullifierLookupKeyID    string `json:"nullifier_lookup_key_id,omitempty"`
+	NullifierLookupKeyIsRaw bool   `json:"nullifier_lookup_key_is_raw,omitempty"`
+	Denom                   string `json:"denom"`
+	Amount                  string `json:"amount"`
+	IsSpent                 bool   `json:"is_spent,omitempty"`
+	ReservationID           string `json:"reservation_id,omitempty"`
 }
 
 type disclosurePolicyFile struct {
@@ -69,6 +72,7 @@ type validationReport struct {
 }
 
 type payrollExportReport struct {
+	StateMode   string                    `json:"state_mode,omitempty"`
 	GeneratedAt time.Time                 `json:"generated_at"`
 	PayrollID   string                    `json:"payroll_id"`
 	BatchID     string                    `json:"batch_id"`
@@ -141,6 +145,7 @@ type reconcileItemReport struct {
 }
 
 type stateStatusReport struct {
+	StateMode            string         `json:"state_mode"`
 	ReservationTotal     int            `json:"reservation_total"`
 	OperationTotal       int            `json:"operation_total"`
 	ReservationsByStatus map[string]int `json:"reservations_by_status"`
@@ -341,7 +346,7 @@ func runPrepareNotes(args []string) error {
 	}
 	if strings.TrimSpace(storeDir) != "" {
 		if strings.TrimSpace(artifactID) == "" {
-			artifactID = defaultPayrollArtifactID(input.PayrollInput)
+			artifactID = payrollArtifactLabel(report.CompanyID, report.PayrollID, report.BatchID, 0)
 		}
 		if _, err := (privacypayroll.FileArtifactStore{Dir: storeDir}).WriteNotePreparationReport(context.Background(), artifactID, *report); err != nil {
 			return err
@@ -377,7 +382,7 @@ func runPlan(args []string) error {
 	}
 	if strings.TrimSpace(storeDir) != "" {
 		if strings.TrimSpace(artifactID) == "" {
-			artifactID = defaultPayrollArtifactID(input.PayrollInput)
+			artifactID = defaultPayrollArtifactID(*plan)
 		}
 		if _, err := (privacypayroll.FileArtifactStore{Dir: storeDir}).WritePayrollPlan(context.Background(), artifactID, *plan); err != nil {
 			return err
@@ -390,9 +395,11 @@ func runRun(args []string) error {
 	flags := flag.NewFlagSet("run", flag.ContinueOnError)
 	var planPath string
 	var statePath string
+	var mode string
 	var outPath string
 	flags.StringVar(&planPath, "plan", "", "payroll plan JSON path")
 	flags.StringVar(&statePath, "state", "", "durable reservation state JSON path")
+	flags.StringVar(&mode, "mode", string(privacyreservation.PayrollStateLive), "payroll state mode: live|simulated")
 	flags.StringVar(&outPath, "out", "", "optional confirmed plan JSON path; stdout when empty")
 	if err := flags.Parse(args); err != nil {
 		return err
@@ -409,7 +416,14 @@ func runRun(args []string) error {
 		return err
 	}
 	ctx := context.Background()
-	if loaded, ok, err := loadConfirmedPlanFromState(ctx, store, *plan); err != nil {
+	if err := store.BindPayrollMode(ctx, privacyreservation.PayrollStateMode(mode)); err != nil {
+		return err
+	}
+	snapshot, err := store.Snapshot(ctx)
+	if err != nil {
+		return err
+	}
+	if loaded, ok, err := loadConfirmedPlanFromState(snapshot, *plan); err != nil {
 		return err
 	} else if ok {
 		return writeJSONOutput(outPath, loaded)
@@ -450,6 +464,7 @@ func runStatus(args []string) error {
 	if err != nil {
 		return err
 	}
+	markUnverifiedPaymentsForReview(plan)
 	report := privacypayroll.BuildPlanReport(*plan)
 	return writeJSONOutput(outPath, report)
 }
@@ -490,11 +505,13 @@ func runScanEvidence(args []string) error {
 	var txPath string
 	var nullifiersPath string
 	var outPath string
+	var lookupKeysPath string
 	var apply bool
 	flags.StringVar(&planPath, "plan", "", "payroll plan JSON path")
 	flags.StringVar(&statePath, "state", "", "durable reservation state JSON path")
 	flags.StringVar(&txPath, "tx-query", "", "clairveild query tx JSON path or TxObservation JSON path")
 	flags.StringVar(&nullifiersPath, "nullifiers", "", "optional nullifier status JSON path")
+	flags.StringVar(&lookupKeysPath, "nullifier-lookup-keys", "", "optional nullifier index keys JSON path")
 	flags.StringVar(&outPath, "out", "", "optional scan evidence report JSON path; stdout when empty")
 	flags.BoolVar(&apply, "apply", false, "also reconcile scanned evidence into the durable state")
 	if err := flags.Parse(args); err != nil {
@@ -515,11 +532,15 @@ func runScanEvidence(args []string) error {
 	if err != nil {
 		return err
 	}
+	lookupKeys, err := privacyreservation.ReadNullifierLookupKeys(lookupKeysPath)
+	if err != nil {
+		return err
+	}
 	store, err := privacyreservation.OpenDurableFileStore(statePath)
 	if err != nil {
 		return err
 	}
-	scanned, err := (privacypayroll.EvidenceScanner{Store: store}).ScanTransferBatch(context.Background(), *plan, tx, nullifiers)
+	scanned, err := (privacypayroll.EvidenceScanner{Store: store, LookupKeys: lookupKeys}).ScanTransferBatch(context.Background(), *plan, tx, nullifiers)
 	if err != nil {
 		return err
 	}
@@ -554,6 +575,7 @@ func runSettleTransferBatch(args []string) error {
 	var recipientBeforePath string
 	var recipientAfterPath string
 	var outPath string
+	var lookupKeysPath string
 	var leaseOwner string
 	var leaseTTL time.Duration
 	var itemStart int
@@ -563,6 +585,7 @@ func runSettleTransferBatch(args []string) error {
 	flags.StringVar(&txPath, "tx", "", "transfer-batch command JSON output path")
 	flags.StringVar(&recipientBeforePath, "recipient-before", "", "recipient list-notes JSON before transfer-batch")
 	flags.StringVar(&recipientAfterPath, "recipient-after", "", "recipient list-notes JSON after transfer-batch")
+	flags.StringVar(&lookupKeysPath, "nullifier-lookup-keys", "", "optional nullifier index keys JSON path")
 	flags.StringVar(&outPath, "out", "", "optional settle report JSON path; stdout when empty")
 	flags.StringVar(&leaseOwner, "lease-owner", "clairveil-payroll-live-settle", "reservation lease owner used while settling")
 	flags.DurationVar(&leaseTTL, "lease-ttl", time.Minute, "reservation lease ttl used while settling")
@@ -592,11 +615,21 @@ func runSettleTransferBatch(args []string) error {
 	if err := validateTransferBatchResult(items, txResult); err != nil {
 		return err
 	}
-	verifiedDeltas, err := verifyRecipientNoteDeltas(items, txResult.TxHash, recipientBeforePath, recipientAfterPath)
+	lookupKeys, err := privacyreservation.ReadNullifierLookupKeys(lookupKeysPath)
 	if err != nil {
 		return err
 	}
 	store, err := privacyreservation.OpenDurableFileStore(statePath)
+	if err != nil {
+		return err
+	}
+	ctx := context.Background()
+	for i, item := range items {
+		if err := validateSettlementNullifiers(ctx, store, lookupKeys, item, txResult.Items[i].Nullifiers, i); err != nil {
+			return err
+		}
+	}
+	verifiedDeltas, err := verifyRecipientNoteDeltas(items, txResult.TxHash, recipientBeforePath, recipientAfterPath)
 	if err != nil {
 		return err
 	}
@@ -609,7 +642,7 @@ func runSettleTransferBatch(args []string) error {
 	}
 	for relativeIndex, item := range items {
 		itemIndex := itemStart + relativeIndex
-		results, err := settleTransferBatchItem(context.Background(), service, item, relativeIndex, itemIndex, txResult, leaseOwner, leaseTTL)
+		results, err := settleTransferBatchItem(ctx, service, item, relativeIndex, itemIndex, txResult, leaseOwner, leaseTTL)
 		if err != nil {
 			return err
 		}
@@ -639,18 +672,37 @@ func runExportReport(args []string) error {
 	if err != nil {
 		return err
 	}
+	markUnverifiedPaymentsForReview(plan)
+	var stateMode string
 	if strings.TrimSpace(statePath) != "" {
 		store, err := privacyreservation.OpenDurableFileStore(statePath)
 		if err != nil {
 			return err
 		}
-		if statePlan, ok, err := loadConfirmedPlanFromState(context.Background(), store, *plan); err != nil {
+		snapshot, err := store.Snapshot(context.Background())
+		if err != nil {
+			return err
+		}
+		stateMode = payrollStateModeForReport(snapshot.PayrollMode)
+		if statePlan, ok, err := loadConfirmedPlanFromState(snapshot, *plan); err != nil {
 			return err
 		} else if ok {
 			plan = statePlan
 		}
 	}
-	return writeJSONOutput(outPath, buildPayrollExportReport(*plan, time.Now().UTC()))
+	report := buildPayrollExportReport(*plan, time.Now().UTC())
+	report.StateMode = stateMode
+	return writeJSONOutput(outPath, report)
+}
+
+func markUnverifiedPaymentsForReview(plan *privacypayroll.PayrollPlan) {
+	// A plan file can be a stale export. Only current state can confirm payment.
+	for i := range plan.Items {
+		if plan.Items[i].Status == privacypayroll.ItemStatusConfirmed {
+			plan.Items[i].Status = privacypayroll.ItemStatusManualReview
+			plan.Items[i].FailureReason = "payment confirmation requires reservation state"
+		}
+	}
 }
 
 func readPrepareNotesInput(path string) (privacypayroll.NotePreparationInput, error) {
@@ -866,40 +918,157 @@ func writeJSONOutput(path string, value any) error {
 	return privatefile.Write(path, bz)
 }
 
-func loadConfirmedPlanFromState(ctx context.Context, store privacyreservation.Store, plan privacypayroll.PayrollPlan) (*privacypayroll.PayrollPlan, bool, error) {
-	if len(plan.Items) == 0 {
-		return nil, false, nil
+func loadConfirmedPlanFromState(snapshot *privacyreservation.DurableFileStoreSnapshot, plan privacypayroll.PayrollPlan) (*privacypayroll.PayrollPlan, bool, error) {
+	operations := make(map[string]privacyreservation.PayrollOperation, len(snapshot.Operations))
+	for _, operation := range snapshot.Operations {
+		operations[operation.OperationID] = operation
 	}
-	confirmed := plan
-	confirmed.Status = privacypayroll.PlanStatusConfirmed
-	for itemIndex := range confirmed.Items {
-		item := &confirmed.Items[itemIndex]
-		if len(item.InputNotes) == 0 {
-			return nil, false, nil
+	inputs := make(map[string]map[string]privacyreservation.NoteReservation)
+	for _, reservation := range snapshot.Reservations {
+		if inputs[reservation.OperationID] == nil {
+			inputs[reservation.OperationID] = make(map[string]privacyreservation.NoteReservation)
 		}
-		itemStatus := privacypayroll.ItemStatusReserved
+		inputs[reservation.OperationID][reservation.ReservationID] = reservation
+	}
+
+	loaded := 0
+	for itemIndex := range plan.Items {
+		item := &plan.Items[itemIndex]
+		operation, exists := operations[item.OperationID]
+		reservations := inputs[item.OperationID]
+		if !exists && len(reservations) == 0 {
+			continue
+		}
+		if !exists || strings.TrimSpace(plan.CompanyID) != operation.CompanyID ||
+			strings.TrimSpace(plan.PayrollID) != operation.PayrollID || strings.TrimSpace(plan.BatchID) != operation.BatchID ||
+			!planItemMatchesOperation(*item, plan.Denom, itemIndex, operation) {
+			return nil, false, fmt.Errorf("payroll item %s does not match stored operation %s", item.ItemID, item.OperationID)
+		}
+		if len(item.InputNotes) == 0 || len(item.InputNotes) != len(reservations) {
+			return nil, false, fmt.Errorf("payroll item %s does not include all operation inputs", item.ItemID)
+		}
+		allSpent := true
+		anySpent := false
+		unknownInput := false
+		itemStatus := privacypayroll.ItemStatusPlanned
 		for noteIndex := range item.InputNotes {
 			note := &item.InputNotes[noteIndex]
 			reservationID := note.ReservationID
 			if reservationID == "" {
-				reservationID = privacypayroll.ReservationIDForInputNote(item.OperationID, note.NoteID)
+				reservationID = privacypayroll.ReservationIDForInputNote(item.OperationID, strings.TrimSpace(note.NoteID))
 			}
-			reservation, err := store.GetReservation(ctx, reservationID)
-			if err != nil {
-				if errors.Is(err, privacyreservation.ErrReservationNotFound) {
-					return nil, false, nil
-				}
-				return nil, false, err
+			reservation, exists := reservations[reservationID]
+			if !exists || reservation.NoteID != strings.TrimSpace(note.NoteID) ||
+				reservation.OwnerKeyID != strings.TrimSpace(note.OwnerKeyID) ||
+				reservation.NullifierLookupKey != strings.TrimSpace(note.NullifierLookupKey) ||
+				reservation.NullifierLookupKeyID != strings.TrimSpace(note.NullifierLookupKeyID) {
+				return nil, false, fmt.Errorf("payroll item %s does not match stored input %s", item.ItemID, reservationID)
 			}
-			if reservation.OperationID != item.OperationID {
-				return nil, false, fmt.Errorf("reservation %s belongs to operation %s, not %s", reservationID, reservation.OperationID, item.OperationID)
-			}
+			delete(reservations, reservationID)
 			note.ReservationID = reservation.ReservationID
+			spent := reservation.Status == privacyreservation.StatusConfirmedSpent
+			allSpent = allSpent && spent
+			anySpent = anySpent || spent
+			unknownInput = unknownInput || reservation.Status == privacyreservation.StatusUnknown
 			itemStatus = mergeItemStatus(itemStatus, itemStatusFromReservation(reservation.Status))
 		}
+		item.FailureReason = ""
+		switch operation.Status {
+		case privacyreservation.OperationStatusSucceeded:
+			switch {
+			case allSpent && !hasStoredPaymentEvidence(operation):
+				itemStatus = privacypayroll.ItemStatusManualReview
+				item.FailureReason = "stored operation is missing payment evidence"
+			case allSpent && operation.ExpectedEmployeeIDHash == "":
+				itemStatus = privacypayroll.ItemStatusManualReview
+				item.FailureReason = "stored operation does not bind the employee"
+			case allSpent:
+				itemStatus = privacypayroll.ItemStatusConfirmed
+			default:
+				if itemStatus != privacypayroll.ItemStatusSubmitted {
+					itemStatus = privacypayroll.ItemStatusManualReview
+				}
+				item.FailureReason = "operation has unreconciled inputs"
+			}
+		case privacyreservation.OperationStatusConflictSpent, privacyreservation.OperationStatusManualReview:
+			itemStatus = privacypayroll.ItemStatusManualReview
+			item.FailureReason = string(operation.Status)
+		case privacyreservation.OperationStatusFailed:
+			itemStatus = mergeItemStatus(itemStatus, privacypayroll.ItemStatusFailed)
+		case privacyreservation.OperationStatusReplanRequired:
+			itemStatus = mergeItemStatus(itemStatus, privacypayroll.ItemStatusReplanRequired)
+		case privacyreservation.OperationStatusUnknown:
+			itemStatus = mergeItemStatus(itemStatus, privacypayroll.ItemStatusSubmitted)
+			item.FailureReason = "transaction outcome unknown"
+		}
+		if snapshot.PayrollMode == "" && (anySpent || operation.Status == privacyreservation.OperationStatusSucceeded) {
+			itemStatus = privacypayroll.ItemStatusManualReview
+			item.FailureReason = "unclassified payroll state requires payment verification"
+		}
+		if unknownInput && item.FailureReason == "" {
+			item.FailureReason = "input transaction outcome unknown"
+		}
+		if strings.TrimSpace(item.Denom) == "" {
+			item.Denom = strings.TrimSpace(plan.Denom)
+		}
 		item.Status = itemStatus
+		loaded++
 	}
-	return &confirmed, true, nil
+	if loaded == 0 {
+		return nil, false, nil
+	}
+	if loaded != len(plan.Items) {
+		return nil, false, fmt.Errorf("payroll state contains only %d of %d plan operations", loaded, len(plan.Items))
+	}
+	plan.Status = privacypayroll.PlanStatusConfirmed
+	return &plan, true, nil
+}
+
+func hasStoredPaymentEvidence(operation privacyreservation.PayrollOperation) bool {
+	return strings.TrimSpace(operation.ExpectedOutputCommitment) != "" &&
+		(strings.TrimSpace(operation.ExpectedAuditDisclosureDigest) != "" || strings.TrimSpace(operation.ExpectedDisclosureDigest) != "") &&
+		(strings.TrimSpace(operation.TxHash) != "" || strings.TrimSpace(operation.TxBytesHash) != "" || strings.TrimSpace(operation.SignDocHash) != "")
+}
+
+func planItemMatchesOperation(item privacypayroll.PayrollPlanItem, planDenom string, itemIndex int, operation privacyreservation.PayrollOperation) bool {
+	denom := strings.TrimSpace(item.Denom)
+	if denom == "" {
+		denom = strings.TrimSpace(planDenom)
+	}
+	recipient := strings.TrimSpace(item.RecipientAddress)
+	if operation.ExpectedEmployeeIDHash != "" &&
+		privacypayroll.HashEmployeeID(strings.TrimSpace(item.EmployeeID)) != operation.ExpectedEmployeeIDHash {
+		return false
+	}
+	if item.Amount == nil || item.Amount.Sign() <= 0 || denom == "" || recipient == "" ||
+		strings.TrimSpace(item.CompanyID) != operation.CompanyID || strings.TrimSpace(item.PayrollID) != operation.PayrollID ||
+		strings.TrimSpace(item.BatchID) != operation.BatchID || strings.TrimSpace(item.ChunkID) != operation.ChunkID ||
+		strings.TrimSpace(item.ItemID) != operation.ItemID || denom != operation.ExpectedDenom ||
+		privacypayroll.HashRecipient(recipient) != operation.ExpectedRecipientHash ||
+		privacypayroll.HashAmount(denom, item.Amount) != operation.ExpectedAmountHash ||
+		(operation.BatchItemIndexKnown && itemIndex != operation.BatchItemIndex) {
+		return false
+	}
+	// Proof preparation can supply expectations omitted from the original plan.
+	auditDigest := strings.TrimSpace(item.DisclosurePolicy.ExpectedAuditDisclosureDigest)
+	if auditDigest == "" {
+		auditDigest = strings.TrimSpace(item.ExpectedDisclosureDigest)
+	}
+	storedAuditDigest := operation.ExpectedAuditDisclosureDigest
+	if storedAuditDigest == "" {
+		storedAuditDigest = operation.ExpectedDisclosureDigest
+	}
+	for _, pair := range [][2]string{
+		{item.ExpectedOutputCommitment, operation.ExpectedOutputCommitment},
+		{auditDigest, storedAuditDigest},
+		{item.DisclosurePolicy.ExpectedUserDisclosureDigest, operation.ExpectedUserDisclosureDigest},
+		{item.DisclosurePolicy.ExpectedSelfViewDisclosureDigest, operation.ExpectedSelfViewDisclosureDigest},
+	} {
+		if expected := strings.TrimSpace(pair[0]); expected != "" && expected != pair[1] {
+			return false
+		}
+	}
+	return true
 }
 
 func mergeItemStatus(left privacypayroll.ItemStatus, right privacypayroll.ItemStatus) privacypayroll.ItemStatus {
@@ -915,8 +1084,6 @@ func itemStatusRank(status privacypayroll.ItemStatus) int {
 		return 90
 	case privacypayroll.ItemStatusFailed, privacypayroll.ItemStatusReplanRequired:
 		return 80
-	case privacypayroll.ItemStatusConfirmed:
-		return 70
 	case privacypayroll.ItemStatusSubmitted:
 		return 60
 	case privacypayroll.ItemStatusProofReady:
@@ -938,10 +1105,8 @@ func itemStatusFromReservation(status privacyreservation.ReservationStatus) priv
 		return privacypayroll.ItemStatusProving
 	case privacyreservation.StatusProofReady:
 		return privacypayroll.ItemStatusProofReady
-	case privacyreservation.StatusSubmitted, privacyreservation.StatusUnknown:
+	case privacyreservation.StatusSubmitted, privacyreservation.StatusUnknown, privacyreservation.StatusConfirmedSpent:
 		return privacypayroll.ItemStatusSubmitted
-	case privacyreservation.StatusConfirmedSpent:
-		return privacypayroll.ItemStatusConfirmed
 	case privacyreservation.StatusFailed:
 		return privacypayroll.ItemStatusFailed
 	case privacyreservation.StatusReplanRequired:
@@ -953,12 +1118,20 @@ func itemStatusFromReservation(status privacyreservation.ReservationStatus) priv
 	}
 }
 
+func payrollStateModeForReport(mode privacyreservation.PayrollStateMode) string {
+	if mode == "" {
+		return "unclassified"
+	}
+	return string(mode)
+}
+
 func buildStateStatusReport(ctx context.Context, store *privacyreservation.DurableFileStore) (*stateStatusReport, error) {
 	snapshot, err := store.Snapshot(ctx)
 	if err != nil {
 		return nil, err
 	}
 	report := &stateStatusReport{
+		StateMode:            payrollStateModeForReport(snapshot.PayrollMode),
 		ReservationTotal:     len(snapshot.Reservations),
 		OperationTotal:       len(snapshot.Operations),
 		ReservationsByStatus: make(map[string]int),
@@ -992,12 +1165,13 @@ func treasuryNotesFromListNotes(notes listNotesFile, denom string, ownerKeyID st
 			noteID = fmt.Sprintf("scan-%03d", note.Index)
 		}
 		out = append(out, treasuryNoteFile{
-			NoteID:               noteID,
-			OwnerKeyID:           strings.TrimSpace(ownerKeyID),
-			NullifierLookupKey:   lookupKey,
-			NullifierLookupKeyID: strings.TrimSpace(lookupKeyID),
-			Denom:                strings.TrimSpace(denom),
-			Amount:               amount,
+			NoteID:                  noteID,
+			OwnerKeyID:              strings.TrimSpace(ownerKeyID),
+			NullifierLookupKey:      lookupKey,
+			NullifierLookupKeyID:    strings.TrimSpace(lookupKeyID),
+			NullifierLookupKeyIsRaw: true,
+			Denom:                   strings.TrimSpace(denom),
+			Amount:                  amount,
 		})
 	}
 	return out
@@ -1014,7 +1188,7 @@ func selectPlanItemsForSettlement(plan privacypayroll.PayrollPlan, itemStart int
 		return nil, fmt.Errorf("-item-start %d exceeds payroll item count %d", itemStart, len(plan.Items))
 	}
 	itemEnd := len(plan.Items)
-	if itemLimit > 0 && itemStart+itemLimit < itemEnd {
+	if itemLimit > 0 && itemLimit < itemEnd-itemStart {
 		itemEnd = itemStart + itemLimit
 	}
 	if itemStart == itemEnd {
@@ -1299,38 +1473,43 @@ func validateTransferBatchItemEvidence(item privacypayroll.PayrollPlanItem, txIt
 	if strings.TrimSpace(txItem.AuditDisclosureDigest) == "" {
 		return fmt.Errorf("transfer-batch item %d is missing audit_disclosure_digest evidence", txItemIndex)
 	}
-	nullifiers := settlementNullifierSet(txItem.Nullifiers)
-	if len(nullifiers) == 0 {
+	if !hasSettlementNullifier(txItem.Nullifiers) {
 		return fmt.Errorf("transfer-batch item %d is missing nullifier evidence", txItemIndex)
 	}
+	return nil
+}
+
+func validateSettlementNullifiers(ctx context.Context, store privacyreservation.Store, keys privacyreservation.NullifierLookupKeys, item privacypayroll.PayrollPlanItem, observed []string, txItemIndex int) error {
 	for _, note := range item.InputNotes {
-		lookup := normalizeSettlementEvidenceHex(note.NullifierLookupKey)
-		if lookup == "" {
-			return fmt.Errorf("payroll item %s input note %s has no nullifier lookup key", item.ItemID, note.NoteID)
+		reservationID := note.ReservationID
+		if reservationID == "" {
+			reservationID = privacypayroll.ReservationIDForInputNote(item.OperationID, note.NoteID)
 		}
-		if _, ok := nullifiers[lookup]; !ok {
-			return fmt.Errorf("transfer-batch item %d missing nullifier evidence for reservation %s", txItemIndex, note.ReservationID)
+		reservation, err := store.GetReservation(ctx, reservationID)
+		if err != nil {
+			return err
+		}
+		if reservation.OperationID != item.OperationID || reservation.NoteID != note.NoteID {
+			return fmt.Errorf("reservation %s does not match operation %s input note %s", reservationID, item.OperationID, note.NoteID)
+		}
+		match, err := keys.Matcher(*reservation)
+		if err != nil {
+			return err
+		}
+		if !slices.ContainsFunc(observed, match) {
+			return fmt.Errorf("transfer-batch item %d missing nullifier evidence for reservation %s", txItemIndex, reservationID)
 		}
 	}
 	return nil
 }
 
-func settlementNullifierSet(values []string) map[string]struct{} {
-	out := make(map[string]struct{}, len(values))
+func hasSettlementNullifier(values []string) bool {
 	for _, value := range values {
-		normalized := normalizeSettlementEvidenceHex(value)
-		if normalized == "" {
-			continue
+		if strings.TrimPrefix(strings.ToLower(strings.TrimSpace(value)), "0x") != "" {
+			return true
 		}
-		out[normalized] = struct{}{}
 	}
-	return out
-}
-
-func normalizeSettlementEvidenceHex(value string) string {
-	value = strings.TrimSpace(strings.ToLower(value))
-	value = strings.TrimPrefix(value, "0x")
-	return value
+	return false
 }
 
 func rollbackProvingRefs(ctx context.Context, service privacyreservation.Service, refs []privacyreservation.SubmittedReservationRef) error {
@@ -1400,10 +1579,23 @@ func buildPayrollExportReport(plan privacypayroll.PayrollPlan, now time.Time) pa
 	}
 }
 
-func defaultPayrollArtifactID(input privacypayroll.PayrollInput) string {
+func defaultPayrollArtifactID(plan privacypayroll.PayrollPlan) string {
+	digest := sha256.New()
+	for _, value := range []string{plan.CompanyID, plan.PayrollID, plan.BatchID} {
+		fmt.Fprintf(digest, "%d:%s", len(value), value)
+	}
+	fmt.Fprintf(digest, ":%d", plan.Attempt)
+	return fmt.Sprintf("%s.%x", payrollArtifactLabel(plan.CompanyID, plan.PayrollID, plan.BatchID, 48), digest.Sum(nil))
+}
+
+func payrollArtifactLabel(companyID, payrollID, batchID string, componentLimit int) string {
 	parts := make([]string, 0, 3)
-	for _, value := range []string{input.CompanyID, input.PayrollID, input.BatchID} {
-		if part := artifactIDComponent(value); part != "" {
+	for _, value := range []string{companyID, payrollID, batchID} {
+		part := artifactIDComponent(value)
+		if componentLimit > 0 && len(part) > componentLimit {
+			part = part[:componentLimit]
+		}
+		if part != "" {
 			parts = append(parts, part)
 		}
 	}
@@ -1502,14 +1694,15 @@ func (n treasuryNoteFile) toSDK() (privacypayroll.TreasuryNote, error) {
 		return privacypayroll.TreasuryNote{}, err
 	}
 	return privacypayroll.TreasuryNote{
-		NoteID:               n.NoteID,
-		OwnerKeyID:           n.OwnerKeyID,
-		NullifierLookupKey:   n.NullifierLookupKey,
-		NullifierLookupKeyID: n.NullifierLookupKeyID,
-		Denom:                n.Denom,
-		Amount:               amount,
-		IsSpent:              n.IsSpent,
-		ReservationID:        n.ReservationID,
+		NoteID:                  n.NoteID,
+		OwnerKeyID:              n.OwnerKeyID,
+		NullifierLookupKey:      n.NullifierLookupKey,
+		NullifierLookupKeyID:    n.NullifierLookupKeyID,
+		NullifierLookupKeyIsRaw: n.NullifierLookupKeyIsRaw,
+		Denom:                   n.Denom,
+		Amount:                  amount,
+		IsSpent:                 n.IsSpent,
+		ReservationID:           n.ReservationID,
 	}, nil
 }
 

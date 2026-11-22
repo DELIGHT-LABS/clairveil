@@ -26,14 +26,14 @@ The script runs:
 validate
 prepare-notes
 plan
-run
+run -mode simulated
 status
-clairveil-payrolld -once
+clairveil-payrolld -mode simulated -once
 status
 export-report -state
 ```
 
-This demo uses `clairveil-payrolld` in its default `simulated` mode. In this mode it does not generate live proofs or broadcast chain transactions. It simulates proof-ready, submitted, and reconciled transitions against the durable reservation state.
+This demo uses `clairveil-payrolld` in its explicit `simulated` mode on a separate state file. In this mode it does not generate live proofs or broadcast chain transactions. It simulates proof-ready, submitted, and reconciled transitions against the durable reservation state.
 
 `clairveil-payrolld` also has a `live` mode for the long-running scheduler surface. The CLI reference live mode reconciles submitted/unknown operations from tx evidence files; production proof generation and broadcast are connected through the SDK live executor or an external worker.
 
@@ -47,7 +47,7 @@ Default outputs are written under `tmp/reference-payroll-demo/`.
 | `note-preparation.json` | note preparation status and operation hints |
 | `plan.json` | draft payroll plan |
 | `confirmed-plan.json` | plan with confirmed reservations |
-| `reservation-state.json` | durable reservation/operation state |
+| `simulated-reservation-state.json` | durable reservation/operation state |
 | `payrolld-report.json` | simulated daemon tick report |
 | `status-after-daemon.json` | state summary after daemon execution |
 | `final-report.json` | final item-level payroll report |
@@ -60,6 +60,7 @@ status-after-daemon.json:
   operations_by_status.Succeeded = all operations
 
 final-report.json:
+  state_mode = simulated
   status = Confirmed
 ```
 

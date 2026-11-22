@@ -113,8 +113,23 @@ func AnalyzeNotePreparation(input NotePreparationInput) (*NotePreparationReport,
 		report.TotalPayrollAmount.Add(report.TotalPayrollAmount, item.Amount)
 	}
 
-	remaining := cloneTreasuryNotes(available)
-	allocation := newNoteAllocationState(remaining)
+	allocated, err := allocatePayrollInputNotes(payrollInput.Items, available, payrollItemAllocationOrder(payrollInput.Items))
+	if err == nil {
+		for i, item := range payrollInput.Items {
+			report.Items[i] = NotePreparationItemReport{
+				ItemID:          item.ItemID,
+				EmployeeID:      item.EmployeeID,
+				Amount:          cloneBigInt(item.Amount),
+				Ready:           true,
+				SelectedNoteIDs: noteIDs(allocated[i]),
+			}
+		}
+		report.ReadyItems = len(payrollInput.Items)
+		report.EstimatedMessageChunks = estimatePreparationMessageChunks(report.ReadyItems, input.Policy.MaxMessagesPerTx)
+		return report, nil
+	}
+
+	allocation := newPayrollNoteAllocation(available)
 	for i, item := range payrollInput.Items {
 		itemReport := NotePreparationItemReport{
 			ItemID:     item.ItemID,

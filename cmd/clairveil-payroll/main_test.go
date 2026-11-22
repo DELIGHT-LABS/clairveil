@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"math"
 	"math/big"
 	"os"
 	"path/filepath"
@@ -163,7 +164,11 @@ func TestPlanCommandCanWriteFileArtifactStore(t *testing.T) {
 	require.NoError(t, runPlan([]string{"-input", inputPath, "-out", outPath, "-store-dir", storeDir}))
 
 	store := privacypayroll.FileArtifactStore{Dir: storeDir}
-	plan, err := store.ReadPayrollPlan(context.Background(), "company-a.payroll-a.batch-a")
+	planFiles, err := filepath.Glob(filepath.Join(storeDir, "plans", "company-a.payroll-a.batch-a.*.json"))
+	require.NoError(t, err)
+	require.Len(t, planFiles, 1)
+	artifactID := strings.TrimSuffix(filepath.Base(planFiles[0]), ".json")
+	plan, err := store.ReadPayrollPlan(context.Background(), artifactID)
 	require.NoError(t, err)
 	require.Equal(t, "payroll-a", plan.PayrollID)
 	require.Len(t, plan.Items, 1)
@@ -247,12 +252,72 @@ func TestRunStatusAndReconcileCommandsUseDurableState(t *testing.T) {
 	require.Equal(t, privacyreservation.StatusConfirmedSpent, report.Results[0].ReservationStatus)
 	require.Equal(t, privacyreservation.OperationStatusSucceeded, report.Results[0].OperationStatus)
 
-	require.NoError(t, runExportReport([]string{"-plan", planPath, "-state", statePath, "-out", exportPath}))
+	assertExportStatus := func(status privacypayroll.ItemStatus) {
+		t.Helper()
+		require.NoError(t, runExportReport([]string{"-plan", planPath, "-state", statePath, "-out", exportPath}))
+		exportBytes, err := os.ReadFile(exportPath)
+		require.NoError(t, err)
+		var exported payrollExportReport
+		require.NoError(t, json.Unmarshal(exportBytes, &exported))
+		require.Equal(t, status, exported.Items[0].Status)
+	}
+	assertExportStatus(privacypayroll.ItemStatusSubmitted)
+
+	// A sibling's conflicting evidence must keep the payment under review.
+	second := evidence.Evidence[0]
+	second.ReservationID = confirmed.Items[0].InputNotes[1].ReservationID
+	second.OutputCommitment = "different-commitment"
+	writeJSONForTest(t, evidencePath, reconcileEvidenceFile{Evidence: []reconcileEvidenceItemFile{second}})
+	require.NoError(t, runReconcile([]string{"-state", statePath, "-evidence", evidencePath, "-out", reconcilePath}))
+	assertExportStatus(privacypayroll.ItemStatusManualReview)
+
+	second.OutputCommitment = evidence.Evidence[0].OutputCommitment
+	writeJSONForTest(t, evidencePath, reconcileEvidenceFile{Evidence: []reconcileEvidenceItemFile{second}})
+	require.NoError(t, runReconcile([]string{"-state", statePath, "-evidence", evidencePath, "-out", reconcilePath}))
+	assertExportStatus(privacypayroll.ItemStatusConfirmed)
+
+	originalEmployee := confirmed.Items[0].EmployeeID
+	confirmed.Items[0].EmployeeID = "different-employee"
+	writeJSONForTest(t, confirmedPath, confirmed)
+	require.ErrorContains(t, runExportReport([]string{"-plan", confirmedPath, "-state", statePath, "-out", exportPath}), "does not match stored operation")
+	require.ErrorContains(t, runRun([]string{"-plan", confirmedPath, "-state", statePath, "-out", exportPath}), "does not match stored operation")
+	confirmed.Items[0].EmployeeID = originalEmployee
+
+	// Report the original amount only when it matches the stored evidence.
+	confirmed.Items[0].Amount = big.NewInt(71)
+	writeJSONForTest(t, confirmedPath, confirmed)
+	require.ErrorContains(t, runExportReport([]string{"-plan", confirmedPath, "-state", statePath, "-out", exportPath}), "does not match stored operation")
+	require.ErrorContains(t, runRun([]string{"-plan", confirmedPath, "-state", statePath, "-out", exportPath}), "does not match stored operation")
+
+	confirmed.Items[0].Amount = big.NewInt(70)
+	confirmed.Items[0].InputNotes = confirmed.Items[0].InputNotes[:1]
+	writeJSONForTest(t, confirmedPath, confirmed)
+	require.ErrorContains(t, runExportReport([]string{"-plan", confirmedPath, "-state", statePath, "-out", exportPath}), "does not include all operation inputs")
+
+	store, err := privacyreservation.OpenDurableFileStore(statePath)
+	require.NoError(t, err)
+	snapshot, err := store.Snapshot(context.Background())
+	require.NoError(t, err)
+
+	// Live state written without the employee binding cannot confirm attribution.
+	employeeHash := snapshot.Operations[0].ExpectedEmployeeIDHash
+	require.NotEmpty(t, employeeHash)
+	snapshot.Operations[0].ExpectedEmployeeIDHash = ""
+	writeJSONForTest(t, statePath, snapshot)
+	assertExportStatus(privacypayroll.ItemStatusManualReview)
+
+	// A legacy file cannot confirm payment even when it has all evidence fields.
+	snapshot.Operations[0].ExpectedEmployeeIDHash = employeeHash
+	snapshot.PayrollMode = ""
+	writeJSONForTest(t, statePath, snapshot)
+	assertExportStatus(privacypayroll.ItemStatusManualReview)
 	exportBytes, err := os.ReadFile(exportPath)
 	require.NoError(t, err)
 	var exported payrollExportReport
 	require.NoError(t, json.Unmarshal(exportBytes, &exported))
-	require.Equal(t, privacypayroll.ItemStatusConfirmed, exported.Items[0].Status)
+	require.Equal(t, "unclassified", exported.StateMode)
+	require.Zero(t, exported.Summary.ConfirmedItems)
+	require.ErrorContains(t, runRun([]string{"-plan", planPath, "-state", statePath, "-out", exportPath}), "unclassified payroll state")
 }
 
 func TestScanEvidenceCommandAppliesTxObservation(t *testing.T) {
@@ -352,6 +417,22 @@ func TestSelectPlanItemsForSettlementSupportsChunkRanges(t *testing.T) {
 	require.NoError(t, err)
 }
 
+func TestSelectPlanItemsForSettlementClampsLargeLimit(t *testing.T) {
+	items := []privacypayroll.PayrollPlanItem{{ItemID: "first"}, {ItemID: "last"}}
+	selected, err := selectPlanItemsForSettlement(privacypayroll.PayrollPlan{Items: items}, 1, math.MaxInt)
+	require.NoError(t, err)
+	require.Equal(t, items[1:], selected)
+}
+
+func TestDefaultPayrollArtifactIDUsesOriginalPlanIdentity(t *testing.T) {
+	first := privacypayroll.PayrollPlan{CompanyID: "a.b", PayrollID: "c", BatchID: "d"}
+	second := privacypayroll.PayrollPlan{CompanyID: "a", PayrollID: "b.c", BatchID: "d"}
+	require.NotEqual(t, defaultPayrollArtifactID(first), defaultPayrollArtifactID(second))
+	first.CompanyID, second.CompanyID = "급여", "회사"
+	first.PayrollID = second.PayrollID
+	require.NotEqual(t, defaultPayrollArtifactID(first), defaultPayrollArtifactID(second))
+}
+
 func TestValidateSettlementRecipientScopeRejectsMixedRecipients(t *testing.T) {
 	items := []privacypayroll.PayrollPlanItem{
 		{RecipientAddress: testPayrollRecipientAddress()},
@@ -389,6 +470,12 @@ func TestSettleTransferBatchRequiresRecipientDeltaEvidence(t *testing.T) {
 }
 
 func TestSettleTransferBatchCommandConfirmsDurableState(t *testing.T) {
+	t.Run("raw", func(t *testing.T) { testSettleTransferBatchCommandConfirmsDurableState(t, false) })
+	t.Run("keyed", func(t *testing.T) { testSettleTransferBatchCommandConfirmsDurableState(t, true) })
+}
+
+func testSettleTransferBatchCommandConfirmsDurableState(t *testing.T, keyed bool) {
+	t.Helper()
 	dir := t.TempDir()
 	inputPath := filepath.Join(dir, "payroll.json")
 	planPath := filepath.Join(dir, "plan.json")
@@ -401,6 +488,21 @@ func TestSettleTransferBatchCommandConfirmsDurableState(t *testing.T) {
 	exportPath := filepath.Join(dir, "export.json")
 	payload := validPrepareNotesPayload()
 	payload.TreasuryNotes[0].Amount = "70"
+	var raw []string
+	var lookupFlag []string
+	if keyed {
+		raw = []string{"1234", "abcd"}
+		key := []byte("fixture-index-key")
+		for i := range payload.TreasuryNotes {
+			lookup, err := privacyreservation.NullifierLookupKeyFromHex(key, raw[i])
+			require.NoError(t, err)
+			payload.TreasuryNotes[i].NullifierLookupKey = lookup
+			payload.TreasuryNotes[i].NullifierLookupKeyID = "v1"
+		}
+		keysPath := filepath.Join(dir, "lookup-keys.json")
+		writeJSONForTest(t, keysPath, privacyreservation.NullifierLookupKeys{IndexKeys: map[string][]byte{"v1": key}})
+		lookupFlag = []string{"-nullifier-lookup-keys", keysPath}
+	}
 	writePayrollInput(t, inputPath, payload)
 	require.NoError(t, runPlan([]string{"-input", inputPath, "-out", planPath}))
 	require.NoError(t, runRun([]string{"-plan", planPath, "-state", statePath, "-out", confirmedPath}))
@@ -409,18 +511,22 @@ func TestSettleTransferBatchCommandConfirmsDurableState(t *testing.T) {
 	var confirmed privacypayroll.PayrollPlan
 	require.NoError(t, json.Unmarshal(confirmedBytes, &confirmed))
 
-	writeJSONForTest(t, txPath, settlementTxResultForItem("LIVE_TX_HASH", confirmed.Items[0], "settle-commitment", "settle-audit"))
+	tx := settlementTxResultForItem("LIVE_TX_HASH", confirmed.Items[0], "settle-commitment", "settle-audit")
+	if keyed {
+		tx.Items[0].Nullifiers = raw
+	}
+	writeJSONForTest(t, txPath, tx)
 	writeJSONForTest(t, beforePath, listNotesFile{Notes: []listNotesFileNote{}})
 	writeJSONForTest(t, afterPath, listNotesFile{Notes: []listNotesFileNote{{Index: 1, Status: "spendable", Amount: "70", Nullifier: "recipient-note", TxHash: "live_tx_hash"}}})
 
-	require.NoError(t, runSettleTransferBatch([]string{
+	require.NoError(t, runSettleTransferBatch(append([]string{
 		"-plan", planPath,
 		"-state", statePath,
 		"-tx", txPath,
 		"-recipient-before", beforePath,
 		"-recipient-after", afterPath,
 		"-out", settlePath,
-	}))
+	}, lookupFlag...)))
 	settleBytes, err := os.ReadFile(settlePath)
 	require.NoError(t, err)
 	var settle settleTransferBatchReport
@@ -437,14 +543,14 @@ func TestSettleTransferBatchCommandConfirmsDurableState(t *testing.T) {
 	require.Equal(t, privacypayroll.PlanStatusConfirmed, exported.Status)
 	require.Equal(t, privacypayroll.ItemStatusConfirmed, exported.Items[0].Status)
 
-	require.NoError(t, runSettleTransferBatch([]string{
+	require.NoError(t, runSettleTransferBatch(append([]string{
 		"-plan", planPath,
 		"-state", statePath,
 		"-tx", txPath,
 		"-recipient-before", beforePath,
 		"-recipient-after", afterPath,
 		"-out", settlePath,
-	}))
+	}, lookupFlag...)))
 	settleBytes, err = os.ReadFile(settlePath)
 	require.NoError(t, err)
 	require.NoError(t, json.Unmarshal(settleBytes, &settle))

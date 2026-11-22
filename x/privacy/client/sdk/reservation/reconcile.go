@@ -182,16 +182,11 @@ func (s Service) reconcileReservationOperation(ctx context.Context, reservation 
 
 	now := s.now()
 	var operationUpdate *PayrollOperation
-	nextOperationStatus := operationStatus
 	if operation != nil {
-		if IsTerminalOperationStatus(operation.Status) && operation.Status != operationStatus {
-			nextOperationStatus = operation.Status
-		} else {
-			updated := *operation
-			updated.Status = operationStatus
-			updated.UpdatedAt = now
-			operationUpdate = &updated
-		}
+		updated := *operation
+		updated.Status = operationStatus
+		updated.UpdatedAt = now
+		operationUpdate = &updated
 	}
 	updatedReservation, updatedOperation, err := s.Store.CompareAndSetReservationStatusWithOperation(ctx, reservation.ReservationID, reservation.Status, reservationStatus, operationUpdate, now)
 	if err != nil {
@@ -200,11 +195,11 @@ func (s Service) reconcileReservationOperation(ctx context.Context, reservation 
 	if updatedOperation != nil {
 		return updatedReservation, updatedOperation.Status, nil
 	}
-	return updatedReservation, nextOperationStatus, nil
+	return updatedReservation, operationStatus, nil
 }
 
 func operationMatchesEvidence(operation *PayrollOperation, evidence OperationEvidence) bool {
-	if operation == nil {
+	if operation == nil || evidence.TxFailed {
 		return false
 	}
 	if !txEvidenceMatchesOperation(operation, evidence) {

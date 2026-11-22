@@ -71,3 +71,25 @@ func TestFileArtifactStoreRejectsUnsafeArtifactID(t *testing.T) {
 	_, err := store.WritePlanReport(context.Background(), "../report", PlanReport{})
 	require.ErrorIs(t, err, ErrInvalidPayrollInput)
 }
+
+func TestFileArtifactStoreRefusesPlanWithDifferentIdentity(t *testing.T) {
+	ctx := context.Background()
+	store := FileArtifactStore{Dir: t.TempDir()}
+	plan := PayrollPlan{CompanyID: "a", PayrollID: "b", BatchID: "c"}
+	_, err := store.WritePayrollPlan(ctx, "artifact", plan)
+	require.NoError(t, err)
+	other := plan
+	other.BatchID = "different"
+	_, err = store.WritePayrollPlan(ctx, "artifact", other)
+	require.ErrorIs(t, err, ErrInvalidPayrollInput)
+	loaded, err := store.ReadPayrollPlan(ctx, "artifact")
+	require.NoError(t, err)
+	require.Equal(t, plan, *loaded)
+
+	plan.Status = PlanStatusConfirmed
+	_, err = store.WritePayrollPlan(ctx, "artifact", plan)
+	require.NoError(t, err)
+	loaded, err = store.ReadPayrollPlan(ctx, "artifact")
+	require.NoError(t, err)
+	require.Equal(t, plan, *loaded)
+}

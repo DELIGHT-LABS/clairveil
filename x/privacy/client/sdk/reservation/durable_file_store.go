@@ -10,22 +10,30 @@ import (
 	"path/filepath"
 	"sort"
 	"strings"
-	"sync"
 	"syscall"
 	"time"
 )
 
 const durableFileStoreVersion = 1
 
+type PayrollStateMode string
+
+const (
+	PayrollStateLive      PayrollStateMode = "live"
+	PayrollStateSimulated PayrollStateMode = "simulated"
+)
+
 type DurableFileStore struct {
-	mu     sync.Mutex
+	gate   chan struct{}
 	path   string
 	memory *MemoryStore
+	mode   PayrollStateMode
 }
 
 type DurableFileStoreSnapshot struct {
 	Version            int                         `json:"version"`
 	BatchSchemaVersion string                      `json:"batch_schema_version,omitempty"`
+	PayrollMode        PayrollStateMode            `json:"payroll_mode,omitempty"`
 	UpdatedAt          time.Time                   `json:"updated_at"`
 	Reservations       []NoteReservation           `json:"reservations"`
 	Operations         []PayrollOperation          `json:"operations"`
@@ -40,13 +48,19 @@ func OpenDurableFileStore(path string) (*DurableFileStore, error) {
 	if path == "" {
 		return nil, fmt.Errorf("%w: durable reservation store path is required", ErrInvalidReservation)
 	}
-	memory, err := loadDurableFileStoreSnapshot(path)
+	snapshot, err := readDurableFileStoreSnapshot(path)
+	if err != nil {
+		return nil, err
+	}
+	memory, err := memoryStoreFromSnapshot(snapshot)
 	if err != nil {
 		return nil, err
 	}
 	store := &DurableFileStore{
+		gate:   make(chan struct{}, 1),
 		path:   path,
 		memory: memory,
+		mode:   snapshot.PayrollMode,
 	}
 	return store, nil
 }
@@ -58,12 +72,72 @@ func (s *DurableFileStore) Path() string {
 	return s.path
 }
 
-func (s *DurableFileStore) Snapshot(ctx context.Context) (*DurableFileStoreSnapshot, error) {
+// BindPayrollMode fixes the state mode for subsequent daemon runs. Legacy
+// pending payroll state can be adopted in live mode. Prior successes and spent
+// inputs need independent verification before their results can be carried over.
+func (s *DurableFileStore) BindPayrollMode(ctx context.Context, mode PayrollStateMode) error {
+	if mode != PayrollStateLive && mode != PayrollStateSimulated {
+		return fmt.Errorf("%w: invalid payroll state mode %q", ErrInvalidReservation, mode)
+	}
+	if err := s.lock(ctx); err != nil {
+		return err
+	}
+	defer s.unlock()
+	if err := s.refreshLocked(ctx); err != nil {
+		return err
+	}
+	if s.mode == mode {
+		return nil
+	}
+	if s.mode != "" {
+		return fmt.Errorf("%w: payroll state is bound to %s mode", ErrInvalidReservation, s.mode)
+	}
+	before := s.snapshotLocked()
+	if mode == PayrollStateSimulated && (len(before.Reservations) != 0 || len(before.Operations) != 0 || snapshotHasBatchData(before)) {
+		return fmt.Errorf("%w: unclassified payroll state contains data; initialize a separate simulated state with clairveil-payroll run -mode simulated", ErrInvalidReservation)
+	}
+	if mode == PayrollStateLive {
+		ordinary := make(map[string]struct{}, len(before.Operations))
+		for _, operation := range before.Operations {
+			ordinary[operation.OperationID] = struct{}{}
+			if operation.Status == OperationStatusSucceeded {
+				return fmt.Errorf("%w: operation %s succeeded in unclassified payroll state; verify and migrate its evidence before live use", ErrInvalidReservation, operation.OperationID)
+			}
+		}
+		for _, reservation := range before.Reservations {
+			if _, ok := ordinary[reservation.OperationID]; ok && reservation.Status == StatusConfirmedSpent {
+				return fmt.Errorf("%w: reservation %s was spent in unclassified payroll state; verify and migrate its evidence before live use", ErrInvalidReservation, reservation.ReservationID)
+			}
+		}
+	}
+	s.mode = mode
+	return s.persistMutationLocked(ctx, before)
+}
+
+func (s *DurableFileStore) lock(ctx context.Context) error {
 	if err := ctx.Err(); err != nil {
+		return err
+	}
+	if s.gate == nil {
+		return fmt.Errorf("%w: durable reservation store is not open", ErrInvalidReservation)
+	}
+	select {
+	case <-ctx.Done():
+		return ctx.Err()
+	case s.gate <- struct{}{}:
+		return nil
+	}
+}
+
+func (s *DurableFileStore) unlock() {
+	<-s.gate
+}
+
+func (s *DurableFileStore) Snapshot(ctx context.Context) (*DurableFileStoreSnapshot, error) {
+	if err := s.lock(ctx); err != nil {
 		return nil, err
 	}
-	s.mu.Lock()
-	defer s.mu.Unlock()
+	defer s.unlock()
 	if err := s.refreshLocked(ctx); err != nil {
 		return nil, err
 	}
@@ -83,7 +157,7 @@ func (s *DurableFileStore) refreshLocked(ctx context.Context) (err error) {
 	if err := ctx.Err(); err != nil {
 		return err
 	}
-	unlock, err := s.acquireFileLockLocked()
+	unlock, err := s.acquireFileLockLocked(ctx)
 	if err != nil {
 		return err
 	}
@@ -99,12 +173,15 @@ func (s *DurableFileStore) refreshLocked(ctx context.Context) (err error) {
 		return err
 	}
 	s.memory = memory
+	s.mode = snapshot.PayrollMode
 	return err
 }
 
 func (s *DurableFileStore) CreateReservation(ctx context.Context, reservation NoteReservation) (*NoteReservation, error) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
+	if err := s.lock(ctx); err != nil {
+		return nil, err
+	}
+	defer s.unlock()
 	if err := s.refreshLocked(ctx); err != nil {
 		return nil, err
 	}
@@ -117,8 +194,10 @@ func (s *DurableFileStore) CreateReservation(ctx context.Context, reservation No
 }
 
 func (s *DurableFileStore) CreateReservationBatch(ctx context.Context, reservations []NoteReservation, operations []PayrollOperation) ([]NoteReservation, error) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
+	if err := s.lock(ctx); err != nil {
+		return nil, err
+	}
+	defer s.unlock()
 	if err := s.refreshLocked(ctx); err != nil {
 		return nil, err
 	}
@@ -131,8 +210,10 @@ func (s *DurableFileStore) CreateReservationBatch(ctx context.Context, reservati
 }
 
 func (s *DurableFileStore) GetReservation(ctx context.Context, reservationID string) (*NoteReservation, error) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
+	if err := s.lock(ctx); err != nil {
+		return nil, err
+	}
+	defer s.unlock()
 	if err := s.refreshLocked(ctx); err != nil {
 		return nil, err
 	}
@@ -140,8 +221,10 @@ func (s *DurableFileStore) GetReservation(ctx context.Context, reservationID str
 }
 
 func (s *DurableFileStore) ListReservations(ctx context.Context, filter ReservationFilter) ([]NoteReservation, error) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
+	if err := s.lock(ctx); err != nil {
+		return nil, err
+	}
+	defer s.unlock()
 	if err := s.refreshLocked(ctx); err != nil {
 		return nil, err
 	}
@@ -149,8 +232,10 @@ func (s *DurableFileStore) ListReservations(ctx context.Context, filter Reservat
 }
 
 func (s *DurableFileStore) CompareAndSetReservationStatus(ctx context.Context, reservationID string, from ReservationStatus, to ReservationStatus, now time.Time) (*NoteReservation, error) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
+	if err := s.lock(ctx); err != nil {
+		return nil, err
+	}
+	defer s.unlock()
 	if err := s.refreshLocked(ctx); err != nil {
 		return nil, err
 	}
@@ -163,8 +248,10 @@ func (s *DurableFileStore) CompareAndSetReservationStatus(ctx context.Context, r
 }
 
 func (s *DurableFileStore) CompareAndSetReservationStatusWithOperation(ctx context.Context, reservationID string, from ReservationStatus, to ReservationStatus, operation *PayrollOperation, now time.Time) (*NoteReservation, *PayrollOperation, error) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
+	if err := s.lock(ctx); err != nil {
+		return nil, nil, err
+	}
+	defer s.unlock()
 	if err := s.refreshLocked(ctx); err != nil {
 		return nil, nil, err
 	}
@@ -180,8 +267,10 @@ func (s *DurableFileStore) CompareAndSetReservationStatusWithOperation(ctx conte
 }
 
 func (s *DurableFileStore) CompareAndSetReservationStatusWithLease(ctx context.Context, reservationID string, leaseToken string, from ReservationStatus, to ReservationStatus, now time.Time) (*NoteReservation, error) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
+	if err := s.lock(ctx); err != nil {
+		return nil, err
+	}
+	defer s.unlock()
 	if err := s.refreshLocked(ctx); err != nil {
 		return nil, err
 	}
@@ -194,8 +283,10 @@ func (s *DurableFileStore) CompareAndSetReservationStatusWithLease(ctx context.C
 }
 
 func (s *DurableFileStore) AcquireReservationLease(ctx context.Context, reservationID string, owner string, leaseToken string, leaseUntil time.Time, now time.Time) (*NoteReservation, error) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
+	if err := s.lock(ctx); err != nil {
+		return nil, err
+	}
+	defer s.unlock()
 	if err := s.refreshLocked(ctx); err != nil {
 		return nil, err
 	}
@@ -208,8 +299,10 @@ func (s *DurableFileStore) AcquireReservationLease(ctx context.Context, reservat
 }
 
 func (s *DurableFileStore) AcquireReservationLeaseForStatus(ctx context.Context, reservationID string, owner string, leaseToken string, requiredStatus ReservationStatus, leaseUntil time.Time, now time.Time) (*NoteReservation, error) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
+	if err := s.lock(ctx); err != nil {
+		return nil, err
+	}
+	defer s.unlock()
 	if err := s.refreshLocked(ctx); err != nil {
 		return nil, err
 	}
@@ -222,8 +315,10 @@ func (s *DurableFileStore) AcquireReservationLeaseForStatus(ctx context.Context,
 }
 
 func (s *DurableFileStore) HeartbeatReservationLease(ctx context.Context, reservationID string, leaseToken string, leaseUntil time.Time, now time.Time) (*NoteReservation, error) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
+	if err := s.lock(ctx); err != nil {
+		return nil, err
+	}
+	defer s.unlock()
 	if err := s.refreshLocked(ctx); err != nil {
 		return nil, err
 	}
@@ -236,8 +331,10 @@ func (s *DurableFileStore) HeartbeatReservationLease(ctx context.Context, reserv
 }
 
 func (s *DurableFileStore) HeartbeatReservationLeaseForStatus(ctx context.Context, reservationID string, leaseToken string, requiredStatus ReservationStatus, leaseUntil time.Time, now time.Time) (*NoteReservation, error) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
+	if err := s.lock(ctx); err != nil {
+		return nil, err
+	}
+	defer s.unlock()
 	if err := s.refreshLocked(ctx); err != nil {
 		return nil, err
 	}
@@ -250,8 +347,10 @@ func (s *DurableFileStore) HeartbeatReservationLeaseForStatus(ctx context.Contex
 }
 
 func (s *DurableFileStore) ClearReservationLease(ctx context.Context, reservationID string, leaseToken string, now time.Time) (*NoteReservation, error) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
+	if err := s.lock(ctx); err != nil {
+		return nil, err
+	}
+	defer s.unlock()
 	if err := s.refreshLocked(ctx); err != nil {
 		return nil, err
 	}
@@ -264,8 +363,10 @@ func (s *DurableFileStore) ClearReservationLease(ctx context.Context, reservatio
 }
 
 func (s *DurableFileStore) MarkReservationsProofReady(ctx context.Context, reservations []SubmittedReservationRef, operationUpdate ProofReadyOperationUpdate, now time.Time) ([]NoteReservation, *PayrollOperation, error) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
+	if err := s.lock(ctx); err != nil {
+		return nil, nil, err
+	}
+	defer s.unlock()
 	if err := s.refreshLocked(ctx); err != nil {
 		return nil, nil, err
 	}
@@ -281,8 +382,10 @@ func (s *DurableFileStore) MarkReservationsProofReady(ctx context.Context, reser
 }
 
 func (s *DurableFileStore) MarkReservationSubmitted(ctx context.Context, reservationID string, leaseToken string, update SubmittedReservationUpdate, now time.Time) (*NoteReservation, error) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
+	if err := s.lock(ctx); err != nil {
+		return nil, err
+	}
+	defer s.unlock()
 	if err := s.refreshLocked(ctx); err != nil {
 		return nil, err
 	}
@@ -295,8 +398,10 @@ func (s *DurableFileStore) MarkReservationSubmitted(ctx context.Context, reserva
 }
 
 func (s *DurableFileStore) MarkReservationsSubmitted(ctx context.Context, reservations []SubmittedReservationRef, operationIDs []string, update SubmittedReservationUpdate, now time.Time) ([]NoteReservation, []PayrollOperation, error) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
+	if err := s.lock(ctx); err != nil {
+		return nil, nil, err
+	}
+	defer s.unlock()
 	if err := s.refreshLocked(ctx); err != nil {
 		return nil, nil, err
 	}
@@ -312,8 +417,10 @@ func (s *DurableFileStore) MarkReservationsSubmitted(ctx context.Context, reserv
 }
 
 func (s *DurableFileStore) MarkReservationsBroadcastUnknown(ctx context.Context, reservations []SubmittedReservationRef, operationIDs []string, update BroadcastAttemptUpdate, now time.Time) ([]NoteReservation, []PayrollOperation, error) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
+	if err := s.lock(ctx); err != nil {
+		return nil, nil, err
+	}
+	defer s.unlock()
 	if err := s.refreshLocked(ctx); err != nil {
 		return nil, nil, err
 	}
@@ -329,8 +436,10 @@ func (s *DurableFileStore) MarkReservationsBroadcastUnknown(ctx context.Context,
 }
 
 func (s *DurableFileStore) UpdateReservation(ctx context.Context, reservation NoteReservation) (*NoteReservation, error) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
+	if err := s.lock(ctx); err != nil {
+		return nil, err
+	}
+	defer s.unlock()
 	if err := s.refreshLocked(ctx); err != nil {
 		return nil, err
 	}
@@ -343,8 +452,10 @@ func (s *DurableFileStore) UpdateReservation(ctx context.Context, reservation No
 }
 
 func (s *DurableFileStore) CreateOperation(ctx context.Context, operation PayrollOperation) (*PayrollOperation, error) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
+	if err := s.lock(ctx); err != nil {
+		return nil, err
+	}
+	defer s.unlock()
 	if err := s.refreshLocked(ctx); err != nil {
 		return nil, err
 	}
@@ -357,8 +468,10 @@ func (s *DurableFileStore) CreateOperation(ctx context.Context, operation Payrol
 }
 
 func (s *DurableFileStore) GetOperation(ctx context.Context, operationID string) (*PayrollOperation, error) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
+	if err := s.lock(ctx); err != nil {
+		return nil, err
+	}
+	defer s.unlock()
 	if err := s.refreshLocked(ctx); err != nil {
 		return nil, err
 	}
@@ -366,8 +479,10 @@ func (s *DurableFileStore) GetOperation(ctx context.Context, operationID string)
 }
 
 func (s *DurableFileStore) UpdateOperation(ctx context.Context, operation PayrollOperation) (*PayrollOperation, error) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
+	if err := s.lock(ctx); err != nil {
+		return nil, err
+	}
+	defer s.unlock()
 	if err := s.refreshLocked(ctx); err != nil {
 		return nil, err
 	}
@@ -380,13 +495,15 @@ func (s *DurableFileStore) UpdateOperation(ctx context.Context, operation Payrol
 }
 
 func (s *DurableFileStore) persist(ctx context.Context) error {
-	s.mu.Lock()
-	defer s.mu.Unlock()
+	if err := s.lock(ctx); err != nil {
+		return err
+	}
+	defer s.unlock()
 	return s.persistLocked(ctx)
 }
 
 func (s *DurableFileStore) persistLocked(ctx context.Context) (err error) {
-	unlock, err := s.acquireFileLockLocked()
+	unlock, err := s.acquireFileLockLocked(ctx)
 	if err != nil {
 		return err
 	}
@@ -446,7 +563,7 @@ func (s *DurableFileStore) persistLockedWithFileLock(ctx context.Context) error 
 }
 
 func (s *DurableFileStore) persistMutationLocked(ctx context.Context, before DurableFileStoreSnapshot) error {
-	unlock, err := s.acquireFileLockLocked()
+	unlock, err := s.acquireFileLockLocked(ctx)
 	if err == nil {
 		if matchErr := s.ensureOnDiskSnapshotMatchesLocked(before); matchErr != nil {
 			err = matchErr
@@ -461,12 +578,16 @@ func (s *DurableFileStore) persistMutationLocked(ctx context.Context, before Dur
 			return errors.Join(err, restoreErr)
 		}
 		s.memory = restored
+		s.mode = before.PayrollMode
 		return err
 	}
 	return nil
 }
 
-func (s *DurableFileStore) acquireFileLockLocked() (func() error, error) {
+func (s *DurableFileStore) acquireFileLockLocked(ctx context.Context) (func() error, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
 	if strings.TrimSpace(s.path) == "" {
 		return nil, fmt.Errorf("%w: durable reservation store path is required", ErrInvalidReservation)
 	}
@@ -478,15 +599,33 @@ func (s *DurableFileStore) acquireFileLockLocked() (func() error, error) {
 	if err != nil {
 		return nil, err
 	}
-	if err := syscall.Flock(int(file.Fd()), syscall.LOCK_EX); err != nil {
-		_ = file.Close()
-		return nil, err
-	}
-	return func() error {
+	unlock := func() error {
 		unlockErr := syscall.Flock(int(file.Fd()), syscall.LOCK_UN)
 		closeErr := file.Close()
 		return errors.Join(unlockErr, closeErr)
-	}, nil
+	}
+	for {
+		if err := ctx.Err(); err != nil {
+			return nil, errors.Join(err, file.Close())
+		}
+		err := syscall.Flock(int(file.Fd()), syscall.LOCK_EX|syscall.LOCK_NB)
+		if err == nil {
+			if err := ctx.Err(); err != nil {
+				return nil, errors.Join(err, unlock())
+			}
+			return unlock, nil
+		}
+		if !errors.Is(err, syscall.EWOULDBLOCK) && !errors.Is(err, syscall.EINTR) {
+			return nil, errors.Join(err, file.Close())
+		}
+		timer := time.NewTimer(10 * time.Millisecond)
+		select {
+		case <-ctx.Done():
+			timer.Stop()
+			return nil, errors.Join(ctx.Err(), file.Close())
+		case <-timer.C:
+		}
+	}
 }
 
 func (s *DurableFileStore) ensureOnDiskSnapshotMatchesLocked(expected DurableFileStoreSnapshot) error {
@@ -535,6 +674,7 @@ func (s *DurableFileStore) snapshotLocked() DurableFileStoreSnapshot {
 	return DurableFileStoreSnapshot{
 		Version:            durableFileStoreVersion,
 		BatchSchemaVersion: BatchOperationSchemaVersionV1,
+		PayrollMode:        s.mode,
 		UpdatedAt:          time.Now().UTC(),
 		Reservations:       reservations,
 		Operations:         operations,
@@ -543,14 +683,6 @@ func (s *DurableFileStore) snapshotLocked() DurableFileStoreSnapshot {
 		BatchItems:         batchItems,
 		BatchEvidence:      batchEvidence,
 	}
-}
-
-func loadDurableFileStoreSnapshot(path string) (*MemoryStore, error) {
-	snapshot, err := readDurableFileStoreSnapshot(path)
-	if err != nil {
-		return nil, err
-	}
-	return memoryStoreFromSnapshot(snapshot)
 }
 
 func readDurableFileStoreSnapshot(path string) (DurableFileStoreSnapshot, error) {
@@ -569,6 +701,9 @@ func readDurableFileStoreSnapshot(path string) (DurableFileStoreSnapshot, error)
 	}
 	if snapshot.Version != durableFileStoreVersion {
 		return DurableFileStoreSnapshot{}, fmt.Errorf("%w: unsupported durable reservation store version %d", ErrInvalidReservation, snapshot.Version)
+	}
+	if snapshot.PayrollMode != "" && snapshot.PayrollMode != PayrollStateLive && snapshot.PayrollMode != PayrollStateSimulated {
+		return DurableFileStoreSnapshot{}, fmt.Errorf("%w: invalid payroll state mode %q", ErrInvalidReservation, snapshot.PayrollMode)
 	}
 	if snapshotHasBatchData(snapshot) && snapshot.BatchSchemaVersion != BatchOperationSchemaVersionV1 {
 		return DurableFileStoreSnapshot{}, fmt.Errorf("%w: unsupported batch operation schema version %q", ErrInvalidReservation, snapshot.BatchSchemaVersion)

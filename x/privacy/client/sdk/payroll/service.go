@@ -64,19 +64,20 @@ func (s Service) ConfirmPlan(ctx context.Context, plan PayrollPlan) (*PayrollPla
 			reservationID := reservationID(item.OperationID, note.NoteID)
 			reservationInput := privacyreservation.ReserveInput{
 				Reservation: privacyreservation.NoteReservation{
-					ReservationID:        reservationID,
-					CompanyID:            item.CompanyID,
-					PayrollID:            item.PayrollID,
-					BatchID:              item.BatchID,
-					ChunkID:              item.ChunkID,
-					ItemID:               item.ItemID,
-					NoteID:               note.NoteID,
-					OwnerKeyID:           note.OwnerKeyID,
-					NullifierLookupKey:   note.NullifierLookupKey,
-					NullifierLookupKeyID: note.NullifierLookupKeyID,
-					Status:               privacyreservation.StatusReserved,
-					OperationID:          item.OperationID,
-					CreatedAt:            now,
+					ReservationID:           reservationID,
+					CompanyID:               item.CompanyID,
+					PayrollID:               item.PayrollID,
+					BatchID:                 item.BatchID,
+					ChunkID:                 item.ChunkID,
+					ItemID:                  item.ItemID,
+					NoteID:                  note.NoteID,
+					OwnerKeyID:              note.OwnerKeyID,
+					NullifierLookupKey:      note.NullifierLookupKey,
+					NullifierLookupKeyID:    note.NullifierLookupKeyID,
+					NullifierLookupKeyIsRaw: note.NullifierLookupKeyIsRaw,
+					Status:                  privacyreservation.StatusReserved,
+					OperationID:             item.OperationID,
+					CreatedAt:               now,
 				},
 			}
 			if noteIndex == 0 {
@@ -94,6 +95,7 @@ func (s Service) ConfirmPlan(ctx context.Context, plan PayrollPlan) (*PayrollPla
 					ExpectedAuditDisclosureDigest:    expectedAuditDisclosureDigest(*item),
 					ExpectedSelfViewDisclosureDigest: item.DisclosurePolicy.ExpectedSelfViewDisclosureDigest,
 					ExpectedRecipientHash:            item.ExpectedRecipientHash,
+					ExpectedEmployeeIDHash:           HashEmployeeID(item.EmployeeID),
 					ExpectedAmountHash:               item.ExpectedAmountHash,
 					ExpectedDenom:                    item.Denom,
 					BatchItemIndex:                   itemIndex,
@@ -130,6 +132,9 @@ func validatePlanItemForConfirmation(item PayrollPlanItem) error {
 	}
 	if len(item.InputNotes) != 2 {
 		return fmt.Errorf("%w: item %s must have exactly 2 input notes for the current transfer circuit", ErrInvalidPayrollInput, item.ItemID)
+	}
+	if item.InputNotes[0].OwnerKeyID != item.InputNotes[1].OwnerKeyID {
+		return fmt.Errorf("%w: item %s input notes must have the same owner_key_id", ErrInvalidPayrollInput, item.ItemID)
 	}
 	total := big.NewInt(0)
 	for _, note := range item.InputNotes {

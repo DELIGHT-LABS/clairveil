@@ -14,6 +14,9 @@ import (
 func TestReferenceDaemonRunOnceCompletesSimulatedPayrollOperation(t *testing.T) {
 	ctx := context.Background()
 	store := privacyreservation.NewMemoryStore()
+	batchReservations, graph := batchReconcileTestGraph(batchReconcileTestPayload(t), testNow())
+	_, err := store.CreateBatchOperation(ctx, batchReservations, graph)
+	require.NoError(t, err)
 	svc := Service{
 		Reservation: privacyreservation.Service{Store: store, Now: testNow},
 		Now:         testNow,
@@ -52,6 +55,17 @@ func TestReferenceDaemonRunOnceCompletesSimulatedPayrollOperation(t *testing.T) 
 	require.Equal(t, privacyreservation.OperationStatusSucceeded, operation.Status)
 	require.NotEmpty(t, operation.ExpectedOutputCommitment)
 	require.NotEmpty(t, operation.ExpectedDisclosureDigest)
+	for _, input := range graph.Inputs {
+		reservation, err := store.GetReservation(ctx, input.ReservationID)
+		require.NoError(t, err)
+		require.Equal(t, privacyreservation.StatusReserved, reservation.Status)
+	}
+	orphan := privacyreservation.NoteReservation{ReservationID: "orphan", OperationID: "missing", OwnerKeyID: "owner", NullifierLookupKey: "orphan-lookup", Status: privacyreservation.StatusReserved}
+	_, err = store.CreateReservation(ctx, orphan)
+	require.NoError(t, err)
+	_, err = daemon.RunOnce(ctx)
+	require.ErrorIs(t, err, privacyreservation.ErrOperationNotFound)
+
 }
 
 func TestReferenceDaemonRunOnceIsIdleAfterTerminalState(t *testing.T) {

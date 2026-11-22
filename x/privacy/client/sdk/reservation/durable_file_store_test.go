@@ -5,6 +5,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"syscall"
 	"testing"
 	"time"
 )
@@ -263,5 +264,65 @@ func TestDurableFileStorePersistsReconcileResult(t *testing.T) {
 	}
 	if operation.Status != OperationStatusSucceeded {
 		t.Fatalf("expected persisted succeeded operation, got %s", operation.Status)
+	}
+}
+
+func TestDurableFileStoreCancelsWaitingForLocks(t *testing.T) {
+	ctx := context.Background()
+	path := filepath.Join(t.TempDir(), "state.json")
+	store, err := OpenDurableFileStore(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	for _, tc := range []struct {
+		name string
+		hold func(*testing.T)
+	}{
+		{
+			name: "same store",
+			hold: func(t *testing.T) {
+				if err := store.lock(ctx); err != nil {
+					t.Fatal(err)
+				}
+				t.Cleanup(store.unlock)
+			},
+		},
+		{
+			name: "separate file descriptor",
+			hold: func(t *testing.T) {
+				file, err := os.OpenFile(path+".lock", os.O_CREATE|os.O_RDWR, 0o600)
+				if err != nil {
+					t.Fatal(err)
+				}
+				t.Cleanup(func() { _ = file.Close() })
+				if err := syscall.Flock(int(file.Fd()), syscall.LOCK_EX|syscall.LOCK_NB); err != nil {
+					t.Fatal(err)
+				}
+			},
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			tc.hold(t)
+			waitCtx, cancel := context.WithTimeout(ctx, 20*time.Millisecond)
+			defer cancel()
+			result := make(chan error, 1)
+			go func() {
+				_, err := store.Snapshot(waitCtx)
+				result <- err
+			}()
+			select {
+			case err := <-result:
+				if !errors.Is(err, context.DeadlineExceeded) {
+					t.Fatalf("expected deadline error, got %v", err)
+				}
+			case <-time.After(2 * time.Second):
+				t.Fatal("state lookup did not return while lock was held")
+			}
+		})
+	}
+
+	if _, err := store.Snapshot(ctx); err != nil {
+		t.Fatal(err)
 	}
 }

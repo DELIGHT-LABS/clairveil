@@ -512,13 +512,19 @@ clairveil-payroll export-report -plan plan.json -state .clairveil-payroll/reserv
 
 `prepare-notes`와 `plan`은 `-store-dir .clairveil-payroll`을 받아 file-backed reference artifact store에도 결과를 저장할 수 있습니다. `run`, `scan-evidence`, `reconcile`, `settle-transfer-batch`는 durable reservation state 파일을 사용합니다. 간결한 실행 예제는 [reference payroll example](../examples/reference-payroll/README-kr.md)에 있습니다.
 
+HMAC으로 색인한 입력은 `scan-evidence`, `settle-transfer-batch`, `clairveil-payrolld -mode live`에 `-nullifier-lookup-keys`를 전달합니다. 비공개 JSON 파일의 `index_keys` 객체는 키 버전별 base64 키 바이트를 담습니다. 이전에 원문으로 가져온 키 ID는 선택 항목인 `raw_key_ids` 배열에 지정할 수 있습니다.
+
 ### clairveil-payrolld
 
 Reference payroll product의 scheduler/daemon 표면입니다.
 
 ```bash
+clairveil-payroll run -mode simulated -plan plan.json \
+  -state .clairveil-payroll/simulated-reservation-state.json
+
 clairveil-payrolld \
-  -state .clairveil-payroll/reservation-state.json \
+  -mode simulated \
+  -state .clairveil-payroll/simulated-reservation-state.json \
   -once \
   -out .clairveil-payroll/payrolld-report.json
 
@@ -529,6 +535,8 @@ clairveil-payrolld \
   -tx-query .clairveil-payroll/tx-query.json \
   -interval 5s
 ```
+
+`-mode simulated` 또는 `-mode live`를 명시해 daemon을 시작합니다. 시뮬레이션은 별도 파일에서 초기화합니다. `clairveil-payroll run`의 기본 저장소 모드는 live입니다. 기존 무표식 파일에 지급 성공이나 입력 지출이 없으면 live 모드에서 이어서 사용할 수 있습니다. 이러한 기록이 있는 무표식 파일은 조회할 수 있으며, 지급 보고서에는 검토 필요로 표시됩니다. 운영 이관 전에는 실제 체인 증거를 독립적으로 확인하고, 검증된 기록으로 별도 live 파일을 구성합니다. 지급 보고서의 `state_mode`에서 live, simulated, unclassified를 확인할 수 있습니다. 직원 귀속을 확인하려면 예약 시 작업에 저장한 직원 ID 바인딩이 필요합니다. 그 바인딩이 없는 이전 작업은 검토 필요로 표시됩니다.
 
 `simulated` mode는 실제 proof 생성과 chain broadcast를 수행하지 않고, durable reservation state 위에서 proof ready, submitted, reconciled 상태 전이를 시뮬레이션합니다. 운영팀이 repo만으로 payroll workflow를 끝까지 확인할 때 사용합니다.
 

@@ -26,14 +26,14 @@ OUT_DIR=tmp/my-payroll-demo ./scripts/reference-payroll-demo.sh
 validate
 prepare-notes
 plan
-run
+run -mode simulated
 status
-clairveil-payrolld -once
+clairveil-payrolld -mode simulated -once
 status
 export-report -state
 ```
 
-이 demo는 `clairveil-payrolld`의 기본값인 `simulated` mode를 사용함. 이 mode에서는 실제 proof 생성과 chain broadcast를 하지 않고, durable reservation state 위에서 proof ready, submitted, reconcile 결과를 시뮬레이션함.
+이 demo는 `clairveil-payrolld`의 `-mode simulated`로 별도 상태 파일을 초기화하고 실행함. 이 mode에서는 실제 proof 생성과 chain broadcast를 하지 않고, durable reservation state 위에서 proof ready, submitted, reconcile 결과를 시뮬레이션함.
 
 `clairveil-payrolld`는 long-running scheduler 표면인 `live` mode도 지원함. CLI reference live mode는 tx evidence 파일에서 submitted/unknown operation을 reconcile하며, production proof 생성과 broadcast는 SDK live executor 또는 외부 worker로 연결함.
 
@@ -47,7 +47,7 @@ export-report -state
 | `note-preparation.json` | note 준비 상태와 operation hint |
 | `plan.json` | draft payroll plan |
 | `confirmed-plan.json` | reservation을 확정한 plan |
-| `reservation-state.json` | durable reservation/operation state |
+| `simulated-reservation-state.json` | durable reservation/operation state |
 | `payrolld-report.json` | simulated daemon tick report |
 | `status-after-daemon.json` | daemon 실행 후 state summary |
 | `final-report.json` | item별 최종 payroll report |
@@ -60,6 +60,7 @@ status-after-daemon.json:
   operations_by_status.Succeeded = 전체 operation 수
 
 final-report.json:
+  state_mode = simulated
   status = Confirmed
 ```
 

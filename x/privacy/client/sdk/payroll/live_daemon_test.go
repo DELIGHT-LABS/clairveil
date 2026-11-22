@@ -2,7 +2,9 @@ package payroll
 
 import (
 	"context"
+	"errors"
 	"math/big"
+	"path/filepath"
 	"testing"
 	"time"
 
@@ -418,4 +420,58 @@ func markPayrollNotesProvingForDaemonTest(t *testing.T, ctx context.Context, ser
 		refs = append(refs, privacyreservation.SubmittedReservationRef{ReservationID: note.ReservationID, LeaseToken: lease.Token})
 	}
 	return refs
+}
+
+func TestLiveDaemonPersistsBroadcastIdentityWhenContextIsCanceled(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	store, err := privacyreservation.OpenDurableFileStore(filepath.Join(t.TempDir(), "state.json"))
+	require.NoError(t, err)
+	reservationService := privacyreservation.Service{Store: store, Now: testNow}
+	planner := Service{Reservation: reservationService, Now: testNow}
+	plan, err := planner.CreatePlan(ctx, testPayrollInput(), []TreasuryNote{
+		testTreasuryNote("large", "uclair", 100, false, ""),
+		testTreasuryNote("zero", "uclair", 0, false, ""),
+	})
+	require.NoError(t, err)
+	confirmed, err := planner.ConfirmPlan(ctx, *plan)
+	require.NoError(t, err)
+
+	broadcastErr := errors.New("lost broadcast response")
+	_, err = (LiveDaemon{
+		Reservation: reservationService,
+		Executor: canceledLiveBroadcast{
+			testLiveExecutor: testLiveExecutor{item: confirmed.Items[0]},
+			cancel:           cancel,
+			err:              broadcastErr,
+		},
+		Now: testNow,
+	}).RunOnce(ctx)
+	require.ErrorIs(t, err, broadcastErr)
+
+	operation, err := store.GetOperation(context.Background(), confirmed.Items[0].OperationID)
+	require.NoError(t, err)
+	require.Equal(t, privacyreservation.OperationStatusUnknown, operation.Status)
+	require.Equal(t, "SIGNED_TX", operation.TxHash)
+	for _, note := range confirmed.Items[0].InputNotes {
+		reservation, err := store.GetReservation(context.Background(), note.ReservationID)
+		require.NoError(t, err)
+		require.Equal(t, privacyreservation.StatusUnknown, reservation.Status)
+		require.Equal(t, "SIGNED_TX", reservation.TxHash)
+		require.Equal(t, "tx-bytes", reservation.TxBytesHash)
+		require.Equal(t, "sign-doc", reservation.SignDocHash)
+		require.EqualValues(t, 42, reservation.AccountSequence)
+		require.Equal(t, 1, reservation.BroadcastAttemptCount)
+	}
+}
+
+type canceledLiveBroadcast struct {
+	testLiveExecutor
+	cancel context.CancelFunc
+	err    error
+}
+
+func (e canceledLiveBroadcast) BroadcastProofReady(context.Context, LiveOperationGroup) (*BroadcastResult, string, error) {
+	e.cancel()
+	return &BroadcastResult{TxHash: "SIGNED_TX", TxBytesHash: "tx-bytes", SignDocHash: "sign-doc", AccountSequence: 42}, "", e.err
 }

@@ -514,13 +514,19 @@ clairveil-payroll export-report -plan plan.json -state .clairveil-payroll/reserv
 
 `prepare-notes` and `plan` also accept `-store-dir .clairveil-payroll` to write results into the file-backed reference artifact store. `run`, `scan-evidence`, `reconcile`, and `settle-transfer-batch` use the durable reservation state file. A compact runnable example is in the [reference payroll example](../examples/reference-payroll/README.md).
 
+For HMAC-indexed inputs, pass `-nullifier-lookup-keys` to `scan-evidence`, `settle-transfer-batch`, or `clairveil-payrolld -mode live`. The private JSON file contains an `index_keys` object mapping key versions to base64-encoded key bytes and an optional `raw_key_ids` array for previously imported raw indexes.
+
 ### clairveil-payrolld
 
 Runs the scheduler/daemon surface for the reference payroll product.
 
 ```bash
+clairveil-payroll run -mode simulated -plan plan.json \
+  -state .clairveil-payroll/simulated-reservation-state.json
+
 clairveil-payrolld \
-  -state .clairveil-payroll/reservation-state.json \
+  -mode simulated \
+  -state .clairveil-payroll/simulated-reservation-state.json \
   -once \
   -out .clairveil-payroll/payrolld-report.json
 
@@ -531,6 +537,8 @@ clairveil-payrolld \
   -tx-query .clairveil-payroll/tx-query.json \
   -interval 5s
 ```
+
+Choose `-mode simulated` or `-mode live` explicitly when starting the daemon. Initialize a separate file before simulating. `clairveil-payroll run` defaults to live state. Live mode can adopt an unclassified state file when it has no successful payroll operations or spent payroll inputs. Completed unclassified state remains readable and payroll exports flag it for review. Before migration, verify actual chain evidence independently and reconstruct the verified records in separate live state. Check `state_mode` in payroll exports for live, simulated, or unclassified provenance. Employee attribution requires the employee ID bound to the stored operation at reservation time. Exports flag older operations without that binding for review.
 
 `simulated` mode does not generate live proofs or broadcast chain transactions. Instead, it simulates proof-ready, submitted, and reconciled transitions against the durable reservation state so operators can exercise the full payroll workflow from this repo alone.
 

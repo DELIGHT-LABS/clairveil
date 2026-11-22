@@ -30,6 +30,7 @@ func run(args []string) error {
 	var planPath string
 	var txQueryPath string
 	var nullifiersPath string
+	var lookupKeysPath string
 	var mode string
 	var once bool
 	var interval time.Duration
@@ -41,7 +42,8 @@ func run(args []string) error {
 	flags.StringVar(&planPath, "plan", "", "payroll plan JSON path for live mode")
 	flags.StringVar(&txQueryPath, "tx-query", "", "clairveild query tx JSON path or TxObservation JSON path for live mode")
 	flags.StringVar(&nullifiersPath, "nullifiers", "", "optional nullifier status JSON path for live mode")
-	flags.StringVar(&mode, "mode", "simulated", "daemon mode: simulated|live")
+	flags.StringVar(&lookupKeysPath, "nullifier-lookup-keys", "", "optional nullifier index keys JSON path for live mode")
+	flags.StringVar(&mode, "mode", "", "daemon mode: simulated|live")
 	flags.BoolVar(&once, "once", false, "run one scheduler tick and exit")
 	flags.DurationVar(&interval, "interval", 5*time.Second, "scheduler tick interval")
 	flags.StringVar(&leaseOwner, "lease-owner", "clairveil-payrolld", "reservation lease owner")
@@ -54,6 +56,9 @@ func run(args []string) error {
 	if strings.TrimSpace(statePath) == "" {
 		return fmt.Errorf("-state is required")
 	}
+	if mode == "" {
+		return fmt.Errorf("-mode is required (simulated|live)")
+	}
 	if mode != "simulated" && mode != "live" {
 		return fmt.Errorf("unsupported mode %q; supported modes: simulated|live", mode)
 	}
@@ -61,7 +66,7 @@ func run(args []string) error {
 		return fmt.Errorf("-interval must be positive")
 	}
 
-	runner, err := buildDaemonRunner(mode, statePath, planPath, txQueryPath, nullifiersPath, leaseOwner, leaseTTL, maxOperations)
+	runner, err := buildDaemonRunner(mode, statePath, planPath, txQueryPath, nullifiersPath, lookupKeysPath, leaseOwner, leaseTTL, maxOperations)
 	if err != nil {
 		return err
 	}
@@ -105,6 +110,7 @@ type reopeningDaemonRunner struct {
 	planPath       string
 	txQueryPath    string
 	nullifiersPath string
+	lookupKeysPath string
 	leaseOwner     string
 	leaseTTL       time.Duration
 	maxOperations  int
@@ -118,14 +124,14 @@ func (r reopeningDaemonRunner) RunOnce(ctx context.Context) (*privacypayroll.Ref
 	if err != nil {
 		return nil, err
 	}
-	runner, err := buildDaemonRunnerForStore(r.mode, store, r.planPath, r.txQueryPath, r.nullifiersPath, r.leaseOwner, r.leaseTTL, r.maxOperations)
+	runner, err := buildDaemonRunnerForStore(r.mode, store, r.planPath, r.txQueryPath, r.nullifiersPath, r.lookupKeysPath, r.leaseOwner, r.leaseTTL, r.maxOperations)
 	if err != nil {
 		return nil, err
 	}
 	return runner.RunOnce(ctx)
 }
 
-func buildDaemonRunner(mode string, statePath string, planPath string, txQueryPath string, nullifiersPath string, leaseOwner string, leaseTTL time.Duration, maxOperations int) (daemonRunner, error) {
+func buildDaemonRunner(mode string, statePath string, planPath string, txQueryPath string, nullifiersPath string, lookupKeysPath string, leaseOwner string, leaseTTL time.Duration, maxOperations int) (daemonRunner, error) {
 	if err := requireExistingStatePath(statePath); err != nil {
 		return nil, err
 	}
@@ -146,6 +152,7 @@ func buildDaemonRunner(mode string, statePath string, planPath string, txQueryPa
 		planPath:       planPath,
 		txQueryPath:    txQueryPath,
 		nullifiersPath: nullifiersPath,
+		lookupKeysPath: lookupKeysPath,
 		leaseOwner:     leaseOwner,
 		leaseTTL:       leaseTTL,
 		maxOperations:  maxOperations,
@@ -165,7 +172,7 @@ func requireExistingStatePath(path string) error {
 	return nil
 }
 
-func buildDaemonRunnerForStore(mode string, store privacyreservation.Store, planPath string, txQueryPath string, nullifiersPath string, leaseOwner string, leaseTTL time.Duration, maxOperations int) (daemonRunner, error) {
+func buildDaemonRunnerForStore(mode string, store privacyreservation.Store, planPath string, txQueryPath string, nullifiersPath string, lookupKeysPath string, leaseOwner string, leaseTTL time.Duration, maxOperations int) (daemonRunner, error) {
 	reservationService := privacyreservation.Service{Store: store}
 	switch mode {
 	case "simulated":
@@ -183,9 +190,13 @@ func buildDaemonRunnerForStore(mode string, store privacyreservation.Store, plan
 		if strings.TrimSpace(txQueryPath) == "" {
 			return nil, fmt.Errorf("-tx-query is required in live mode")
 		}
+		keys, err := privacyreservation.ReadNullifierLookupKeys(lookupKeysPath)
+		if err != nil {
+			return nil, err
+		}
 		return privacypayroll.LiveDaemon{
 			Reservation:   reservationService,
-			Executor:      fileEvidenceExecutor{store: store, plan: *plan, txQueryPath: txQueryPath, nullifiersPath: nullifiersPath},
+			Executor:      fileEvidenceExecutor{store: store, plan: *plan, txQueryPath: txQueryPath, nullifiersPath: nullifiersPath, lookupKeys: keys},
 			LeaseOwner:    leaseOwner,
 			LeaseTTL:      leaseTTL,
 			MaxOperations: maxOperations,
@@ -200,6 +211,7 @@ type fileEvidenceExecutor struct {
 	plan           privacypayroll.PayrollPlan
 	txQueryPath    string
 	nullifiersPath string
+	lookupKeys     privacyreservation.NullifierLookupKeys
 }
 
 func (e fileEvidenceExecutor) BuildProofReady(context.Context, privacypayroll.LiveOperationGroup) (privacyreservation.ProofReadyOperationUpdate, string, error) {
@@ -219,21 +231,8 @@ func (e fileEvidenceExecutor) ScanSubmitted(ctx context.Context, group privacypa
 	if err != nil {
 		return nil, "", err
 	}
-	report, err := (privacypayroll.EvidenceScanner{Store: e.store}).ScanTransferBatch(ctx, e.plan, tx, nullifiers)
-	if err != nil {
-		return nil, "", err
-	}
-	out := make(map[string]privacyreservation.OperationEvidence)
-	for _, item := range report.Evidence {
-		if item.OperationID != group.Operation.OperationID {
-			continue
-		}
-		out[item.ReservationID] = item.Evidence
-	}
-	if len(out) == 0 {
-		return nil, "no scanned evidence matched operation", privacypayroll.ErrLiveDaemonSkip
-	}
-	return out, "scanned transfer-batch tx evidence", nil
+	executor := privacypayroll.TransferBatchEvidenceExecutor{Store: e.store, Plan: e.plan, Tx: tx, Nullifiers: nullifiers, LookupKeys: e.lookupKeys}
+	return executor.ScanSubmitted(ctx, group)
 }
 
 func readPayrollPlan(path string) (*privacypayroll.PayrollPlan, error) {

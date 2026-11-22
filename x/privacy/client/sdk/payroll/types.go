@@ -41,14 +41,15 @@ type PayrollDisclosurePolicy struct {
 }
 
 type TreasuryNote struct {
-	NoteID               string
-	OwnerKeyID           string
-	NullifierLookupKey   string
-	NullifierLookupKeyID string
-	Denom                string
-	Amount               *big.Int
-	IsSpent              bool
-	ReservationID        string
+	NoteID                  string
+	OwnerKeyID              string
+	NullifierLookupKey      string
+	NullifierLookupKeyID    string
+	NullifierLookupKeyIsRaw bool `json:",omitempty"`
+	Denom                   string
+	Amount                  *big.Int
+	IsSpent                 bool
+	ReservationID           string
 }
 
 type PayrollPlan struct {

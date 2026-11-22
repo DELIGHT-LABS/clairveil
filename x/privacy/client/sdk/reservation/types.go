@@ -19,31 +19,32 @@ type NoteInventory struct {
 }
 
 type NoteReservation struct {
-	ReservationID         string
-	CompanyID             string
-	PayrollID             string
-	BatchID               string
-	ChunkID               string
-	ItemID                string
-	NoteID                string
-	OwnerKeyID            string
-	EncryptedNullifier    []byte
-	NullifierLookupKey    string
-	NullifierLookupKeyID  string
-	Status                ReservationStatus
-	ExpiresAt             time.Time
-	LeaseOwner            string
-	LeaseToken            string
-	LeaseUntil            time.Time
-	LastHeartbeatAt       time.Time
-	OperationID           string
-	SignDocHash           string
-	TxBytesHash           string
-	TxHash                string
-	AccountSequence       uint64
-	BroadcastAttemptCount int
-	LastBroadcastAt       time.Time
-	LastBroadcastError    string
+	ReservationID           string
+	CompanyID               string
+	PayrollID               string
+	BatchID                 string
+	ChunkID                 string
+	ItemID                  string
+	NoteID                  string
+	OwnerKeyID              string
+	EncryptedNullifier      []byte
+	NullifierLookupKey      string
+	NullifierLookupKeyID    string
+	NullifierLookupKeyIsRaw bool `json:",omitempty"`
+	Status                  ReservationStatus
+	ExpiresAt               time.Time
+	LeaseOwner              string
+	LeaseToken              string
+	LeaseUntil              time.Time
+	LastHeartbeatAt         time.Time
+	OperationID             string
+	SignDocHash             string
+	TxBytesHash             string
+	TxHash                  string
+	AccountSequence         uint64
+	BroadcastAttemptCount   int
+	LastBroadcastAt         time.Time
+	LastBroadcastError      string
 	// Audit is present only for a v2 audit-field preparation. It records public
 	// namespace data and a deadline, never the ephemeral encryption scalar or a
 	// prover witness. Legacy reservations intentionally leave it nil.
@@ -66,6 +67,7 @@ type PayrollOperation struct {
 	ExpectedAuditDisclosureDigest    string
 	ExpectedSelfViewDisclosureDigest string
 	ExpectedRecipientHash            string
+	ExpectedEmployeeIDHash           string `json:",omitempty"`
 	EncryptedExpectedRecipient       []byte
 	EncryptedExpectedAmount          []byte
 	ExpectedAmountHash               string
