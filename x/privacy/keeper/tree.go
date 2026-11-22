@@ -60,7 +60,7 @@ func remainingMerkleLeaves(count uint64) (uint64, error) {
 
 // EnsureCanAppendCommitments fails before a message writes more leaves than the tree can hold.
 func (k Keeper) EnsureCanAppendCommitments(ctx sdk.Context, appendCount uint64) error {
-	count, err := k.getLeafCountStrict(ctx)
+	count, err := k.GetLeafCountStrict(ctx)
 	if err != nil {
 		return err
 	}
@@ -200,7 +200,7 @@ func (k Keeper) appendCommitment(ctx sdk.Context, commitment []byte) error {
 		return err
 	}
 
-	index, err := k.getLeafCountStrict(ctx)
+	index, err := k.GetLeafCountStrict(ctx)
 	if err != nil {
 		return err
 	}
@@ -305,7 +305,10 @@ func (k Keeper) GetPath(ctx sdk.Context, commitment []byte) ([]string, []uint32,
 		return nil, nil, nil, err
 	}
 
-	count := k.GetLeafCount(ctx)
+	count, err := k.GetLeafCountStrict(ctx)
+	if err != nil {
+		return nil, nil, nil, err
+	}
 	if count == 0 {
 		return nil, nil, nil, errMerkleCommitmentNotFound
 	}
@@ -367,7 +370,7 @@ func (k Keeper) GetPath(ctx sdk.Context, commitment []byte) ([]string, []uint32,
 }
 
 func (k Keeper) ensureIncrementalTreeState(ctx sdk.Context) error {
-	count, err := k.getLeafCountStrict(ctx)
+	count, err := k.GetLeafCountStrict(ctx)
 	if err != nil {
 		return err
 	}
@@ -428,13 +431,14 @@ func (k Keeper) ensureIncrementalTreeState(ctx sdk.Context) error {
 	return nil
 }
 
+// GetLeafCount returns the count from valid store state. Use GetLeafCountStrict
+// when the caller can handle a store or state error.
 func (k Keeper) GetLeafCount(ctx sdk.Context) uint64 {
-	store := k.storeService.OpenKVStore(ctx)
-	bz, err := store.Get([]byte("LeafCount"))
-	if err != nil || bz == nil {
-		return 0
+	count, err := k.GetLeafCountStrict(ctx)
+	if err != nil {
+		panic(err)
 	}
-	return binary.BigEndian.Uint64(bz)
+	return count
 }
 
 func (k Keeper) SetLeafCount(ctx sdk.Context, count uint64) error {
@@ -596,7 +600,8 @@ func (k Keeper) HasCommitment(ctx sdk.Context, commitment []byte) (bool, error) 
 	return found, err
 }
 
-func (k Keeper) getLeafCountStrict(ctx sdk.Context) (uint64, error) {
+// GetLeafCountStrict rejects read errors and invalid stored counts.
+func (k Keeper) GetLeafCountStrict(ctx sdk.Context) (uint64, error) {
 	raw, err := k.storeService.OpenKVStore(ctx).Get([]byte("LeafCount"))
 	if err != nil {
 		return 0, err

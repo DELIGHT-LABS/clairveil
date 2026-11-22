@@ -138,26 +138,38 @@ func (am AppModule) InitGenesis(ctx sdk.Context, cdc codec.JSONCodec, data json.
 
 func (am AppModule) ExportGenesis(ctx sdk.Context, cdc codec.JSONCodec) json.RawMessage {
 	if am.AuditRuntime {
-		k, ready := am.keeper.AuditRuntimeSnapshot()
-		if !ready {
-			panic("privacy audit runtime is not initialized")
-		}
-		gs := ExportGenesis(ctx, k)
-		metadata, err := k.ExportAuditGenesisMetadata(ctx)
-		if err != nil {
-			panic(err)
-		}
-		metadata.State = gs
-		if err := metadata.Validate(); err != nil {
-			panic(err)
-		}
-		encoded, err := json.Marshal(metadata)
+		encoded, err := ExportAuditGenesis(ctx, am.keeper)
 		if err != nil {
 			panic(err)
 		}
 		return encoded
 	}
 	return cdc.MustMarshalJSON(ExportGenesis(ctx, *am.keeper))
+}
+
+// ExportAuditGenesis assembles the V4 envelope and reports invalid store
+// state to hosts with an error-returning export boundary.
+func ExportAuditGenesis(ctx sdk.Context, auditKeeper *keeper.Keeper) (json.RawMessage, error) {
+	k, ready := auditKeeper.AuditRuntimeSnapshot()
+	if !ready {
+		return nil, fmt.Errorf("privacy audit runtime is not initialized")
+	}
+	gs, err := ExportGenesisChecked(ctx, k)
+	if err != nil {
+		return nil, err
+	}
+	metadata, err := k.ExportAuditGenesisMetadata(ctx)
+	if err != nil {
+		return nil, err
+	}
+	metadata.State = gs
+	if err := metadata.Validate(); err != nil {
+		return nil, err
+	}
+	if err := metadata.ValidateReserveRestore(ctx.ChainID(), nil); err != nil {
+		return nil, err
+	}
+	return json.Marshal(metadata)
 }
 
 func (AppModule) ConsensusVersion() uint64 { return 2 }

@@ -175,12 +175,12 @@ func (v *auditKeyRecord) validate(network [32]byte, initialHeight uint64) error 
 	if err := v.Origin.validate(true); err != nil {
 		return err
 	}
-	if v.Origin.Kind == 3 {
-		if initialHeight == 0 || v.ActivationHeight != initialHeight-1 || v.RegisteredHeight != initialHeight-1 || v.Epoch != 1 {
+	if v.Epoch == 1 {
+		if initialHeight == 0 || v.Origin.Kind != 3 || v.ActivationHeight != initialHeight-1 || v.RegisteredHeight != initialHeight-1 {
 			return fmt.Errorf("invalid initial audit key")
 		}
-	} else if v.ActivationHeight <= v.RegisteredHeight {
-		return fmt.Errorf("audit key activation must be future")
+	} else if v.Origin.Kind == 3 || v.RegisteredHeight < initialHeight || v.ActivationHeight <= v.RegisteredHeight {
+		return fmt.Errorf("invalid audit key registration origin or height")
 	}
 	key, err := auditfield.ParseAuditKey(v.PK, v.KeyID[:])
 	if err != nil {

@@ -24,6 +24,10 @@ func TestAuditGenesisExportImportRetainsKeyManagementAndPrivacyState(t *testing.
 	k.audit = &auditRuntime{identity: identity, initialHeight: 1}
 	anchor := [32]byte{9}
 
+	assets := types.DefaultGenesis(identity).AssetRegistry
+	for _, denom := range []string{"uother", "uunused"} {
+		assets = append(assets, &types.AssetRegistryEntryV1{CanonicalDenom: denom, AssetId: types.ComputeAssetIDV1(denom).FillBytes(make([]byte, 32))})
+	}
 	keys := make([]*auditKeyRecord, 0, 4)
 	for epoch, scalar := range []int64{31, 37, 41, 43} {
 		activation, registered := uint64(0), uint64(0)
@@ -41,13 +45,16 @@ func TestAuditGenesisExportImportRetainsKeyManagementAndPrivacyState(t *testing.
 		if err := k.SetCircuitSetIdentity(init, identity); err != nil {
 			return err
 		}
-		if err := k.InitGenesisAssetRegistryV1(init, types.DefaultGenesis(identity).AssetRegistry); err != nil {
+		if err := k.InitGenesisAssetRegistryV1(init, assets); err != nil {
 			return err
 		}
 		if err := k.InitGenesisNullifiers(init, [][]byte{fixedFieldBytes(7)}); err != nil {
 			return err
 		}
-		if err := k.InitGenesisReserveBalancesV1(init, []*types.ReserveBalanceV1{{CanonicalDenom: "uclair", TotalDeposited: "9", TotalWithdrawn: "0"}}); err != nil {
+		if err := k.InitGenesisReserveBalancesV1(init, []*types.ReserveBalanceV1{
+			{CanonicalDenom: "uclair", TotalDeposited: "9", TotalWithdrawn: "0"},
+			{CanonicalDenom: "uother", TotalDeposited: "7", TotalWithdrawn: "2"},
+		}); err != nil {
 			return err
 		}
 		summary := &types.PrivacyScanSummaryV2{GlobalSequence: 1, Height: 9, EventType: types.EventTypeWithdraw, Nullifiers: [][]byte{fixedFieldBytes(7)}, AuditKeyId: hex.EncodeToString(keys[1].KeyID[:]), AuditKeyEpoch: 2, AuditTargetPubkey: keys[1].PK, EffectId: make([]byte, 32), CircuitSetId: types.AuditFieldCircuitSetID, PayloadVersion: types.FixedPayloadVersionV1, ScanSchemaVersion: types.PrivacyScanSchemaVersionV2}
@@ -113,6 +120,62 @@ func TestAuditGenesisExportImportRetainsKeyManagementAndPrivacyState(t *testing.
 	metadata.State, metadata.AssetRegistry = state, state.AssetRegistry
 	require.Equal(t, uint64(11), metadata.RestartHeight)
 	require.NoError(t, metadata.Validate())
+	require.Equal(t, []*types.ReserveBalanceV1{
+		{CanonicalDenom: "uclair", TotalDeposited: "9", TotalWithdrawn: "0"},
+		{CanonicalDenom: "uother", TotalDeposited: "7", TotalWithdrawn: "2"},
+		{CanonicalDenom: "uunused", TotalDeposited: "0", TotalWithdrawn: "0"},
+	}, state.ReserveBalances)
+	require.NoError(t, metadata.ValidateReserveRestore(ctx.ChainID(), nil))
+	t.Run("direct fresh API rejects an export", func(t *testing.T) {
+		r, c, _ := setupMsgServerKeeper()
+		r.audit = &auditRuntime{identity: identity, initialHeight: 1, initialKey: metadata.InitialAuditKey}
+		require.ErrorContains(t, auditinit.Run(c, func(init sdk.Context) error {
+			return r.InitializeFreshAudit(init, metadata, anchor)
+		}), "requires genesis without exported state")
+	})
+	t.Run("legacy sparse backup requires independently trusted reserves", func(t *testing.T) {
+		legacy := metadata
+		sparse := *state
+		sparse.ReserveBalances = sparse.ReserveBalances[:2]
+		legacy.State = &sparse
+		checkpoint, err := legacy.ReserveRestoreCheckpoint(ctx.ChainID())
+		require.NoError(t, err)
+		r, c, _ := setupMsgServerKeeper()
+		c = c.WithChainID(ctx.ChainID()).WithBlockHeight(int64(metadata.RestartHeight))
+		r.audit = &auditRuntime{identity: identity, initialHeight: 1, initialKey: metadata.InitialAuditKey}
+		require.NoError(t, auditinit.Run(c, func(init sdk.Context) error {
+			return r.SetCircuitSetIdentity(init, identity)
+		}))
+		restore := func(candidate types.GenesisStateV4) error {
+			return auditinit.Run(c, func(init sdk.Context) error {
+				return r.InitializeAuditMetadata(init, candidate, anchor)
+			})
+		}
+		require.ErrorContains(t, restore(legacy), "requires a trusted reserve restore checkpoint")
+		r.audit.restoreReserveCheckpoint = checkpoint[:]
+
+		missing := sparse
+		missing.ReserveBalances = missing.ReserveBalances[:1]
+		candidate := legacy
+		candidate.State = &missing
+		require.NoError(t, candidate.Validate())
+		require.ErrorContains(t, restore(candidate), "checkpoint does not match")
+		// A matching registry deletion makes the shape plausible without a pin.
+		missing.AssetRegistry = assets[:1]
+		candidate.AssetRegistry = missing.AssetRegistry
+		require.NoError(t, candidate.Validate())
+		require.NoError(t, candidate.ValidateReserveRestore(ctx.ChainID(), nil))
+		require.ErrorContains(t, restore(candidate), "checkpoint does not match")
+
+		changed := sparse
+		changed.ReserveBalances = append([]*types.ReserveBalanceV1(nil), sparse.ReserveBalances...)
+		changed.ReserveBalances[1] = &types.ReserveBalanceV1{CanonicalDenom: "uother", TotalDeposited: "8", TotalWithdrawn: "3"}
+		candidate = legacy
+		candidate.State = &changed
+		require.NoError(t, candidate.Validate())
+		require.ErrorContains(t, restore(candidate), "checkpoint does not match")
+		require.NoError(t, restore(legacy))
+	})
 	t.Run("withdraw history requires a reserve row", func(t *testing.T) {
 		candidate := *state
 		candidate.ReserveBalances = nil
@@ -216,6 +279,12 @@ func TestAuditGenesisExportImportRetainsKeyManagementAndPrivacyState(t *testing.
 		}
 		return restored.InitGenesisPrivacyIndexV2(init, state.PrivacyGlobalSequence, state.PrivacyEvents, state.PrivacyScanSummaries, state.PrivacyScanOutputs)
 	}))
+
+	require.NoError(t, restored.validateAuditKeyIndex(restoredCtx, metadata.AuditKeyHistory))
+	recoveredStore := restored.storeService.OpenKVStore(restoredCtx)
+	require.NoError(t, recoveredStore.Delete(auditKeyIDIndexKey(keys[2].KeyID[:])))
+	require.ErrorContains(t, restored.validateAuditKeyIndex(restoredCtx, metadata.AuditKeyHistory), "incomplete")
+	require.NoError(t, recoveredStore.Set(auditKeyIDIndexKey(keys[2].KeyID[:]), sdk.Uint64ToBigEndian(3)))
 
 	for epoch := uint64(1); epoch <= 4; epoch++ {
 		_, _, err := restored.getAuditKey(restoredCtx, epoch)

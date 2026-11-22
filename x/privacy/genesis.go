@@ -66,57 +66,66 @@ func InitGenesis(ctx sdk.Context, k keeper.Keeper, genState types.GenesisState) 
 
 // ExportGenesis returns the module's exported genesis.
 func ExportGenesis(ctx sdk.Context, k keeper.Keeper) *types.GenesisState {
+	genesis, err := ExportGenesisChecked(ctx, k)
+	if err != nil {
+		panic(err)
+	}
+	return genesis
+}
+
+// ExportGenesisChecked returns store and validation errors to the caller.
+func ExportGenesisChecked(ctx sdk.Context, k keeper.Keeper) (*types.GenesisState, error) {
 	identity, found, err := k.GetCircuitSetIdentity(ctx)
 	if err != nil {
-		panic(fmt.Errorf("failed to export privacy circuit identity: %w", err))
+		return nil, fmt.Errorf("failed to export privacy circuit identity: %w", err)
 	}
 	if !found {
-		panic("failed to export privacy circuit identity: identity is missing")
+		return nil, fmt.Errorf("failed to export privacy circuit identity: identity is missing")
 	}
 	genesis := types.DefaultGenesis(identity)
 
 	commitments, err := k.ExportGenesisCommitments(ctx)
 	if err != nil {
-		panic(fmt.Errorf("failed to export privacy commitments: %w", err))
+		return nil, fmt.Errorf("failed to export privacy commitments: %w", err)
 	}
 
 	historicalRoots, err := k.ExportGenesisHistoricalRoots(ctx)
 	if err != nil {
-		panic(fmt.Errorf("failed to export privacy historical roots: %w", err))
+		return nil, fmt.Errorf("failed to export privacy historical roots: %w", err)
 	}
 
 	nullifiers, err := k.ExportGenesisNullifiers(ctx)
 	if err != nil {
-		panic(fmt.Errorf("failed to export privacy nullifiers: %w", err))
+		return nil, fmt.Errorf("failed to export privacy nullifiers: %w", err)
 	}
 	assetRegistry, err := k.ExportGenesisAssetRegistryV1(ctx)
 	if err != nil {
-		panic(fmt.Errorf("failed to export privacy asset registry: %w", err))
+		return nil, fmt.Errorf("failed to export privacy asset registry: %w", err)
 	}
 	rootSnapshots, err := k.ExportGenesisMerkleRootSnapshotsV1(ctx)
 	if err != nil {
-		panic(fmt.Errorf("failed to export privacy merkle root snapshots: %w", err))
+		return nil, fmt.Errorf("failed to export privacy merkle root snapshots: %w", err)
 	}
 	reserveBalances, err := k.ExportGenesisReserveBalancesV1(ctx)
 	if err != nil {
-		panic(fmt.Errorf("failed to export privacy reserve balances: %w", err))
+		return nil, fmt.Errorf("failed to export privacy reserve balances: %w", err)
 	}
 	privacyEvents, err := k.ExportGenesisPrivacyEventsV1(ctx)
 	if err != nil {
-		panic(fmt.Errorf("failed to export privacy events: %w", err))
+		return nil, fmt.Errorf("failed to export privacy events: %w", err)
 	}
 	privacyScanSummaries, privacyScanOutputs, err := k.ExportGenesisPrivacyScanV2(ctx)
 	if err != nil {
-		panic(fmt.Errorf("failed to export privacy scan index: %w", err))
+		return nil, fmt.Errorf("failed to export privacy scan index: %w", err)
 	}
 	globalSequence, err := k.GetPrivacyGlobalSequence(ctx)
 	if err != nil {
-		panic(fmt.Errorf("failed to export privacy global sequence: %w", err))
+		return nil, fmt.Errorf("failed to export privacy global sequence: %w", err)
 	}
 
 	auditConfig, auditConfigured, err := k.GetAuditConfigV1(ctx)
 	if err != nil {
-		panic(fmt.Errorf("failed to export privacy audit config: %w", err))
+		return nil, fmt.Errorf("failed to export privacy audit config: %w", err)
 	}
 
 	genesis.Commitments = commitments
@@ -139,7 +148,7 @@ func ExportGenesis(ctx sdk.Context, k keeper.Keeper) *types.GenesisState {
 		validate = genesis.ValidateAuditV4
 	}
 	if err := validate(); err != nil {
-		panic(fmt.Errorf("exported privacy genesis state is invalid: %w", err))
+		return nil, fmt.Errorf("exported privacy genesis state is invalid: %w", err)
 	}
-	return genesis
+	return genesis, nil
 }

@@ -321,7 +321,17 @@ Host는 `ConfigureAuditRuntime`에 `ExpectedInitialAuditKey: config.InitialAudit
 
 Export context에도 실제 chain ID를 설정합니다. V4의 `State`는 `ValidateAuditV4`로 검증하는 projection-only 형식이며 `PrivacyEvents`는 비어 있어야 합니다. Legacy `GenesisState.Validate`의 event/summary 일대일 계약은 유지됩니다. Audit import는 trusted genesis scope에서 구성된 네 V2 verifier와 snapshot을 검증합니다. Export를 복원할 때 요청 `InitialHeight`는 `RestartHeight`와 같아야 하며, pending activation이 그 높이와 같으면 첫 `BeginAuditBlock`에서 한 번 활성화됩니다. 더 미래의 activation은 pending으로 유지됩니다.
 
-Genesis 뒤에는 governance가 V2 management message 세 개로 future key epoch를 schedule하고 pending epoch를 cancel하거나 privacy halt를 변경합니다. Client는 V2 audit configuration, key schedule, epoch history를 query합니다. `show-disclosure-pubkey`는 user/self-view disclosure helper이며 initial audit key 생성에 사용하면 안 됩니다.
+Genesis 뒤에는 governance가 V2 management message 세 개로 future key epoch를 schedule하고 pending epoch를 cancel하거나 privacy halt를 변경합니다. Client는 V2 audit configuration, key schedule, epoch history를 query합니다. 현재 활성 키는 V2 `AuditKeySchedule`에서 조회합니다. V1 `AuditConfig`는 별도로 저장된 V1 호환 설정을 반환합니다. `show-disclosure-pubkey`는 user/self-view disclosure helper이며 initial audit key 생성에 사용하면 안 됩니다.
+
+### V4 export 복원과 reserve 체크포인트
+
+새 V4 export는 등록된 모든 denom의 reserve 행을 기록합니다. 미사용 denom도 `0/0`으로 기록됩니다. 기본 복원은 입력의 자산 등록부와 reserve 행을 대조하므로 등록부가 보존된 백업에서 reserve 행 하나가 빠져도 거부합니다. 등록부와 해당 reserve 행을 함께 삭제했거나, 누계를 바꾸고 유효한 담보를 맞춘 입력은 구조 검사만으로 구별할 수 없습니다. V4 scan 요약에는 denom과 금액이 없으며, 은행 잔액에는 잉여금이 포함될 수 있습니다.
+
+이전 V4 exporter는 미사용 denom의 행을 생략했습니다. 이처럼 행이 일부 생략된 기존 백업은 신뢰하는 원 체인의 동일 높이 자료에서 별도로 구한 reserve 체크포인트로 복원할 수 있습니다. 체크포인트를 설정하면 모든 행이 있는 입력에도 같은 대조를 적용합니다. 새 체인 초기화에는 체크포인트가 필요 없습니다.
+
+1. 신뢰하는 원본 V4 export에서 `clairveild validate /path/to/source-genesis.json --print-reserve-checkpoint`를 실행해 마지막 줄의 64자리 16진수 값을 별도로 보관합니다. 이전 형식의 원본을 보유하지 않은 경우에는 인증한 원 DB나 아카이브의 커밋 높이 `restart_height - 1`에서 새 export를 만들어 사용할 수 있습니다. 새 exporter가 `0/0` 행을 채운 체크포인트는 기존 sparse 파일의 값과 다릅니다. 복원 후보에서 계산한 값만으로 원본의 완전성을 입증할 수 없습니다.
+2. `clairveild validate /path/to/restore-genesis.json --trusted-reserve-checkpoint HEX`로 동일한 값을 대조합니다. 노드의 `--audit-config` JSON에 `"trusted_restore_reserve_checkpoint": "HEX"`를 넣으면 실제 초기화 시에도 불일치 또는 필수 체크포인트 부재로 복원이 중단됩니다. 별도 호스트는 동일한 32바이트 SHA-256 다이제스트를 `AuditRuntimeConfig.TrustedRestoreReserveCheckpoint`로 전달합니다.
+3. 체크포인트가 고정하는 투영은 `clairveil/v4/reserve-restore/checkpoint/v1` 도메인, chain ID와 `network_nonce32`의 네트워크 다이제스트, `initial_height`, `restart_height`, 정렬된 자산 등록부의 각 `canonical_denom`과 `asset_id`, 정렬된 reserve 행의 각 `canonical_denom`, `total_deposited`, `total_withdrawn`입니다. bank 잔액, scan record, 키 이력, 나머지 genesis 모듈은 투영에 포함되지 않습니다. 전체 genesis의 진본성은 신뢰하는 원 체인 자료로 별도 확인해야 합니다.
 
 ### 6.1 Audit private key custody
 

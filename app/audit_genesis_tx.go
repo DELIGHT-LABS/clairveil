@@ -7,6 +7,7 @@ import (
 	"github.com/cosmos/cosmos-sdk/baseapp"
 	storetypes "github.com/cosmos/cosmos-sdk/store/v2/types"
 	sdk "github.com/cosmos/cosmos-sdk/types"
+	genutiltypes "github.com/cosmos/cosmos-sdk/x/genutil/types"
 )
 
 // scopedGenesisTxHandler makes genutil's genesis transactions execute against
@@ -56,6 +57,15 @@ func (h *scopedGenesisTxHandler) ExecuteGenesisTx(txBytes []byte) error {
 	if store == nil {
 		return fmt.Errorf("genesis transaction handler is not bound")
 	}
-	_, _, _, err := h.app.RunTx(sdk.ExecModeFinalize, txBytes, nil, -1, store, nil)
+	// RunTx creates its own SDK context. Enforce genutil's supported message
+	// contract before ante or message execution, even during a state restore.
+	tx, err := h.app.TxDecode(txBytes)
+	if err != nil {
+		return err
+	}
+	if err := genutiltypes.DefaultMessageValidator(tx.GetMsgs()); err != nil {
+		return err
+	}
+	_, _, _, err = h.app.RunTx(sdk.ExecModeFinalize, txBytes, tx, -1, store, nil)
 	return err
 }

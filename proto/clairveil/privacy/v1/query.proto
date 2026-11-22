@@ -49,7 +49,8 @@ service Query {
         "/clairveil/privacy/v1/merkle_path/{commitment_hex}";
   }
 
-  // Audit master disclosure 설정 조회
+  // Legacy V1 audit disclosure configuration. Use the V2 AuditKeySchedule
+  // query for the active V2 audit key epoch.
   rpc AuditConfig(QueryAuditConfigRequest) returns (QueryAuditConfigResponse) {
     option (google.api.http).get = "/clairveil/privacy/v1/audit_config";
   }

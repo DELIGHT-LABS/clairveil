@@ -16,6 +16,8 @@ type MerklePathQuerier interface {
 	MerklePath(ctx context.Context, in *privacytypes.QueryMerklePathRequest, opts ...grpc.CallOption) (*privacytypes.QueryMerklePathResponse, error)
 }
 
+// AuditConfigQuerier reads V1 disclosure configuration. V2 consumers use
+// AuditV2QueryProvider to resolve and validate the active audit key.
 type AuditConfigQuerier interface {
 	AuditConfig(ctx context.Context, in *privacytypes.QueryAuditConfigRequest, opts ...grpc.CallOption) (*privacytypes.QueryAuditConfigResponse, error)
 }

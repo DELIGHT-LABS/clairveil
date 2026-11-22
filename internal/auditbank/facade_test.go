@@ -99,3 +99,20 @@ func TestFacadeIncomingAndNestedRollback(t *testing.T) {
 		return nil
 	}))
 }
+
+func TestPrincipalReleaseUsesBankRecipientPolicy(t *testing.T) {
+	ctx, bank, _, user := bankFixture(t)
+	principal := NewPrincipal(bank)
+	privacy := at.NewModuleAddress("privacy")
+	blocked := at.NewModuleAddress("bonded_tokens_pool")
+	bank.GetBlockedAddresses()[blocked.String()] = true
+	coin := sdk.NewInt64Coin("utest", 1)
+
+	require.ErrorContains(t, principal.Release(ctx, blocked, coin), "blocked by bank policy")
+	require.EqualValues(t, 20, bank.GetBalance(ctx, privacy, "utest").Amount.Int64())
+	require.EqualValues(t, 10, bank.GetBalance(ctx, blocked, "utest").Amount.Int64())
+	require.NoError(t, principal.Release(ctx, user, coin))
+	require.EqualValues(t, 101, bank.GetBalance(ctx, user, "utest").Amount.Int64())
+	// The same policy does not prohibit a deposit to the privacy module.
+	require.NoError(t, principal.Lock(ctx, user, coin))
+}

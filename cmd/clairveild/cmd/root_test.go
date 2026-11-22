@@ -1,9 +1,12 @@
 package cmd
 
 import (
+	"bytes"
 	"context"
 	"encoding/binary"
+	"encoding/hex"
 	"encoding/json"
+	"io"
 	"math/big"
 	"os"
 	"path/filepath"
@@ -24,10 +27,13 @@ import (
 	"github.com/cosmos/cosmos-sdk/store/v2/rootmulti"
 	storetypes "github.com/cosmos/cosmos-sdk/store/v2/types"
 	sdk "github.com/cosmos/cosmos-sdk/types"
+	banktypes "github.com/cosmos/cosmos-sdk/x/bank/types"
+	genutiltypes "github.com/cosmos/cosmos-sdk/x/genutil/types"
 	"github.com/spf13/cobra"
 	"github.com/spf13/viper"
 	"github.com/stretchr/testify/require"
 
+	"github.com/DELIGHT-LABS/clairveil/app"
 	clairveiltypes "github.com/DELIGHT-LABS/clairveil/types"
 )
 
@@ -154,6 +160,70 @@ func TestNewPrivacyAppValidatesLoadedState(t *testing.T) {
 		return opts
 	}
 	opts := options(config)
+	t.Run("CLI init writes the CLAIR display metadata", func(t *testing.T) {
+		home := t.TempDir()
+		root := NewRootCmd()
+		root.SetOut(io.Discard)
+		root.SetErr(io.Discard)
+		root.SetArgs([]string{"init", "reference", "--home", home, "--audit-config", opts.Get(auditConfigFlag).(string)})
+		require.NoError(t, root.ExecuteContext(svrcmd.CreateExecuteContext(context.Background())))
+		genesis, err := genutiltypes.AppGenesisFromFile(filepath.Join(home, "config", "genesis.json"))
+		require.NoError(t, err)
+		var state app.GenesisState
+		require.NoError(t, json.Unmarshal(genesis.AppState, &state))
+		var bank banktypes.GenesisState
+		require.NoError(t, app.NewClientCodec().AppCodec.UnmarshalJSON(state[banktypes.ModuleName], &bank))
+		require.Len(t, bank.DenomMetadata, 1)
+		metadata := bank.DenomMetadata[0]
+		require.Equal(t, clairveiltypes.DefaultDenom, metadata.Base)
+		require.Equal(t, "clair", metadata.Display)
+		require.Equal(t, "CLAIR", metadata.Symbol)
+		require.Len(t, metadata.DenomUnits, 2)
+		require.EqualValues(t, clairveiltypes.DefaultDenomPrecision, metadata.DenomUnits[1].Exponent)
+
+		t.Run("CLI verifies the reserve checkpoint for a legacy sparse export", func(t *testing.T) {
+			privacy, err := privacytypes.ParseFreshGenesisV4(state[privacytypes.ModuleName])
+			require.NoError(t, err)
+			privacy.State = privacytypes.DefaultGenesis(privacy.CircuitSetIdentity)
+			privacy.RestartHeight, privacy.ActiveAuditEpoch = 2, 1
+			anchor, err := privacymodule.ComputeAuditGenesisAnchor(chainID, privacy.NetworkNonce, 1)
+			require.NoError(t, err)
+			privacy.AuditKeyHistory = []*privacytypes.AuditKeyHistoryV4{{
+				Epoch: 1, KeyID: config.InitialAuditKey.KeyID,
+				Suite: config.InitialAuditKey.Suite, PublicKey: config.InitialAuditKey.PublicKey,
+				PoP: config.InitialAuditKey.PoP, Origin: &privacytypes.AuditOriginV4{Kind: 3, Anchor: anchor[:]},
+			}}
+			require.NoError(t, privacy.Validate())
+			state[privacytypes.ModuleName], err = json.Marshal(privacy)
+			require.NoError(t, err)
+			genesis.AppState, err = json.Marshal(state)
+			require.NoError(t, err)
+			genesis.InitialHeight = 2
+			path := filepath.Join(home, "sparse-export.json")
+			require.NoError(t, genesis.SaveAs(path))
+
+			run := func(flags ...string) (string, error) {
+				command := NewRootCmd()
+				var output bytes.Buffer
+				command.SetOut(&output)
+				command.SetErr(io.Discard)
+				command.SilenceUsage, command.SilenceErrors = true, true
+				command.SetArgs(append([]string{"validate", path}, flags...))
+				err := svrcmd.Execute(command, "CLAIRVEIL_TEST", home)
+				return output.String(), err
+			}
+			_, err = run()
+			require.ErrorContains(t, err, "requires a trusted reserve restore checkpoint")
+			checkpoint, err := privacy.ReserveRestoreCheckpoint(chainID)
+			require.NoError(t, err)
+			pin := hex.EncodeToString(checkpoint[:])
+			output, err := run("--print-reserve-checkpoint")
+			require.NoError(t, err)
+			require.True(t, strings.HasSuffix(strings.TrimSpace(output), pin))
+			_, err = run("--trusted-reserve-checkpoint", pin)
+			require.NoError(t, err)
+		})
+	})
 	for _, height := range []int64{-1, 0} {
 		a, err := newPrivacyApp(log.NewNopLogger(), dbm.NewMemDB(), opts, height)
 		require.NoError(t, err)

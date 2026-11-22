@@ -902,7 +902,9 @@ func TestMsgServerTransferRejectsOverflowAsTreeStateError(t *testing.T) {
 	require.Error(t, err)
 	require.Contains(t, err.Error(), "exceeds max capacity")
 	require.NotContains(t, err.Error(), "not enough merkle tree capacity")
-	require.Equal(t, MaxMerkleLeaves+1, k.GetLeafCount(ctx))
+	leafCount, readErr := k.storeService.OpenKVStore(ctx).Get([]byte("LeafCount"))
+	require.NoError(t, readErr)
+	require.Equal(t, sdk.Uint64ToBigEndian(MaxMerkleLeaves+1), leafCount)
 	require.False(t, k.HasNullifier(ctx, fixedFieldBytes(62)))
 	require.False(t, k.HasNullifier(ctx, fixedFieldBytes(63)))
 }

@@ -127,12 +127,22 @@ func (k auditMsgServer) ScheduleAuditKeyEpoch(goCtx context.Context, msg *privac
 	if pending != 0 {
 		return nil, fmt.Errorf("an audit epoch is already pending")
 	}
-	maxEpoch, err := k.maxAuditEpoch(ctx, key.ID())
+	cache, publish := ctx.CacheContext()
+	maxEpoch, err := k.ensureAuditKeyIndex(cache)
 	if err != nil {
 		return nil, err
 	}
 	if maxEpoch == math.MaxUint64 || msg.Epoch != maxEpoch+1 || maxEpoch == 0 {
 		return nil, fmt.Errorf("audit epoch must be registered max+1 after initialization")
+	}
+	store := k.storeService.OpenKVStore(cache)
+	idKey := auditKeyIDIndexKey(key.IDBytes())
+	used, err := store.Has(idKey)
+	if err != nil {
+		return nil, err
+	}
+	if used {
+		return nil, fmt.Errorf("audit key ID cannot be reused")
 	}
 	origin, err := k.auditExecutionOrigin(ctx)
 	if err != nil {
@@ -147,51 +157,30 @@ func (k auditMsgServer) ScheduleAuditKeyEpoch(goCtx context.Context, msg *privac
 	if err != nil {
 		return nil, err
 	}
-	cache, publish := ctx.CacheContext()
-	store := k.storeService.OpenKVStore(cache)
-	if err := store.Set(auditEpochKey(auditEpochPrefix, msg.Epoch), encoded); err != nil {
+	epochKey := auditEpochKey(auditEpochPrefix, msg.Epoch)
+	exists, err := store.Has(epochKey)
+	if err != nil {
 		return nil, err
 	}
-	var epoch [8]byte
-	binary.BigEndian.PutUint64(epoch[:], msg.Epoch)
-	if err := store.Set(auditEpochKey(auditActivationPrefix, msg.ActivationHeight), epoch[:]); err != nil {
+	if exists {
+		return nil, fmt.Errorf("audit epoch is already registered")
+	}
+	if err := store.Set(epochKey, encoded); err != nil {
+		return nil, err
+	}
+	epoch := sdk.Uint64ToBigEndian(msg.Epoch)
+	if err := store.Set(idKey, epoch); err != nil {
+		return nil, err
+	}
+	if err := store.Set([]byte{auditKeyIndexPrefix}, epoch); err != nil {
+		return nil, err
+	}
+	if err := store.Set(auditEpochKey(auditActivationPrefix, msg.ActivationHeight), epoch); err != nil {
 		return nil, err
 	}
 	cache.EventManager().EmitEvent(sdk.NewEvent(types.EventTypeAuditKeyScheduled, sdk.NewAttribute("epoch", fmt.Sprint(record.Epoch)), sdk.NewAttribute("key_id", hex.EncodeToString(record.KeyID[:])), sdk.NewAttribute("activation_height", fmt.Sprint(record.ActivationHeight))))
 	publish()
 	return &privacyv2.MsgScheduleAuditKeyEpochResponse{}, nil
-}
-func (k Keeper) maxAuditEpoch(ctx sdk.Context, newID [32]byte) (max uint64, returnErr error) {
-	it, err := k.storeService.OpenKVStore(ctx).Iterator([]byte{auditEpochPrefix}, []byte{auditEpochPrefix + 1})
-	if err != nil {
-		return 0, err
-	}
-	defer func() {
-		if err := it.Close(); err != nil {
-			returnErr = errors.Join(returnErr, err)
-		}
-	}()
-	network, err := k.auditNetwork(ctx)
-	if err != nil {
-		return 0, err
-	}
-	for ; it.Valid(); it.Next() {
-		if len(it.Key()) != 9 {
-			return 0, fmt.Errorf("malformed audit epoch key")
-		}
-		v, err := decodeAuditKey(it.Value(), network, k.audit.initialHeight)
-		if err != nil {
-			return 0, err
-		}
-		if v.Epoch != binary.BigEndian.Uint64(it.Key()[1:]) || v.Epoch != max+1 {
-			return 0, fmt.Errorf("noncontiguous audit epoch history")
-		}
-		if v.KeyID == newID {
-			return 0, fmt.Errorf("audit key ID cannot be reused")
-		}
-		max = v.Epoch
-	}
-	return max, nil
 }
 func (k auditMsgServer) CancelPendingAuditEpoch(goCtx context.Context, msg *privacyv2.MsgCancelPendingAuditEpoch) (*privacyv2.MsgCancelPendingAuditEpochResponse, error) {
 	ctx := sdk.UnwrapSDKContext(goCtx)
@@ -244,19 +233,28 @@ func (k auditMsgServer) SetPrivacyHalt(goCtx context.Context, msg *privacyv2.Msg
 	if err := k.checkAuditAuthority(ctx, msg.Authority); err != nil {
 		return nil, err
 	}
+	cache, publish := ctx.CacheContext()
 	if !msg.Halted {
-		if _, err := k.activeAuditKey(ctx); err != nil {
+		active, err := k.activeAuditKey(cache)
+		if err != nil {
 			return nil, err
 		}
-		if _, err := k.maxAuditEpoch(ctx, [32]byte{}); err != nil {
+		maxEpoch, err := k.ensureAuditKeyIndex(cache)
+		if err != nil {
 			return nil, err
+		}
+		indexed, err := k.storeService.OpenKVStore(cache).Get(auditKeyIDIndexKey(active.KeyID[:]))
+		if err != nil {
+			return nil, err
+		}
+		if len(indexed) != 8 || binary.BigEndian.Uint64(indexed) != active.Epoch || maxEpoch < active.Epoch {
+			return nil, fmt.Errorf("active audit key index mismatch")
 		}
 	}
 	b := byte(0)
 	if msg.Halted {
 		b = 1
 	}
-	cache, publish := ctx.CacheContext()
 	if err := k.storeService.OpenKVStore(cache).Set([]byte{auditHaltPrefix}, []byte{b}); err != nil {
 		return nil, err
 	}

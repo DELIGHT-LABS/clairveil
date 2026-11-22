@@ -123,6 +123,10 @@ func TestAuditAppExportRestoreRealProofIntegration(t *testing.T) {
 	})
 	genesis[banktypes.ModuleName] = a.appCodec.MustMarshalJSON(bank)
 	fresh := privacytypes.GenesisStateV4{FormatVersion: 4, Mode: "FRESH", NetworkNonce: nonce[:], InitialHeight: 1, InitialAuditKey: initial, CircuitSetIdentity: identity, AssetRegistry: privacytypes.DefaultGenesis(identity).AssetRegistry, TreeCapacity: 1 << 32}
+	fresh.AssetRegistry = append(fresh.AssetRegistry, &privacytypes.AssetRegistryEntryV1{
+		CanonicalDenom: "uother",
+		AssetId:        privacytypes.ComputeAssetIDV1("uother").FillBytes(make([]byte, 32)),
+	})
 	genesis[privacytypes.ModuleName], err = json.Marshal(fresh)
 	require.NoError(t, err)
 	raw, err := json.Marshal(genesis)
@@ -269,6 +273,10 @@ func TestAuditAppExportRestoreRealProofIntegration(t *testing.T) {
 	require.EqualValues(t, 2, exportedPrivacy.State.PrivacyGlobalSequence)
 	require.Equal(t, "7", exportedPrivacy.State.ReserveBalances[0].TotalDeposited)
 	require.Equal(t, "7", exportedPrivacy.State.ReserveBalances[0].TotalWithdrawn)
+	require.Len(t, exportedPrivacy.State.ReserveBalances, 2)
+	require.Equal(t, "uother", exportedPrivacy.State.ReserveBalances[1].CanonicalDenom)
+	require.Equal(t, "0", exportedPrivacy.State.ReserveBalances[1].TotalDeposited)
+	require.Equal(t, "0", exportedPrivacy.State.ReserveBalances[1].TotalWithdrawn)
 	require.NotNil(t, exportedPrivacy.PendingAuditKey, "scheduled key must survive commit and reload")
 	require.EqualValues(t, 2, exportedPrivacy.PendingAuditKey.Epoch)
 	require.EqualValues(t, 3, exportedPrivacy.PendingAuditKey.ActivationHeight)
@@ -276,6 +284,39 @@ func TestAuditAppExportRestoreRealProofIntegration(t *testing.T) {
 	restored := newApp(dbm.NewMemDB(), false)
 	defer restored.Close()
 	restoreReq := &abci.RequestInitChain{ChainId: chainID, InitialHeight: exported.Height, AppStateBytes: exported.AppState, Time: now.Add(3 * time.Second), ConsensusParams: &exported.ConsensusParams}
+	t.Run("legacy sparse restore requires independent checkpoint before publishing", func(t *testing.T) {
+		legacy, err := privacytypes.ParseFreshGenesisV4(exportedModules[privacytypes.ModuleName])
+		require.NoError(t, err)
+		legacy.State.ReserveBalances = legacy.State.ReserveBalances[:1]
+		checkpoint, err := legacy.ReserveRestoreCheckpoint(chainID)
+		require.NoError(t, err)
+		legacyPrivacy, err := json.Marshal(legacy)
+		require.NoError(t, err)
+		var modules GenesisState
+		require.NoError(t, json.Unmarshal(exported.AppState, &modules))
+		modules[privacytypes.ModuleName] = legacyPrivacy
+		request := *restoreReq
+		request.AppStateBytes, err = json.Marshal(modules)
+		require.NoError(t, err)
+
+		unpinned := newApp(dbm.NewMemDB(), false)
+		defer unpinned.Close()
+		_, err = unpinned.InitChain(&request)
+		require.ErrorContains(t, err, "requires a trusted reserve restore checkpoint")
+		ctx := unpinned.GetContextForFinalizeBlock(nil)
+		require.Nil(t, unpinned.AccountKeeper.GetAccount(ctx, actor))
+		it := ctx.KVStore(unpinned.keys[privacytypes.StoreKey]).Iterator(nil, nil)
+		require.False(t, it.Valid())
+		require.NoError(t, it.Close())
+
+		pinnedConfig := config
+		pinnedConfig.TrustedRestoreReserveCheckpoint = checkpoint[:]
+		pinned := NewAuditFieldApp(log.NewNopLogger(), dbm.NewMemDB(), nil, testAppOptions{}, pinnedConfig, baseapp.SetChainID(chainID))
+		defer pinned.Close()
+		require.NoError(t, pinned.LoadLatestVersion())
+		_, err = pinned.InitChain(&request)
+		require.NoError(t, err)
+	})
 	t.Run("restore requires collateral in the liability denom", func(t *testing.T) {
 		short, err := privacytypes.ParseFreshGenesisV4(exportedModules[privacytypes.ModuleName])
 		require.NoError(t, err)

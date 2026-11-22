@@ -3,8 +3,9 @@ package auditbank
 import (
 	"context"
 	"fmt"
-	"github.com/DELIGHT-LABS/clairveil/internal/auditinit"
 	"sync"
+
+	"github.com/DELIGHT-LABS/clairveil/internal/auditinit"
 
 	privacytypes "github.com/DELIGHT-LABS/clairveil/x/privacy/types"
 	sdk "github.com/cosmos/cosmos-sdk/types"
@@ -81,5 +82,9 @@ func (p *auditPrincipal) Lock(ctx sdk.Context, funder sdk.AccAddress, coin sdk.C
 	return p.send(ctx, funder, authtypes.NewModuleAddress(privacytypes.ModuleName), coin)
 }
 func (p *auditPrincipal) Release(ctx sdk.Context, recipient sdk.AccAddress, coin sdk.Coin) error {
+	// Match the host bank's public payment destination policy.
+	if p.bank.BlockedAddr(recipient) {
+		return fmt.Errorf("privacy withdrawal recipient %s is blocked by bank policy", recipient)
+	}
 	return p.send(ctx, authtypes.NewModuleAddress(privacytypes.ModuleName), recipient, coin)
 }

@@ -447,8 +447,16 @@ func TestAuditManagementCommandsRemainAllowed(t *testing.T) {
 	require.ErrorContains(t, err, "suite 3")
 	_, err = server.ScheduleAuditKeyEpoch(sdk.WrapSDKContext(ctx), &privacyv2.MsgScheduleAuditKeyEpoch{Authority: authority, Epoch: 2, ActivationHeight: 80, PublicKey: nextKey.Point().Bytes(), Suite: uint32(auditfield.AuditSuite), PossessionProof: nextPoPBytes})
 	require.NoError(t, err)
+	lastEpoch, err := store.Get([]byte{auditKeyIndexPrefix})
+	require.NoError(t, err)
+	require.Equal(t, sdk.Uint64ToBigEndian(2), lastEpoch)
 	_, err = server.CancelPendingAuditEpoch(sdk.WrapSDKContext(ctx), &privacyv2.MsgCancelPendingAuditEpoch{Authority: authority, Epoch: 2})
 	require.NoError(t, err)
+	// Cancelled keys retain their index entries. A subsequent management
+	// command no longer visits the epoch history.
+	server.storeService = testFaultStoreService{parent: k.storeService, iteratorStart: []byte{auditEpochPrefix}}
+	_, err = server.ScheduleAuditKeyEpoch(sdk.WrapSDKContext(ctx), &privacyv2.MsgScheduleAuditKeyEpoch{Authority: authority, Epoch: 3, ActivationHeight: 81, PublicKey: nextKey.Point().Bytes(), Suite: uint32(auditfield.AuditSuite), PossessionProof: nextPoPBytes})
+	require.ErrorContains(t, err, "audit key ID cannot be reused")
 	_, err = server.SetPrivacyHalt(sdk.WrapSDKContext(ctx), &privacyv2.MsgSetPrivacyHalt{Authority: authority, Halted: true})
 	require.NoError(t, err)
 	_, err = server.SetPrivacyHalt(sdk.WrapSDKContext(ctx), &privacyv2.MsgSetPrivacyHalt{Authority: authority, Halted: false})

@@ -21,6 +21,7 @@ import (
 // keys or initialize state. P5 owns authenticated initialization.
 type AuditPrincipalAdapter interface {
 	Lock(ctx sdk.Context, funder sdk.AccAddress, coin sdk.Coin) error
+	// Release must enforce the host bank's public payment recipient policy.
 	Release(ctx sdk.Context, recipient sdk.AccAddress, coin sdk.Coin) error
 }
 
@@ -34,19 +35,23 @@ type AuditRuntimeConfig struct {
 	ArtifactDir             string
 	ExpectedIdentity        *types.CircuitSetIdentity
 	ExpectedInitialAuditKey types.InitialAuditKeyV4
-	NetworkNonce            [32]byte
-	InitialHeight           uint64
-	Authority               string
+	// TrustedRestoreReserveCheckpoint comes from independent source-chain
+	// data. It is required to restore legacy V4 exports with sparse reserves.
+	TrustedRestoreReserveCheckpoint []byte
+	NetworkNonce                    [32]byte
+	InitialHeight                   uint64
+	Authority                       string
 }
 type auditRuntime struct {
-	runtimeStore  store.KVStoreService
-	principal     AuditPrincipalAdapter
-	registry      *zk.ArtifactRegistry
-	identity      *types.CircuitSetIdentity
-	initialKey    types.InitialAuditKeyV4
-	nonce         [32]byte
-	initialHeight uint64
-	authority     string
+	runtimeStore             store.KVStoreService
+	principal                AuditPrincipalAdapter
+	registry                 *zk.ArtifactRegistry
+	identity                 *types.CircuitSetIdentity
+	initialKey               types.InitialAuditKeyV4
+	nonce                    [32]byte
+	initialHeight            uint64
+	authority                string
+	restoreReserveCheckpoint []byte
 }
 
 func (k *Keeper) ConfigureAuditRuntime(config AuditRuntimeConfig) error {
@@ -55,6 +60,9 @@ func (k *Keeper) ConfigureAuditRuntime(config AuditRuntimeConfig) error {
 	}
 	if k.AuditRuntimeEnabled() {
 		return fmt.Errorf("audit runtime is immutable once configured")
+	}
+	if len(config.TrustedRestoreReserveCheckpoint) != 0 && len(config.TrustedRestoreReserveCheckpoint) != sha256.Size {
+		return fmt.Errorf("trusted restore reserve checkpoint must be a SHA-256 digest")
 	}
 	if config.InitialHeight == 0 || config.InitialHeight > 1<<63-1 {
 		return fmt.Errorf("audit initial height is invalid")
@@ -83,7 +91,17 @@ func (k *Keeper) ConfigureAuditRuntime(config AuditRuntimeConfig) error {
 	if err := registry.CheckReadiness(zk.ArtifactRoleValidator, zk.AuditFieldCircuitIDs(), identity); err != nil {
 		return err
 	}
-	return k.publishAuditRuntime(&auditRuntime{runtimeStore: config.RuntimeStore, principal: config.PrincipalAdapter, registry: registry, identity: identity, initialKey: key, nonce: config.NetworkNonce, initialHeight: config.InitialHeight, authority: config.Authority})
+	return k.publishAuditRuntime(&auditRuntime{
+		runtimeStore:             config.RuntimeStore,
+		principal:                config.PrincipalAdapter,
+		registry:                 registry,
+		identity:                 identity,
+		initialKey:               key,
+		nonce:                    config.NetworkNonce,
+		initialHeight:            config.InitialHeight,
+		authority:                config.Authority,
+		restoreReserveCheckpoint: append([]byte(nil), config.TrustedRestoreReserveCheckpoint...),
+	})
 }
 
 func (k *Keeper) publishAuditRuntime(runtime *auditRuntime) error {

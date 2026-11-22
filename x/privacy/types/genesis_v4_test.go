@@ -36,8 +36,32 @@ func TestGenesisV4ExportRetainsAuditManagementState(t *testing.T) {
 	}
 	require.NoError(t, genesis.Validate())
 
+	t.Run("later registration starts at the first live height", func(t *testing.T) {
+		candidate := genesis
+		candidate.InitialHeight = 5
+		first := *genesis.AuditKeyHistory[0]
+		first.ActivationHeight, first.RegisteredHeight = 4, 4
+		origin := *first.Origin
+		origin.Height = 4
+		first.Origin = &origin
+		second := first
+		second.Epoch = 2
+		second.KeyID = make([]byte, 32)
+		second.KeyID[0] = 1
+		second.ActivationHeight = 9
+		second.Origin = &AuditOriginV4{Kind: 1, Anchor: make([]byte, 32), Height: 4}
+		candidate.AuditKeyHistory = []*AuditKeyHistoryV4{&first, &second}
+		candidate.ActiveAuditEpoch = 2
+		require.ErrorContains(t, candidate.Validate(), "registration height or origin for audit epoch 2")
+		second.RegisteredHeight, second.Origin.Height = 5, 5
+		require.NoError(t, candidate.Validate())
+	})
+
 	fresh := genesis
 	fresh.State, fresh.RestartHeight = nil, 0
+	require.ErrorContains(t, fresh.Validate(), "exported audit management state")
+	fresh.AuditKeyHistory, fresh.ActiveAuditEpoch = nil, 0
+	require.NoError(t, fresh.Validate(), "fresh genesis still supports setting the halt flag")
 	fresh.InitialAuditKey.Epoch = 2
 	require.ErrorContains(t, fresh.Validate(), "invalid initial audit key")
 

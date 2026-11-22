@@ -111,7 +111,11 @@ func (k msgServer) Withdraw(goCtx context.Context, msg *types.MsgWithdraw) (*typ
 		return nil, errorsmod.Wrap(sdkerrors.ErrInvalidRequest, "withdraw root was not found in the historical merkle roots")
 	}
 
-	if k.HasNullifier(ctx, canonicalNullifier) {
+	used, err := k.hasNullifierStrict(ctx, canonicalNullifier)
+	if err != nil {
+		return nil, fmt.Errorf("check withdraw nullifier: %w", err)
+	}
+	if used {
 		k.Logger(ctx).Error("double spend detected", "nullifier", fmt.Sprintf("%x", canonicalNullifier))
 		return nil, errorsmod.Wrap(sdkerrors.ErrInvalidRequest, "withdraw nullifier was already used (double spend)")
 	}
@@ -160,13 +164,15 @@ func (k msgServer) Withdraw(goCtx context.Context, msg *types.MsgWithdraw) (*typ
 		return nil, errorsmod.Wrapf(sdkerrors.ErrInvalidRequest, "spend proof verification failed; the proof, recipient, amount, or asset may not match: %v", err)
 	}
 
-	k.SetNullifier(ctx, canonicalNullifier)
-	k.Logger(ctx).Info("nullifier marked as used", "nullifier", fmt.Sprintf("%x", canonicalNullifier))
+	cache, publish := ctx.CacheContext()
+	if err := k.setNullifierStrict(cache, canonicalNullifier); err != nil {
+		return nil, fmt.Errorf("record withdraw nullifier: %w", err)
+	}
 
-	if err := k.bankKeeper.SendCoinsFromModuleToAccount(ctx, types.ModuleName, recipientAddr, sdk.NewCoins(coin)); err != nil {
+	if err := k.bankKeeper.SendCoinsFromModuleToAccount(cache, types.ModuleName, recipientAddr, sdk.NewCoins(coin)); err != nil {
 		return nil, err
 	}
-	if err := k.RecordReserveWithdraw(ctx, coin); err != nil {
+	if err := k.RecordReserveWithdraw(cache, coin); err != nil {
 		return nil, errorsmod.Wrap(err, "failed to record privacy reserve withdraw")
 	}
 
@@ -175,10 +181,12 @@ func (k msgServer) Withdraw(goCtx context.Context, msg *types.MsgWithdraw) (*typ
 		sdk.NewAttribute(types.AttributeKeyRelayer, msg.Creator),
 		sdk.NewAttribute("recipient", msg.Recipient),
 	}
-	if err := k.emitIndexedPrivacyEvent(ctx, types.EventTypeWithdraw, eventAttrs); err != nil {
+	if err := k.emitIndexedPrivacyEvent(cache, types.EventTypeWithdraw, eventAttrs); err != nil {
 		return nil, errorsmod.Wrap(err, "failed to index withdraw privacy event")
 	}
 
+	publish()
+	k.Logger(ctx).Info("nullifier marked as used", "nullifier", fmt.Sprintf("%x", canonicalNullifier))
 	return &types.MsgWithdrawResponse{}, nil
 }
 
@@ -275,7 +283,11 @@ func (k msgServer) executeShieldedTransfer(ctx sdk.Context, req shieldedTransfer
 		}
 		canonicalNullifiers[i] = canonicalNullifier
 
-		if k.HasNullifier(ctx, canonicalNullifier) {
+		used, err := k.hasNullifierStrict(ctx, canonicalNullifier)
+		if err != nil {
+			return fmt.Errorf("check transfer nullifier %d: %w", i, err)
+		}
+		if used {
 			return errorsmod.Wrapf(sdkerrors.ErrInvalidRequest, "nullifier %d was already used", i)
 		}
 	}
@@ -349,12 +361,15 @@ func (k msgServer) executeShieldedTransfer(ctx sdk.Context, req shieldedTransfer
 		return errorsmod.Wrapf(sdkerrors.ErrInvalidRequest, "joinsplit proof verification failed: %v", err)
 	}
 
-	for _, nullifier := range canonicalNullifiers {
-		k.SetNullifier(ctx, nullifier)
+	cache, publish := ctx.CacheContext()
+	for i, nullifier := range canonicalNullifiers {
+		if err := k.setNullifierStrict(cache, nullifier); err != nil {
+			return fmt.Errorf("record transfer nullifier %d: %w", i, err)
+		}
 	}
 
 	for _, commitment := range canonicalCommitments {
-		if err := k.AppendCommitment(ctx, commitment); err != nil {
+		if err := k.AppendCommitment(cache, commitment); err != nil {
 			return errorsmod.Wrap(sdkerrors.ErrInvalidRequest, "failed to append a new commitment")
 		}
 	}
@@ -397,9 +412,10 @@ func (k msgServer) executeShieldedTransfer(ctx sdk.Context, req shieldedTransfer
 		eventAttrs = append(eventAttrs, sdk.NewAttribute(types.AttributeKeySelfViewDisclosurePayload, fmt.Sprintf("%x", req.selfViewDisclosurePayload)))
 	}
 
-	if err := k.emitIndexedPrivacyEvent(ctx, types.EventTypeShieldedTransfer, eventAttrs); err != nil {
+	if err := k.emitIndexedPrivacyEvent(cache, types.EventTypeShieldedTransfer, eventAttrs); err != nil {
 		return errorsmod.Wrap(err, "failed to index transfer privacy event")
 	}
 
+	publish()
 	return nil
 }

@@ -69,12 +69,12 @@ func (k Keeper) TreeState(goCtx context.Context, req *types.QueryTreeStateReques
 	}
 
 	ctx := sdk.UnwrapSDKContext(goCtx)
-	leafCount := k.GetLeafCount(ctx)
-	remainingLeaves, err := remainingMerkleLeaves(leafCount)
+	leafCount, err := k.GetLeafCountStrict(ctx)
 	if err != nil {
 		return nil, status.Error(codes.Internal, err.Error())
 	}
 
+	remainingLeaves := MaxMerkleLeaves - leafCount
 	root := hex.EncodeToString(canonicalFieldBytesFromBigInt(types.EmptyNoteTreeRootV1(MerkleDepth)))
 	if leafCount > 0 {
 		if err := k.ensureIncrementalTreeState(ctx); err != nil {
@@ -107,7 +107,10 @@ func (k Keeper) CommitmentInfo(goCtx context.Context, req *types.QueryCommitment
 	}
 
 	ctx := sdk.UnwrapSDKContext(goCtx)
-	leafCount := k.GetLeafCount(ctx)
+	leafCount, err := k.GetLeafCountStrict(ctx)
+	if err != nil {
+		return nil, status.Error(codes.Internal, err.Error())
+	}
 	if err := k.validateMerkleCachedRootOrSmallRebuild(ctx, leafCount); err != nil {
 		return nil, status.Error(codes.Internal, err.Error())
 	}
@@ -153,10 +156,10 @@ func (k Keeper) PrivacyEvents(goCtx context.Context, req *types.QueryPrivacyEven
 		limit = maxPrivacyEventsLimit
 	}
 
-	ctx := sdk.UnwrapSDKContext(goCtx)
+	ctx := sdk.UnwrapSDKContext(goCtx).WithContext(goCtx)
 	events, hasMore, err := k.GetPrivacyEvents(ctx, req.AfterHeight, page, limit, req.EventTypes)
 	if err != nil {
-		return nil, status.Error(codes.Internal, err.Error())
+		return nil, privacyEventQueryError(err)
 	}
 
 	return &types.QueryPrivacyEventsResponse{
@@ -165,6 +168,17 @@ func (k Keeper) PrivacyEvents(goCtx context.Context, req *types.QueryPrivacyEven
 		Limit:   limit,
 		HasMore: hasMore,
 	}, nil
+}
+
+func privacyEventQueryError(err error) error {
+	switch {
+	case errors.Is(err, errPrivacyEventVisitLimit):
+		return status.Error(codes.ResourceExhausted, err.Error())
+	case errors.Is(err, context.Canceled), errors.Is(err, context.DeadlineExceeded):
+		return status.FromContextError(err).Err()
+	default:
+		return status.Error(codes.Internal, err.Error())
+	}
 }
 
 func (k Keeper) ScanEvents(goCtx context.Context, req *types.QueryScanEventsRequest) (*types.QueryScanEventsResponse, error) {
@@ -183,10 +197,10 @@ func (k Keeper) ScanEvents(goCtx context.Context, req *types.QueryScanEventsRequ
 		limit = maxScanEventsLimit
 	}
 
-	ctx := sdk.UnwrapSDKContext(goCtx)
+	ctx := sdk.UnwrapSDKContext(goCtx).WithContext(goCtx)
 	events, nextHeight, nextSequence, hasMore, err := k.GetScanEvents(ctx, req.AfterHeight, req.AfterSequence, limit, req.EventTypes)
 	if err != nil {
-		return nil, status.Error(codes.Internal, err.Error())
+		return nil, privacyEventQueryError(err)
 	}
 
 	return &types.QueryScanEventsResponse{
@@ -231,6 +245,8 @@ func (k Keeper) MerklePath(goCtx context.Context, req *types.QueryMerklePathRequ
 	}, nil
 }
 
+// AuditConfig returns the separately stored V1 compatibility configuration.
+// V2 clients get the active epoch from the V2 AuditKeySchedule query.
 func (k Keeper) AuditConfig(goCtx context.Context, req *types.QueryAuditConfigRequest) (*types.QueryAuditConfigResponse, error) {
 	if req == nil {
 		return nil, invalidQueryRequestErr()

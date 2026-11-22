@@ -24,7 +24,7 @@ func ApplyClairveilGenesisDefaults(cdc codec.Codec, genesis map[string]json.RawM
 	setStakingBondDenom(cdc, genesis)
 	setMintDenom(cdc, genesis)
 	setGovDepositDenom(cdc, genesis)
-	setBankMetadata(cdc, genesis)
+	ApplyClairveilBankMetadata(cdc, genesis)
 }
 
 func setStakingBondDenom(cdc codec.Codec, genesis map[string]json.RawMessage) {
@@ -48,9 +48,16 @@ func setGovDepositDenom(cdc codec.Codec, genesis map[string]json.RawMessage) {
 	genesis[govtypes.ModuleName] = cdc.MustMarshalJSON(&state)
 }
 
-func setBankMetadata(cdc codec.Codec, genesis map[string]json.RawMessage) {
+// ApplyClairveilBankMetadata adds the reference-chain display units if the
+// base denomination does not already have metadata.
+func ApplyClairveilBankMetadata(cdc codec.Codec, genesis map[string]json.RawMessage) {
 	var state banktypes.GenesisState
 	cdc.MustUnmarshalJSON(genesis[banktypes.ModuleName], &state)
+	for _, metadata := range state.DenomMetadata {
+		if metadata.Base == clairveiltypes.DefaultDenom {
+			return
+		}
+	}
 	state.DenomMetadata = append(state.DenomMetadata, banktypes.Metadata{
 		Description: "The base staking and fee token of the Clairveil reference chain.",
 		Base:        clairveiltypes.DefaultDenom,

@@ -87,32 +87,28 @@ func (k Keeper) InitGenesisNullifiers(ctx sdk.Context, nullifiers [][]byte) erro
 }
 
 func (k Keeper) ExportGenesisCommitments(ctx sdk.Context) ([][]byte, error) {
-	count := k.GetLeafCount(ctx)
-	if err := validateMerkleLeafCount(count); err != nil {
+	count, err := k.GetLeafCountStrict(ctx)
+	if err != nil {
 		return nil, fmt.Errorf("cannot export genesis commitments from invalid merkle tree state: %w", err)
 	}
 
 	commitments := make([][]byte, 0, count)
-
+	store := k.storeService.OpenKVStore(ctx)
 	for i := uint64(0); i < count; i++ {
-		leaf := k.GetLeaf(ctx, i)
+		leaf, err := store.Get(append([]byte("Leaf/"), sdk.Uint64ToBigEndian(i)...))
+		if err != nil {
+			return nil, fmt.Errorf("read commitment leaf at index %d: %w", i, err)
+		}
 		if len(leaf) == 0 {
 			return nil, fmt.Errorf("commitment leaf at index %d is missing during genesis export", i)
 		}
 
-		canonicalLeaf, err := canonicalizeFieldBytes(leaf)
-		if err != nil {
-			return nil, fmt.Errorf("commitment leaf at index %d is invalid during genesis export: %w", i, err)
-		}
-
-		canonicalLeaf, err = validateFieldElementBytesStrict(canonicalLeaf)
+		canonicalLeaf, err := k.validateExportFieldBytes(leaf)
 		if err != nil {
 			return nil, fmt.Errorf("commitment leaf at index %d is non-canonical during genesis export: %w", i, err)
 		}
 
-		out := make([]byte, len(canonicalLeaf))
-		copy(out, canonicalLeaf)
-		commitments = append(commitments, out)
+		commitments = append(commitments, canonicalLeaf)
 	}
 
 	return commitments, nil
@@ -168,6 +164,17 @@ func (k Keeper) InitGenesisReserveBalancesV1(ctx sdk.Context, balances []*types.
 
 func (k Keeper) ExportGenesisReserveBalancesV1(ctx sdk.Context) ([]*types.ReserveBalanceV1, error) {
 	denoms := make(map[string]struct{})
+	if k.audit != nil {
+		// V4 exports commit to a row for every registered denom, including
+		// unused assets. The registry supplies the expected row set.
+		assets, err := k.ExportGenesisAssetRegistryV1(ctx)
+		if err != nil {
+			return nil, err
+		}
+		for _, asset := range assets {
+			denoms[asset.CanonicalDenom] = struct{}{}
+		}
+	}
 	store := k.storeService.OpenKVStore(ctx)
 	for _, prefix := range []byte{types.KeyPrefixReserveDeposit, types.KeyPrefixReserveWithdraw} {
 		prefixBytes := []byte{prefix}
@@ -236,23 +243,25 @@ func (k Keeper) exportFieldValuesByPrefix(ctx sdk.Context, prefix byte) ([][]byt
 			return nil, fmt.Errorf("invalid genesis export key length for prefix 0x%x", prefix)
 		}
 
-		raw := make([]byte, len(key)-1)
-		copy(raw, key[1:])
-
-		canonical, err := canonicalizeFieldBytes(raw)
-		if err != nil {
-			return nil, fmt.Errorf("invalid genesis export value for prefix 0x%x: %w", prefix, err)
-		}
-
-		canonical, err = validateFieldElementBytesStrict(canonical)
+		canonical, err := k.validateExportFieldBytes(key[1:])
 		if err != nil {
 			return nil, fmt.Errorf("non-canonical genesis export value for prefix 0x%x: %w", prefix, err)
 		}
 
-		out := make([]byte, len(canonical))
-		copy(out, canonical)
-		values = append(values, out)
+		values = append(values, canonical)
 	}
 
 	return values, nil
+}
+
+// Legacy stores may contain field elements written at a shorter width.
+func (k Keeper) validateExportFieldBytes(raw []byte) ([]byte, error) {
+	if k.audit == nil {
+		var err error
+		raw, err = canonicalizeFieldBytes(raw)
+		if err != nil {
+			return nil, err
+		}
+	}
+	return validateFieldElementBytesStrict(raw)
 }

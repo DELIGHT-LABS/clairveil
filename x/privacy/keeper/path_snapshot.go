@@ -155,7 +155,7 @@ func (k Keeper) setMerkleRootSnapshot(ctx sdk.Context, snapshot *types.MerkleRoo
 	if err != nil {
 		return fmt.Errorf("merkle root snapshot root is invalid: %w", err)
 	}
-	count, err := k.getLeafCountStrict(ctx)
+	count, err := k.GetLeafCountStrict(ctx)
 	if err != nil {
 		return err
 	}
@@ -230,7 +230,11 @@ func (k Keeper) GetMerkleRootSnapshotV1(ctx sdk.Context, root []byte) (*types.Me
 	if err := snapshot.Unmarshal(bz); err != nil {
 		return nil, false, fmt.Errorf("stored merkle root snapshot is corrupt: %w", err)
 	}
-	if !bytes.Equal(snapshot.Root, canonicalRoot) || snapshot.LeafCount == 0 || snapshot.LeafCount > k.GetLeafCount(ctx) || snapshot.Height < 0 {
+	count, err := k.GetLeafCountStrict(ctx)
+	if err != nil {
+		return nil, false, err
+	}
+	if !bytes.Equal(snapshot.Root, canonicalRoot) || snapshot.LeafCount == 0 || snapshot.LeafCount > count || snapshot.Height < 0 {
 		return nil, false, fmt.Errorf("stored merkle root snapshot is inconsistent")
 	}
 	heightBytes, err := store.Get(types.GetHistoricalRootKey(canonicalRoot))
@@ -251,7 +255,10 @@ func (k Keeper) GetMerkleRootSnapshotV1(ctx sdk.Context, root []byte) (*types.Me
 // root. AppendCommitment already persists every prefix snapshot; bounded
 // deterministic rebuild remains only a fail-closed recovery/query path.
 func (k Keeper) RecordCurrentMerkleRootSnapshotV1(ctx sdk.Context) error {
-	count := k.GetLeafCount(ctx)
+	count, err := k.GetLeafCountStrict(ctx)
+	if err != nil {
+		return err
+	}
 	if count == 0 {
 		return nil
 	}
@@ -270,13 +277,18 @@ func (k Keeper) RecordCurrentMerkleRootSnapshotV1(ctx sdk.Context) error {
 	})
 }
 
+// RebuildMerkleRootSnapshotIndexV1 publishes the rebuilt index only on success.
 func (k Keeper) RebuildMerkleRootSnapshotIndexV1(ctx sdk.Context) error {
-	count := k.GetLeafCount(ctx)
+	count, err := k.GetLeafCountStrict(ctx)
+	if err != nil {
+		return err
+	}
 	roots, err := k.computeCommitmentPrefixRootsV1(ctx, count)
 	if err != nil {
 		return fmt.Errorf("rebuild merkle root snapshots: %w", err)
 	}
-	store := k.storeService.OpenKVStore(ctx)
+	cache, publish := ctx.CacheContext()
+	store := k.storeService.OpenKVStore(cache)
 	for i, root := range roots {
 		historicalValue, err := store.Get(types.GetHistoricalRootKey(root))
 		if err != nil {
@@ -289,7 +301,7 @@ func (k Keeper) RebuildMerkleRootSnapshotIndexV1(ctx sdk.Context) error {
 		if heightValue > math.MaxInt64 {
 			return fmt.Errorf("historical root %x height overflows int64", root)
 		}
-		if err := k.SetMerkleRootSnapshotV1(ctx, &types.MerkleRootSnapshotV1{
+		if err := k.SetMerkleRootSnapshotV1(cache, &types.MerkleRootSnapshotV1{
 			Root:      root,
 			LeafCount: uint64(i + 1),
 			Height:    int64(heightValue),
@@ -297,6 +309,7 @@ func (k Keeper) RebuildMerkleRootSnapshotIndexV1(ctx sdk.Context) error {
 			return err
 		}
 	}
+	publish()
 	return nil
 }
 
@@ -304,7 +317,10 @@ func (k Keeper) InitGenesisMerkleRootSnapshotsV1(ctx sdk.Context, snapshots []*t
 	if !k.allowsGenesisStateImport(ctx) {
 		return fmt.Errorf("legacy state mutation is disabled")
 	}
-	count := k.GetLeafCount(ctx)
+	count, err := k.GetLeafCountStrict(ctx)
+	if err != nil {
+		return err
+	}
 	if uint64(len(snapshots)) != count {
 		return fmt.Errorf("genesis merkle root snapshots must contain every commitment prefix: got %d want %d", len(snapshots), count)
 	}
@@ -354,7 +370,10 @@ func (k Keeper) InitGenesisMerkleRootSnapshotsV1(ctx sdk.Context, snapshots []*t
 }
 
 func (k Keeper) ExportGenesisMerkleRootSnapshotsV1(ctx sdk.Context) ([]*types.MerkleRootSnapshotV1, error) {
-	count := k.GetLeafCount(ctx)
+	count, err := k.GetLeafCountStrict(ctx)
+	if err != nil {
+		return nil, err
+	}
 	snapshots, stored, err := k.loadStoredMerkleRootSnapshotsV1(ctx, count)
 	if err != nil {
 		return nil, err
@@ -467,7 +486,10 @@ func (k Keeper) GetCommitmentPathsAtRootV1(ctx sdk.Context, commitments [][]byte
 		return nil, nil, fmt.Errorf("snapshot height does not match root metadata")
 	}
 
-	currentCount := k.GetLeafCount(ctx)
+	currentCount, err := k.GetLeafCountStrict(ctx)
+	if err != nil {
+		return nil, nil, err
+	}
 	currentRoot := k.GetMerkleNode(ctx, uint8(MerkleDepth), 0)
 	if len(currentRoot) == 0 && currentCount > 0 {
 		return nil, nil, fmt.Errorf("%w: leaf_count=%d", errMerkleQueryCachedRootMissing, currentCount)

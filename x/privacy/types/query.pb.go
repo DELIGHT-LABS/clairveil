@@ -2584,7 +2584,8 @@ type QueryClient interface {
 	ScanEvents(ctx context.Context, in *QueryScanEventsRequest, opts ...grpc.CallOption) (*QueryScanEventsResponse, error)
 	// Merkle Path 조회
 	MerklePath(ctx context.Context, in *QueryMerklePathRequest, opts ...grpc.CallOption) (*QueryMerklePathResponse, error)
-	// Audit master disclosure 설정 조회
+	// Legacy V1 audit disclosure configuration. Use the V2 AuditKeySchedule
+	// query for the active V2 audit key epoch.
 	AuditConfig(ctx context.Context, in *QueryAuditConfigRequest, opts ...grpc.CallOption) (*QueryAuditConfigResponse, error)
 	// Disclosure payload / policy 계약 조회
 	DisclosureConfig(ctx context.Context, in *QueryDisclosureConfigRequest, opts ...grpc.CallOption) (*QueryDisclosureConfigResponse, error)
@@ -2762,7 +2763,8 @@ type QueryServer interface {
 	ScanEvents(context.Context, *QueryScanEventsRequest) (*QueryScanEventsResponse, error)
 	// Merkle Path 조회
 	MerklePath(context.Context, *QueryMerklePathRequest) (*QueryMerklePathResponse, error)
-	// Audit master disclosure 설정 조회
+	// Legacy V1 audit disclosure configuration. Use the V2 AuditKeySchedule
+	// query for the active V2 audit key epoch.
 	AuditConfig(context.Context, *QueryAuditConfigRequest) (*QueryAuditConfigResponse, error)
 	// Disclosure payload / policy 계약 조회
 	DisclosureConfig(context.Context, *QueryDisclosureConfigRequest) (*QueryDisclosureConfigResponse, error)

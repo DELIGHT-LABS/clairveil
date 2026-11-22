@@ -23,8 +23,12 @@ func (k Keeper) ValidateLoadedAuditState(ctx sdk.Context) error {
 	if err != nil {
 		return err
 	}
+	history.InitialHeight = k.audit.initialHeight
 	history.RestartHeight = uint64(ctx.BlockHeight()) + 1
 	if err := history.ValidateAuditManagementState(); err != nil {
+		return err
+	}
+	if err := k.validateAuditKeyIndex(ctx, history.AuditKeyHistory); err != nil {
 		return err
 	}
 	anchor, err := auditinit.GenesisAnchor(ctx.ChainID(), k.audit.nonce[:], k.audit.initialHeight)

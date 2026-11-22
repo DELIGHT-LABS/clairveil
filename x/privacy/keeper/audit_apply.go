@@ -59,7 +59,7 @@ func (k Keeper) applyPrivacyTransition(ctx sdk.Context, v *verifiedAuditTransiti
 		}
 	}
 	for i, o := range record.Outputs {
-		index, err := k.getLeafCountStrict(cache)
+		index, err := k.GetLeafCountStrict(cache)
 		if err != nil {
 			return 0, err
 		}

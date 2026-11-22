@@ -491,13 +491,18 @@ func (k Keeper) getPrivacyScanEventOutputsV2(ctx sdk.Context, summary *types.Pri
 	return outputs, nil
 }
 
-// StorePrivacyScanV2 is the shared typed index writer for Deposit,
-// JoinSplit2x2, and BatchJoinSplit16x32 operations.
+// StorePrivacyScanV2 atomically writes a typed scan record and its indexes.
+// Callers can pass a cache to include these writes in a larger transaction.
 func (k Keeper) StorePrivacyScanV2(ctx sdk.Context, summary *types.PrivacyScanSummaryV2, outputs []*types.PrivacyScanOutputV2) error {
 	if !k.allowsGenesisStateImport(ctx) {
 		return fmt.Errorf("raw scan mutation is disabled for audit-field")
 	}
-	return k.storePrivacyScan(ctx, summary, outputs)
+	cache, publish := ctx.CacheContext()
+	if err := k.storePrivacyScan(cache, summary, outputs); err != nil {
+		return err
+	}
+	publish()
+	return nil
 }
 
 func (k Keeper) storePrivacyScan(ctx sdk.Context, summary *types.PrivacyScanSummaryV2, outputs []*types.PrivacyScanOutputV2) error {
@@ -1021,17 +1026,9 @@ func (k Keeper) ExportGenesisPrivacyEventsV1(ctx sdk.Context) ([]*types.PrivacyE
 	defer iterator.Close()
 	records := make([]*types.PrivacyEventRecordV1, 0)
 	for ; iterator.Valid(); iterator.Next() {
-		key := iterator.Key()
-		if len(key) != 17 || key[0] != types.KeyPrefixPrivacyEvent {
-			return nil, fmt.Errorf("privacy event index key is malformed")
-		}
-		var event types.QueryPrivacyEvent
-		if err := event.Unmarshal(iterator.Value()); err != nil {
-			return nil, fmt.Errorf("privacy event index is corrupt: %w", err)
-		}
-		keyHeight := binary.BigEndian.Uint64(key[1:9])
-		if keyHeight > math.MaxInt64 || event.Height != int64(keyHeight) || event.Sequence != binary.BigEndian.Uint64(key[9:17]) {
-			return nil, fmt.Errorf("privacy event index key/body mismatch")
+		event, err := decodeIndexedPrivacyEvent(iterator.Key(), iterator.Value())
+		if err != nil {
+			return nil, err
 		}
 		txHash, err := hex.DecodeString(event.TxHashHex)
 		if err != nil {

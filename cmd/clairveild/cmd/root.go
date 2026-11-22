@@ -1,6 +1,7 @@
 package cmd
 
 import (
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -193,17 +194,26 @@ func initCmd(basicManager module.BasicManager, cdc codec.Codec) *cobra.Command {
 
 func validateGenesisCmd(basicManager module.BasicManager) *cobra.Command {
 	cmd := genutilcli.ValidateGenesisCmd(basicManager)
+	cmd.Flags().String("trusted-reserve-checkpoint", "", "Expected SHA-256 checkpoint from an independent source-chain export")
+	cmd.Flags().Bool("print-reserve-checkpoint", false, "Print the checkpoint of a trusted source export without applying restore policy")
 	runE := cmd.RunE
 	cmd.RunE = func(cmd *cobra.Command, args []string) error {
+		checkpoint, err := validateAuditGenesis(cmd, args)
+		if err != nil {
+			return err
+		}
 		if err := runE(cmd, args); err != nil {
 			return err
 		}
-		return validateAuditGenesis(cmd, args)
+		if checkpoint != "" {
+			cmd.Println(checkpoint)
+		}
+		return nil
 	}
 	return cmd
 }
 
-func validateAuditGenesis(cmd *cobra.Command, args []string) error {
+func validateAuditGenesis(cmd *cobra.Command, args []string) (string, error) {
 	serverCtx := server.GetServerContextFromCmd(cmd)
 	genesisPath := serverCtx.Config.GenesisFile()
 	if len(args) == 1 {
@@ -211,28 +221,68 @@ func validateAuditGenesis(cmd *cobra.Command, args []string) error {
 	}
 	genesis, err := genutiltypes.AppGenesisFromFile(genesisPath)
 	if err != nil {
-		return err
+		return "", err
 	}
 	var state app.GenesisState
 	if err := json.Unmarshal(genesis.AppState, &state); err != nil {
-		return err
+		return "", err
 	}
-	_, err = privacytypes.ParseFreshGenesisV4(state[privacytypes.ModuleName])
-	return err
+	privacy, err := privacytypes.ParseFreshGenesisV4(state[privacytypes.ModuleName])
+	if err != nil {
+		return "", err
+	}
+	pinHex, err := cmd.Flags().GetString("trusted-reserve-checkpoint")
+	if err != nil {
+		return "", err
+	}
+	pin, err := parseTrustedReserveCheckpoint(pinHex)
+	if err != nil {
+		return "", err
+	}
+	printCheckpoint, err := cmd.Flags().GetBool("print-reserve-checkpoint")
+	if err != nil {
+		return "", err
+	}
+	if printCheckpoint {
+		if len(pin) != 0 {
+			return "", fmt.Errorf("select either checkpoint verification or checkpoint printing")
+		}
+		checkpoint, err := privacy.ReserveRestoreCheckpoint(genesis.ChainID)
+		if err != nil {
+			return "", err
+		}
+		return hex.EncodeToString(checkpoint[:]), nil
+	}
+	return "", privacy.ValidateReserveRestore(genesis.ChainID, pin)
 }
 
 type auditNodeConfig struct {
-	ChainID            string                           `json:"chain_id"`
-	NetworkNonce       []byte                           `json:"network_nonce32"`
-	InitialHeight      uint64                           `json:"initial_height"`
-	InitialAuditKey    privacytypes.InitialAuditKeyV4   `json:"initial_audit_key"`
-	CircuitSetIdentity *privacytypes.CircuitSetIdentity `json:"circuit_set_identity"`
+	ChainID                         string                           `json:"chain_id"`
+	NetworkNonce                    []byte                           `json:"network_nonce32"`
+	InitialHeight                   uint64                           `json:"initial_height"`
+	InitialAuditKey                 privacytypes.InitialAuditKeyV4   `json:"initial_audit_key"`
+	CircuitSetIdentity              *privacytypes.CircuitSetIdentity `json:"circuit_set_identity"`
+	TrustedRestoreReserveCheckpoint string                           `json:"trusted_restore_reserve_checkpoint,omitempty"`
+}
+
+func parseTrustedReserveCheckpoint(value string) ([]byte, error) {
+	if value == "" {
+		return nil, nil
+	}
+	digest, err := hex.DecodeString(value)
+	if err != nil || len(digest) != 32 {
+		return nil, fmt.Errorf("trusted reserve checkpoint must be a 32-byte hexadecimal SHA-256 digest")
+	}
+	return digest, nil
 }
 
 func (c auditNodeConfig) validate() error {
 	g := privacytypes.GenesisStateV4{FormatVersion: 4, Mode: "FRESH", NetworkNonce: c.NetworkNonce, InitialHeight: c.InitialHeight, InitialAuditKey: c.InitialAuditKey, CircuitSetIdentity: c.CircuitSetIdentity, AssetRegistry: defaultAuditGenesisAssets(), TreeCapacity: 1 << 32}
 	if c.ChainID == "" {
 		return fmt.Errorf("audit config chain_id is required")
+	}
+	if _, err := parseTrustedReserveCheckpoint(c.TrustedRestoreReserveCheckpoint); err != nil {
+		return err
 	}
 	return g.Validate()
 }
@@ -300,6 +350,7 @@ func rewriteGenesisDefaults(cmd *cobra.Command, cdc codec.Codec, config auditNod
 	if err := json.Unmarshal(appGenesis.AppState, &state); err != nil {
 		return err
 	}
+	app.ApplyClairveilBankMetadata(cdc, state)
 	state[privacytypes.ModuleName] = appStateJSON
 	appGenesis.AppState, err = json.MarshalIndent(state, "", " ")
 	if err != nil {
@@ -499,7 +550,11 @@ func newPrivacyApp(logger log.Logger, db dbm.DB, appOpts servertypes.AppOptions,
 	if _, err := sdk.ParseDecCoins(minGasPrices); err != nil {
 		return nil, fmt.Errorf("invalid minimum gas prices: %w", err)
 	}
-	application := app.NewAuditFieldApp(logger, db, nil, appOpts, privacykeeper.AuditRuntimeConfig{ArtifactDir: artifactDir, ExpectedIdentity: config.CircuitSetIdentity, ExpectedInitialAuditKey: config.InitialAuditKey, NetworkNonce: nonce, InitialHeight: config.InitialHeight, Authority: types.NewModuleAddress("gov").String()}, baseapp.SetChainID(config.ChainID), baseapp.SetMinGasPrices(minGasPrices))
+	checkpoint, err := parseTrustedReserveCheckpoint(config.TrustedRestoreReserveCheckpoint)
+	if err != nil {
+		return nil, err
+	}
+	application := app.NewAuditFieldApp(logger, db, nil, appOpts, privacykeeper.AuditRuntimeConfig{ArtifactDir: artifactDir, ExpectedIdentity: config.CircuitSetIdentity, ExpectedInitialAuditKey: config.InitialAuditKey, TrustedRestoreReserveCheckpoint: checkpoint, NetworkNonce: nonce, InitialHeight: config.InitialHeight, Authority: types.NewModuleAddress("gov").String()}, baseapp.SetChainID(config.ChainID), baseapp.SetMinGasPrices(minGasPrices))
 	if height >= 0 {
 		if err := application.LoadHeight(height); err != nil {
 			return nil, err

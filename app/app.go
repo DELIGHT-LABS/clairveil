@@ -6,9 +6,9 @@ import (
 	upgradekeeper "github.com/cosmos/cosmos-sdk/x/upgrade/keeper"
 	upgradetypes "github.com/cosmos/cosmos-sdk/x/upgrade/types"
 	"io"
-	"maps"
 	"os"
 	"path/filepath"
+	"slices"
 
 	abci "github.com/cometbft/cometbft/abci/types"
 	tmproto "github.com/cometbft/cometbft/proto/tendermint/types"
@@ -567,10 +567,20 @@ func (app *ClairveilApp) ExportAppStateAndValidators(
 		return servertypes.ExportedApp{}, fmt.Errorf("partial module export is not supported")
 	}
 	ctx := app.NewContextLegacy(true, tmproto.Header{Height: app.LastBlockHeight(), ChainID: app.ChainID()})
-	genesis, err := app.ModuleManager.ExportGenesis(ctx, app.appCodec)
+	// The SDK's legacy module exporter runs in a goroutine and cannot
+	// propagate read errors. Export privacy through its checked API.
+	privacyState, err := privacy.ExportAuditGenesis(ctx.WithGasMeter(storetypes.NewInfiniteGasMeter()), &app.PrivacyKeeper)
 	if err != nil {
 		return servertypes.ExportedApp{}, err
 	}
+	modules := slices.DeleteFunc(slices.Clone(app.ModuleManager.OrderExportGenesis), func(name string) bool {
+		return name == privacytypes.ModuleName
+	})
+	genesis, err := app.ModuleManager.ExportGenesisForModules(ctx, app.appCodec, modules)
+	if err != nil {
+		return servertypes.ExportedApp{}, err
+	}
+	genesis[privacytypes.ModuleName] = privacyState
 	raw, err := json.Marshal(genesis)
 	if err != nil {
 		return servertypes.ExportedApp{}, err
@@ -585,14 +595,16 @@ func (app *ClairveilApp) ExportAppStateAndValidators(
 }
 
 func GetMaccPerms() map[string][]string {
-	out := make(map[string][]string)
-	maps.Copy(out, maccPerms)
+	out := make(map[string][]string, len(maccPerms))
+	for name, permissions := range maccPerms {
+		out[name] = slices.Clone(permissions)
+	}
 	return out
 }
 
 func BlockedAddresses() map[string]bool {
 	modAccAddrs := make(map[string]bool)
-	for acc := range GetMaccPerms() {
+	for acc := range maccPerms {
 		modAccAddrs[authtypes.NewModuleAddress(acc).String()] = true
 	}
 	delete(modAccAddrs, authtypes.NewModuleAddress(govtypes.ModuleName).String())

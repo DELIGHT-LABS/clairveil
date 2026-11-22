@@ -109,8 +109,13 @@ func (g GenesisStateV4) Validate() error {
 			return err
 		}
 	}
-	if g.State == nil && g.RestartHeight != 0 {
-		return fmt.Errorf("FRESH initial genesis must not set restart height")
+	if g.State == nil {
+		if g.RestartHeight != 0 {
+			return fmt.Errorf("FRESH initial genesis must not set restart height")
+		}
+		if len(g.AuditKeyHistory) != 0 || g.ActiveAuditEpoch != 0 || g.PendingAuditKey != nil || len(g.AuditCancellations) != 0 {
+			return fmt.Errorf("FRESH initial genesis cannot set exported audit management state")
+		}
 	}
 	key := g.InitialAuditKey
 	if key.Epoch != 1 || key.Suite != auditfield.AuditSuite || len(key.KeyID) != 32 || len(key.PublicKey) != 64 || len(key.PoP) != 96 {
@@ -189,6 +194,12 @@ func (g GenesisStateV4) ValidateAuditManagementState() error {
 			return fmt.Errorf("audit key ID cannot be reused at epoch %d", key.Epoch)
 		}
 		seenIDs[id] = struct{}{}
+		if key.Epoch == 1 && (g.InitialHeight == 0 || key.Origin.Kind != 3 || key.RegisteredHeight != g.InitialHeight-1 || key.ActivationHeight != key.RegisteredHeight) {
+			return fmt.Errorf("invalid genesis registration for audit epoch 1")
+		}
+		if key.Epoch > 1 && (key.Origin.Kind == 3 || key.RegisteredHeight < g.InitialHeight || key.ActivationHeight <= key.RegisteredHeight) {
+			return fmt.Errorf("invalid registration height or origin for audit epoch %d", key.Epoch)
+		}
 		if key.RegisteredHeight < resolvedHeight || key.RegisteredHeight >= g.RestartHeight {
 			return fmt.Errorf("invalid registration height for audit epoch %d", key.Epoch)
 		}

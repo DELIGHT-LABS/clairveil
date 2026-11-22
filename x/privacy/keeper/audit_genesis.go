@@ -11,6 +11,9 @@ import (
 )
 
 func (k Keeper) freshEntries(ctx sdk.Context, g types.GenesisStateV4, anchor [32]byte) (map[string][]byte, error) {
+	if g.State != nil {
+		return nil, fmt.Errorf("fresh audit initialization requires genesis without exported state")
+	}
 	if err := g.Validate(); err != nil {
 		return nil, err
 	}
@@ -42,6 +45,7 @@ func (k Keeper) freshEntries(ctx sdk.Context, g types.GenesisStateV4, anchor [32
 	binary.BigEndian.PutUint16(active, 1)
 	binary.BigEndian.PutUint64(active[2:], key.Epoch)
 	binary.BigEndian.PutUint64(active[10:], height)
+	addAuditKeyIndexEntries(entries, []*types.AuditKeyHistoryV4{auditKeyToGenesis(record)})
 	entries[string([]byte{auditActivePrefix})] = active
 	if g.PrivacyHalted {
 		entries[string([]byte{auditHaltPrefix})] = []byte{1}
@@ -109,6 +113,9 @@ func (k Keeper) InitializeAuditMetadata(ctx sdk.Context, g types.GenesisStateV4,
 	if err := g.Validate(); err != nil {
 		return err
 	}
+	if err := g.ValidateReserveRestore(ctx.ChainID(), k.audit.restoreReserveCheckpoint); err != nil {
+		return err
+	}
 	identity, found, err := k.GetCircuitSetIdentity(ctx)
 	if err != nil || !found || !bytes.Equal(mustMarshalCircuitIdentity(identity), mustMarshalCircuitIdentity(g.CircuitSetIdentity)) {
 		return fmt.Errorf("exported privacy circuit identity mismatch")
@@ -122,7 +129,7 @@ func (k Keeper) InitializeAuditMetadata(ctx sdk.Context, g types.GenesisStateV4,
 		return err
 	}
 	store := k.storeService.OpenKVStore(ctx)
-	for _, prefix := range []byte{0x1b, auditEpochPrefix, auditActivationPrefix, auditActivePrefix, auditCancellationPrefix, auditHaltPrefix} {
+	for _, prefix := range []byte{0x1b, auditEpochPrefix, auditActivationPrefix, auditActivePrefix, auditCancellationPrefix, auditHaltPrefix, auditKeyIndexPrefix} {
 		end := []byte{prefix + 1}
 		it, err := store.Iterator([]byte{prefix}, end)
 		if err != nil {
@@ -287,6 +294,9 @@ func (k Keeper) exportAuditManagementState(ctx sdk.Context) (types.GenesisStateV
 		if err != nil {
 			return result, err
 		}
+		if record.Epoch != expected {
+			return result, fmt.Errorf("audit epoch key/value mismatch")
+		}
 		result.AuditKeyHistory = append(result.AuditKeyHistory, auditKeyToGenesis(record))
 		expected++
 	}
@@ -391,6 +401,7 @@ func (k Keeper) auditMetadataEntriesFromGenesis(ctx sdk.Context, g types.Genesis
 		halt = 1
 	}
 	entries[string([]byte{auditHaltPrefix})] = []byte{halt}
+	addAuditKeyIndexEntries(entries, g.AuditKeyHistory)
 	return entries, nil
 }
 

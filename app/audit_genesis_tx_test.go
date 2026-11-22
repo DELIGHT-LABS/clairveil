@@ -103,6 +103,10 @@ func TestScopedGenesisTxHandlerSharesAuthGenesisCacheWithBaseApp(t *testing.T) {
 	txBytes, err := txConfig.TxEncoder()(builder.GetTx())
 	require.NoError(t, err)
 
+	require.NoError(t, builder.SetMsgs(&stakingtypes.MsgDelegate{}))
+	unsupportedTx, err := txConfig.TxEncoder()(builder.GetTx())
+	require.NoError(t, err)
+
 	handler := newScopedGenesisTxHandler(base)
 	require.ErrorContains(t, handler.ExecuteGenesisTx(txBytes), "not bound")
 	base.SetInitChainer(func(ctx sdk.Context, _ *abci.RequestInitChain) (*abci.ResponseInitChain, error) {
@@ -111,13 +115,15 @@ func TestScopedGenesisTxHandlerSharesAuthGenesisCacheWithBaseApp(t *testing.T) {
 		defer handler.unbind()
 		require.ErrorContains(t, handler.bind(cache.MultiStore()), "already bound")
 		manager.InitGenesis(cache, cdc, map[string]json.RawMessage{authtypes.ModuleName: authState})
+		require.ErrorContains(t, handler.ExecuteGenesisTx(unsupportedTx), "unexpected GenTx message type")
+		require.False(t, server.created)
 		require.NoError(t, handler.ExecuteGenesisTx(txBytes))
 		publish()
 		return &abci.ResponseInitChain{}, nil
 	})
 	require.NoError(t, base.LoadLatestVersion())
 
-	_, err = base.InitChain(&abci.RequestInitChain{ChainId: "clairveil-genesis-tx-1", InitialHeight: 1})
+	_, err = base.InitChain(&abci.RequestInitChain{ChainId: "clairveil-genesis-tx-1", InitialHeight: 42})
 	require.NoError(t, err)
 	require.True(t, server.created)
 	require.Equal(t, []byte{1}, base.GetContextForFinalizeBlock(nil).KVStore(keys[stakingtypes.StoreKey]).Get([]byte(gentx.ValidatorAddress)))
@@ -165,4 +171,15 @@ func TestLoadedAuditStateOnlyExemptsEmptyUncommittedStore(t *testing.T) {
 			require.NoError(t, a.Close())
 		}
 	}
+}
+
+func TestGetMaccPermsCopiesPermissionSlices(t *testing.T) {
+	perms := GetMaccPerms()
+	require.NotEmpty(t, perms["mint"])
+	permission := perms["mint"][0]
+	perms["mint"][0] = "changed"
+	delete(perms, "gov")
+	fresh := GetMaccPerms()
+	require.Equal(t, permission, fresh["mint"][0])
+	require.Contains(t, fresh, "gov")
 }

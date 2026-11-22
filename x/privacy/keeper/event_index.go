@@ -1,8 +1,11 @@
 package keeper
 
 import (
+	"encoding/binary"
 	"encoding/hex"
+	"errors"
 	"fmt"
+	"math"
 	"strings"
 
 	storetypes "github.com/cosmos/cosmos-sdk/store/v2/types"
@@ -17,9 +20,12 @@ const (
 	defaultPrivacyEventsPage  = uint64(1)
 	defaultPrivacyEventsLimit = uint64(100)
 	maxPrivacyEventsLimit     = uint64(200)
+	maxPrivacyEventsVisits    = uint64(4096)
 	defaultScanEventsLimit    = uint64(500)
 	maxScanEventsLimit        = uint64(1000)
 )
+
+var errPrivacyEventVisitLimit = errors.New("privacy event page exceeds scan budget. Use ScanEvents to continue with a cursor")
 
 func (k Keeper) emitIndexedPrivacyEvent(ctx sdk.Context, eventType string, attrs []sdk.Attribute) error {
 	ctx.EventManager().EmitEvent(sdk.NewEvent(eventType, attrs...))
@@ -66,15 +72,28 @@ func (k Keeper) nextPrivacyEventSequence(ctx sdk.Context) (uint64, error) {
 }
 
 func (k Keeper) GetPrivacyEvents(ctx sdk.Context, afterHeight int64, page uint64, limit uint64, eventTypes []string) ([]*privacytypes.QueryPrivacyEvent, bool, error) {
-	store := k.storeService.OpenKVStore(ctx)
+	return k.getPrivacyEvents(ctx, afterHeight, page, limit, eventTypes, maxPrivacyEventsVisits)
+}
 
-	startHeight := afterHeight + 1
-	if startHeight < 0 {
-		startHeight = 0
+func (k Keeper) getPrivacyEvents(ctx sdk.Context, afterHeight int64, page uint64, limit uint64, eventTypes []string, visitLimit uint64) ([]*privacytypes.QueryPrivacyEvent, bool, error) {
+	if page == 0 {
+		page = defaultPrivacyEventsPage
+	}
+	if limit == 0 {
+		limit = defaultPrivacyEventsLimit
+	}
+	limit = min(limit, maxPrivacyEventsLimit)
+	events := make([]*privacytypes.QueryPrivacyEvent, 0, limit)
+	if err := ctx.Err(); err != nil {
+		return nil, false, err
+	}
+	if afterHeight == math.MaxInt64 || page-1 > math.MaxUint64/limit {
+		return events, false, nil
 	}
 
+	store := k.storeService.OpenKVStore(ctx)
 	iterator, err := store.Iterator(
-		privacytypes.GetPrivacyEventStartKey(startHeight),
+		privacytypes.GetPrivacyEventStartKey(afterHeight+1),
 		storetypes.PrefixEndBytes(privacytypes.GetPrivacyEventPrefix()),
 	)
 	if err != nil {
@@ -84,13 +103,19 @@ func (k Keeper) GetPrivacyEvents(ctx sdk.Context, afterHeight int64, page uint64
 
 	typeFilter := normalizePrivacyEventTypes(eventTypes)
 	skip := (page - 1) * limit
-	events := make([]*privacytypes.QueryPrivacyEvent, 0, limit)
-	hasMore := false
-
+	visited := uint64(0)
 	for ; iterator.Valid(); iterator.Next() {
-		var event privacytypes.QueryPrivacyEvent
-		k.cdc.MustUnmarshal(iterator.Value(), &event)
-
+		if err := ctx.Err(); err != nil {
+			return nil, false, err
+		}
+		if visited == visitLimit {
+			return nil, false, errPrivacyEventVisitLimit
+		}
+		visited++
+		event, err := decodeIndexedPrivacyEvent(iterator.Key(), iterator.Value())
+		if err != nil {
+			return nil, false, err
+		}
 		if !privacyEventTypeAllowed(event.EventType, typeFilter) {
 			continue
 		}
@@ -99,15 +124,27 @@ func (k Keeper) GetPrivacyEvents(ctx sdk.Context, afterHeight int64, page uint64
 			continue
 		}
 		if uint64(len(events)) == limit {
-			hasMore = true
-			break
+			return events, true, nil
 		}
-
-		eventCopy := event
-		events = append(events, &eventCopy)
+		events = append(events, event)
 	}
 
-	return events, hasMore, nil
+	return events, false, nil
+}
+
+func decodeIndexedPrivacyEvent(key, value []byte) (*privacytypes.QueryPrivacyEvent, error) {
+	if len(key) != 17 || key[0] != privacytypes.KeyPrefixPrivacyEvent {
+		return nil, fmt.Errorf("privacy event index key is malformed")
+	}
+	var event privacytypes.QueryPrivacyEvent
+	if err := event.Unmarshal(value); err != nil {
+		return nil, fmt.Errorf("privacy event index is corrupt: %w", err)
+	}
+	height := binary.BigEndian.Uint64(key[1:9])
+	if height > math.MaxInt64 || event.Height != int64(height) || event.Sequence != binary.BigEndian.Uint64(key[9:17]) {
+		return nil, fmt.Errorf("privacy event index key/body mismatch")
+	}
+	return &event, nil
 }
 
 func (k Keeper) GetScanEvents(ctx sdk.Context, afterHeight int64, afterSequence uint64, limit uint64, eventTypes []string) ([]*privacytypes.QueryScanEvent, int64, uint64, bool, error) {
@@ -120,13 +157,17 @@ func (k Keeper) GetScanEvents(ctx sdk.Context, afterHeight int64, afterSequence 
 
 	store := k.storeService.OpenKVStore(ctx)
 
-	startHeight := afterHeight
-	if startHeight < 0 {
-		startHeight = 0
+	if err := ctx.Err(); err != nil {
+		return nil, afterHeight, afterSequence, false, err
+	}
+	start := privacytypes.GetPrivacyEventStartKey(afterHeight)
+	if afterHeight >= 0 {
+		// Seek strictly after the fixed-width composite cursor.
+		start = append(privacytypes.GetPrivacyEventKey(afterHeight, afterSequence), 0)
 	}
 
 	iterator, err := store.Iterator(
-		privacytypes.GetPrivacyEventStartKey(startHeight),
+		start,
 		storetypes.PrefixEndBytes(privacytypes.GetPrivacyEventPrefix()),
 	)
 	if err != nil {
@@ -142,11 +183,12 @@ func (k Keeper) GetScanEvents(ctx sdk.Context, afterHeight int64, afterSequence 
 	visited := uint64(0)
 
 	for ; iterator.Valid(); iterator.Next() {
-		var event privacytypes.QueryPrivacyEvent
-		k.cdc.MustUnmarshal(iterator.Value(), &event)
-
-		if event.Height < afterHeight || (event.Height == afterHeight && event.Sequence <= afterSequence) {
-			continue
+		if err := ctx.Err(); err != nil {
+			return nil, afterHeight, afterSequence, false, err
+		}
+		event, err := decodeIndexedPrivacyEvent(iterator.Key(), iterator.Value())
+		if err != nil {
+			return nil, afterHeight, afterSequence, false, err
 		}
 
 		visited++
@@ -154,7 +196,7 @@ func (k Keeper) GetScanEvents(ctx sdk.Context, afterHeight int64, afterSequence 
 		nextSequence = event.Sequence
 
 		if privacyEventTypeAllowed(event.EventType, typeFilter) {
-			scanEvent, err := k.projectScanEvent(ctx, &event)
+			scanEvent, err := k.projectScanEvent(ctx, event)
 			if err != nil {
 				return nil, 0, 0, false, err
 			}
