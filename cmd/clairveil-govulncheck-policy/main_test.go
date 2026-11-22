@@ -71,7 +71,7 @@ func TestAcceptedOpenPGPArmorFindingIsScopedToNoFixedXCryptoArmorPackage(t *test
 	accepted := govulncheckFinding{
 		OSV: "GO-2026-5932",
 		Trace: []govulncheckTraceRef{
-			{Module: "golang.org/x/crypto", Package: "golang.org/x/crypto/openpgp/armor", Function: "Decode"},
+			{Module: "golang.org/x/crypto/openpgp", Version: "v0.1.0-deprecated", Package: "golang.org/x/crypto/openpgp/armor", Function: "Decode"},
 		},
 	}
 	if _, ok := accepted.acceptedActionableReason(); !ok {
@@ -94,9 +94,16 @@ func TestAcceptedOpenPGPArmorFindingIsScopedToNoFixedXCryptoArmorPackage(t *test
 
 	wrongModule := accepted
 	wrongModule.Trace = append([]govulncheckTraceRef(nil), accepted.Trace...)
-	wrongModule.Trace[0].Module = "example.com/openpgp"
+	wrongModule.Trace[0].Module = "golang.org/x/crypto"
 	if _, ok := wrongModule.acceptedActionableReason(); ok {
 		t.Fatalf("expected OpenPGP finding from another module to be disallowed")
+	}
+
+	otherVersion := accepted
+	otherVersion.Trace = append([]govulncheckTraceRef(nil), accepted.Trace...)
+	otherVersion.Trace[0].Version = "v0.2.0"
+	if _, ok := otherVersion.acceptedActionableReason(); ok {
+		t.Fatal("expected an unreviewed standalone module version to be disallowed")
 	}
 
 	wrongPackage := accepted

@@ -63,4 +63,4 @@ make vulncheck
 make release-check
 ```
 
-`make vulncheck` has one conditional exception for `GO-2026-5932`. It applies to the Cosmos SDK local ASCII key armor paths in `golang.org/x/crypto/openpgp/armor` and `golang.org/x/crypto/openpgp/errors` only when the scanner reports no fixed version. A reported fix makes the check fail. Downstream projects should assess reachability and impact in their own deployments.
+`make vulncheck` has one conditional exception for [GO-2026-5932](https://pkg.go.dev/vuln/GO-2026-5932). Cosmos SDK still imports ASCII key armor from the deprecated standalone module `golang.org/x/crypto/openpgp`. The exception covers its `armor` and `errors` packages at `v0.1.0-deprecated` only while the scanner reports no fixed version. Findings in the parent `golang.org/x/crypto` module fail the check. Downstream projects should assess reachability and impact in their own deployments.
