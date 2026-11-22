@@ -10,6 +10,7 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	privacyproverservice "github.com/DELIGHT-LABS/clairveil/x/privacy/client/sdk/proverservice"
@@ -385,35 +386,35 @@ func TestRequestForLoadIndexDistributesMixedProfileAcrossEndpoints(t *testing.T)
 	}
 }
 
-func TestRunLoadBucketLetsInFlightRequestFinishAtDurationDeadline(t *testing.T) {
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		time.Sleep(30 * time.Millisecond)
-		w.WriteHeader(http.StatusOK)
-		_, _ = w.Write([]byte(`{"ok":true}`))
-	}))
-	defer server.Close()
+type slowSuccessTransport struct{}
 
-	client := server.Client()
-	client.Timeout = time.Second
-	results, _, _ := runLoadBucket(
-		context.Background(),
-		client,
-		[]string{server.URL},
-		"",
-		[]requestPayload{{Route: "transfer", Path: "/prove/transfer", Body: []byte(`{}`)}},
-		1,
-		5*time.Millisecond,
-		false,
-		0,
-	)
-	if len(results) == 0 {
-		t.Fatal("expected the in-flight request result to be recorded")
+func (slowSuccessTransport) RoundTrip(req *http.Request) (*http.Response, error) {
+	select {
+	case <-req.Context().Done():
+		return nil, req.Context().Err()
+	case <-time.After(30 * time.Millisecond):
+		return &http.Response{StatusCode: http.StatusOK, Body: http.NoBody}, nil
 	}
-	for _, result := range results {
-		if result.Err != nil {
-			t.Fatalf("duration cutoff should not be counted as a request error: %+v", result)
+}
+
+func TestRunLoadBucketLetsInFlightRequestFinishAtDurationDeadline(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		client := &http.Client{Transport: slowSuccessTransport{}, Timeout: time.Second}
+		results, _, _ := runLoadBucket(
+			context.Background(),
+			client,
+			[]string{"http://prover.test"},
+			"",
+			[]requestPayload{{Route: "transfer", Path: "/prove/transfer", Body: []byte(`{}`)}},
+			1,
+			5*time.Millisecond,
+			false,
+			0,
+		)
+		if len(results) != 1 || results[0].Err != nil {
+			t.Fatalf("expected one successful in-flight request after the bucket deadline, got %+v", results)
 		}
-	}
+	})
 }
 
 func TestDoRequestClassifiesClientTimeout(t *testing.T) {
