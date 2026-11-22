@@ -22,6 +22,8 @@ import (
 
 const runJoinSplitDisclosureBlindingFeasibility = "CLAIRVEIL_RUN_JOINSPLIT_BLINDING_FEASIBILITY"
 
+const joinSplitLegacyControlConstraints = 96_014
+
 // joinSplitDisclosureBlindingLegacyControl is deliberately test-only. It
 // preserves the legacy relation without disclosure-blinding separation so
 // every hardened negative can prove that
@@ -37,7 +39,7 @@ func TestJoinSplitCircuitEnforcesDisclosureBlindingSeparationV1(t *testing.T) {
 	productionCCS := compileJoinSplitCircuitForFeasibility(t, &JoinSplitCircuit{})
 	// Pinned gnark v0.16.3 and fixed-q subgroup checks change absolute counts;
 	// disclosure-blinding separation must still add exactly 10 constraints.
-	require.Equal(t, 96_014, legacyControlCCS.GetNbConstraints())
+	require.Equal(t, joinSplitLegacyControlConstraints, legacyControlCCS.GetNbConstraints())
 	require.Equal(t, testutil.NoteV1JoinSplitConstraints, productionCCS.GetNbConstraints())
 	require.Equal(t, 10, productionCCS.GetNbConstraints()-legacyControlCCS.GetNbConstraints())
 	t.Logf(

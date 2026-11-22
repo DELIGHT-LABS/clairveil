@@ -40,15 +40,26 @@ done
 export CLAIRVEIL_PRIVACY_ZK_ARTIFACT_DIR="$current_dir"
 export CLAIRVEIL_PRIVACY_PREVIOUS_ZK_ARTIFACT_DIR="$previous_dir"
 
+# This evidence predates the uint128 Deposit/Spend schemas and gnark v0.16.
+# Use its registry, solver and genesis implementation for the supplied pair.
+verifier_commit=15031b7a51de1bead673117594a05e07d5af14ca
+verifier_dir="$work_dir/verifier"
+history_repo="${CLAIRVEIL_JOINSPLIT_HISTORY_REPO:-$repo_root}"
+mkdir "$verifier_dir"
+git -C "$history_repo" archive "$verifier_commit" | tar -x -C "$verifier_dir" || \
+	fail "set CLAIRVEIL_JOINSPLIT_HISTORY_REPO to a local Git repository containing $verifier_commit"
+export GOWORK=off
+
 run_exact_test() {
-	local package="$1"
-	local test_name="$2"
-	local gate_env="${3:-}"
+	local source_dir="$1"
+	local package="$2"
+	local test_name="$3"
+	local gate_env="${4:-}"
 	local list_output="$work_dir/${test_name}.list"
 	local test_output="$work_dir/${test_name}.test"
 
 	(
-		cd "$repo_root"
+		cd "$source_dir"
 		go test "$package" -list "^${test_name}$" >"$list_output"
 	) || fail "could not list $package/$test_name"
 	[[ "$(grep -Fxc "$test_name" "$list_output" || true)" == "1" ]] || fail "exact test is missing or ambiguous: $package/$test_name"
@@ -58,7 +69,7 @@ run_exact_test() {
 		test_command=(env "$gate_env=1" "${test_command[@]}")
 	fi
 	if ! (
-		cd "$repo_root"
+		cd "$source_dir"
 		"${test_command[@]}" 2>&1 | tee "$test_output"
 	); then
 		fail "go test failed: $package/$test_name"
@@ -72,20 +83,29 @@ run_exact_test() {
 }
 
 run_exact_test \
+	"$repo_root" \
 	./x/privacy/zk \
 	TestJoinSplitArtifactRotationSnapshotValidation
 
 run_exact_test \
+	"$repo_root" \
+	./x/privacy/circuit \
+	TestJoinSplitCircuitEnforcesDisclosureBlindingSeparationV1
+
+run_exact_test \
+	"$verifier_dir" \
 	./x/privacy/zk \
 	TestJoinSplitDevelopmentArtifactRotationGate \
 	CLAIRVEIL_RUN_JOINSPLIT_ARTIFACT_ROTATION_GATE
 run_exact_test \
+	"$verifier_dir" \
 	./x/privacy/circuit \
 	TestJoinSplitOldAndNewProofIdentitiesAreMutuallyExclusive \
 	CLAIRVEIL_RUN_JOINSPLIT_ARTIFACT_PROOF_ROTATION_GATE
 run_exact_test \
+	"$verifier_dir" \
 	./x/privacy \
 	TestFreshGenesisUsesRotatedJoinSplitIdentity \
 	CLAIRVEIL_RUN_JOINSPLIT_FRESH_GENESIS_GATE
 
-echo "JoinSplit artifact rotation evidence verified: descriptor/tamper regression, source-bound current R1CS, actual artifact readiness, old/new proof-VK mismatch, fresh genesis"
+echo "Verified checkout snapshot and circuit regressions, historical NoteV1 readiness, source-bound R1CS, proof/VK rotation and fresh genesis"

@@ -42,8 +42,13 @@ func TestJoinSplitOldAndNewProofIdentitiesAreMutuallyExclusive(t *testing.T) {
 	require.NoError(t, err)
 
 	previousR1CS := readJoinSplitConstraintSystem(t, previousDir)
-	// The pre-rotation artifact was compiled with gnark v0.14.0 at 381c984.
-	require.Equal(t, 99_765, previousR1CS.GetNbConstraints())
+	// Both proofs here use the current solver. The historical Make target
+	// verifies the 99,765-constraint predecessor with its original solver.
+	require.Equal(t, joinSplitLegacyControlConstraints, previousR1CS.GetNbConstraints())
+	compiledControl := compileJoinSplitCircuitForFeasibility(t, &joinSplitDisclosureBlindingLegacyControl{})
+	require.Equal(t, hashSerializedConstraintSystem(t, compiledControl),
+		hashArtifactFile(t, filepath.Join(previousDir, privacyzk.JoinSplitR1CSFile)),
+		"previous JoinSplit R1CS must match the source control without disclosure-blinding separation")
 	previousPK := readJoinSplitProvingKey(t, previousDir)
 	previousVK := readJoinSplitVerifyingKey(t, previousDir)
 	previousProof, err := groth16.Prove(previousR1CS, previousPK, fullWitness)
