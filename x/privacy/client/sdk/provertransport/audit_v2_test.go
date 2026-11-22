@@ -11,7 +11,6 @@ import (
 	"net/http/httptest"
 	"testing"
 
-	privacyaudit "github.com/DELIGHT-LABS/clairveil/x/privacy/client/sdk/audit"
 	"github.com/DELIGHT-LABS/clairveil/x/privacy/crypto/auditfield"
 	privacyzk "github.com/DELIGHT-LABS/clairveil/x/privacy/zk"
 	"github.com/consensys/gnark-crypto/ecc"
@@ -128,25 +127,73 @@ func TestReadAuditWitnessClearsPrivateCopyOnError(t *testing.T) {
 	}
 }
 
-type recordingWitness struct {
-	witness.Witness
-	encoded []byte
-	err     error
+type auditWitnessWriteFunc func(io.Writer) (int64, error)
+
+func (f auditWitnessWriteFunc) WriteTo(dst io.Writer) (int64, error) {
+	return f(dst)
 }
 
-func (w *recordingWitness) WriteTo(dst io.Writer) (int64, error) {
-	n, _ := dst.Write([]byte{1, 2, 3})
-	w.encoded = dst.(*bytes.Buffer).Bytes()
-	return int64(n), w.err
-}
+func TestEncodeAuditFieldProofRequestUsesFixedStorage(t *testing.T) {
+	for _, tc := range []struct{ name, wantErr string }{
+		{"gnark writes", ""},
+		{"PI23 mismatch", "public input 22 mismatch"},
+		{"writer error", io.ErrUnexpectedEOF.Error()},
+		{"short encoding", "encoded size"},
+		{"incorrect count", "encoded size"},
+		{"ignored overflow", "encoded size"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			request := auditWitnessRequestForTest(t, privacyzk.CircuitDepositAuditField)
+			full, err := DecodeAuditFieldProofWitness(request)
+			require.NoError(t, err)
+			defer clearAuditWitness(full)
+			wire := request.Witness
+			request.Witness = nil
+			if tc.name == "PI23 mismatch" {
+				request.PublicInputs[22] = auditfield.Field32FromUint64(99).Bytes()
+			}
 
-func TestNewAuditFieldProofRequestClearsEncodingOnError(t *testing.T) {
-	for _, writeErr := range []error{io.ErrUnexpectedEOF, nil} {
-		full := &recordingWitness{err: writeErr}
-		request, err := NewAuditFieldProofRequest(&privacyaudit.Prepared{}, full)
-		require.Error(t, err)
-		require.Nil(t, request)
-		require.Equal(t, []byte{0, 0, 0}, full.encoded)
+			var storage []byte
+			write := func(dst io.Writer) (int64, error) {
+				storage = dst.(*auditWitnessWriter).remaining
+				require.Equal(t, len(wire), len(storage))
+				require.Equal(t, len(wire), cap(storage))
+				if tc.name == "short encoding" || tc.name == "writer error" {
+					_, err := dst.Write(wire[:len(wire)-1])
+					require.NoError(t, err)
+					if tc.name == "writer error" {
+						return int64(len(wire) - 1), io.ErrUnexpectedEOF
+					}
+					return int64(len(wire)), nil
+				}
+				n, err := full.WriteTo(dst)
+				require.NoError(t, err)
+				require.Equal(t, wire, storage)
+				switch tc.name {
+				case "incorrect count":
+					return n - 1, nil
+				case "ignored overflow":
+					written, err := dst.Write([]byte{1})
+					require.Zero(t, written)
+					require.ErrorIs(t, err, io.ErrShortWrite)
+				}
+				return n, nil
+			}
+			got, err := encodeAuditFieldProofRequest(request, auditWitnessWriteFunc(write))
+			if tc.wantErr == "" {
+				require.NoError(t, err)
+				require.Same(t, &storage[0], &got.Witness[0])
+				require.Equal(t, wire, got.Witness)
+				clear(got.Witness)
+			} else {
+				require.ErrorContains(t, err, tc.wantErr)
+				require.Nil(t, got)
+				require.Equal(t, make([]byte, len(wire)), storage)
+			}
+			original, err := full.MarshalBinary()
+			require.NoError(t, err)
+			require.Equal(t, wire, original)
+		})
 	}
 }
 

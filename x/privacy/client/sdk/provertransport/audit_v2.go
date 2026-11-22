@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/binary"
 	"fmt"
+	"io"
 	"time"
 
 	privacycircuit "github.com/DELIGHT-LABS/clairveil/x/privacy/circuit"
@@ -108,21 +109,46 @@ func NewAuditFieldProofRequest(prepared *privacyaudit.Prepared, full witness.Wit
 	if prepared == nil || full == nil {
 		return nil, fmt.Errorf("prepared audit transaction and full witness are required")
 	}
-	inputs := prepared.PublicInputs()
-	publicBytes := fieldBytes(inputs)
-	var encoded bytes.Buffer
-	if _, err := full.WriteTo(&encoded); err != nil {
-		clear(encoded.Bytes())
-		return nil, fmt.Errorf("encode audit full witness: %w", err)
-	}
 	artifactHash := prepared.Snapshot().ArtifactHash
-	request := AuditFieldProofRequest{
+	return encodeAuditFieldProofRequest(AuditFieldProofRequest{
 		Version:      AuditFieldProofRequestVersion,
 		CircuitSetID: privacyzk.AuditFieldCircuitSetID,
 		CircuitID:    auditCircuitID(prepared.Kind()),
 		ArtifactHash: bytes.Clone(artifactHash[:]),
-		PublicInputs: publicBytes,
-		Witness:      encoded.Bytes(),
+		PublicInputs: fieldBytes(prepared.PublicInputs()),
+	}, full)
+}
+
+// Keep every WriteTo chunk in the same allocation so clearing it covers the entire encoding.
+type auditWitnessWriter struct {
+	remaining []byte
+	overflow  bool
+}
+
+func (w *auditWitnessWriter) Write(p []byte) (int, error) {
+	if w.overflow || len(p) > len(w.remaining) {
+		w.overflow = true
+		return 0, io.ErrShortWrite
+	}
+	n := copy(w.remaining, p)
+	w.remaining = w.remaining[n:]
+	return n, nil
+}
+
+func encodeAuditFieldProofRequest(request AuditFieldProofRequest, full io.WriterTo) (*AuditFieldProofRequest, error) {
+	s, err := auditFieldWitnessSchema(privacyzk.CircuitID(request.CircuitID))
+	if err != nil {
+		return nil, err
+	}
+	request.Witness = make([]byte, auditWitnessSize(s))
+	w := auditWitnessWriter{remaining: request.Witness}
+	n, err := full.WriteTo(&w)
+	if err == nil && (w.overflow || len(w.remaining) != 0 || n != int64(len(request.Witness))) {
+		err = fmt.Errorf("encoded size does not match local circuit schema")
+	}
+	if err != nil {
+		clear(request.Witness)
+		return nil, fmt.Errorf("encode audit full witness: %w", err)
 	}
 	if err := ValidateAuditFieldProofRequest(request); err != nil {
 		clear(request.Witness)
@@ -345,6 +371,10 @@ func auditFieldWitnessSchema(id privacyzk.CircuitID) (*schema.Schema, error) {
 	return frontend.NewSchema(ecc.BN254.ScalarField(), circuit)
 }
 
+func auditWitnessSize(s *schema.Schema) int {
+	return 12 + bn254fr.Bytes*(s.NbPublic+s.NbSecret)
+}
+
 func validateAuditWitnessHeader(id privacyzk.CircuitID, encoded []byte) error {
 	if len(encoded) < 12 {
 		return fmt.Errorf("invalid audit full witness header")
@@ -356,7 +386,7 @@ func validateAuditWitnessHeader(id privacyzk.CircuitID, encoded []byte) error {
 	public := uint64(binary.BigEndian.Uint32(encoded[:4]))
 	secret := uint64(binary.BigEndian.Uint32(encoded[4:8]))
 	vector := uint64(binary.BigEndian.Uint32(encoded[8:12]))
-	if public != 23 || public != uint64(schema.NbPublic) || secret != uint64(schema.NbSecret) || vector != public+secret || uint64(len(encoded)) != 12+32*vector {
+	if public != 23 || public != uint64(schema.NbPublic) || secret != uint64(schema.NbSecret) || vector != public+secret || len(encoded) != auditWitnessSize(schema) {
 		return fmt.Errorf("audit full witness counts or size do not match local circuit schema")
 	}
 	return nil
