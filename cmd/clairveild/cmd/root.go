@@ -100,12 +100,25 @@ func NewRootCmd() *cobra.Command {
 				return err
 			}
 
-			return server.InterceptConfigsPreRunHandler(
+			minGasFlag := cmd.Flags().Lookup(server.FlagMinGasPrices)
+			useLocalGasDefault := minGasFlag != nil && !minGasFlag.Changed
+			if err := server.InterceptConfigsPreRunHandler(
 				cmd,
 				serverconfig.DefaultConfigTemplate,
 				serverconfig.DefaultConfig(),
 				tmcfg.DefaultConfig(),
-			)
+			); err != nil {
+				return err
+			}
+			// Older generated app.toml files contain an empty gas price. Apply
+			// the local fallback after config merge unless CLI explicitly set it.
+			if useLocalGasDefault {
+				v := server.GetServerContextFromCmd(cmd).Viper
+				if value, ok := v.Get(server.FlagMinGasPrices).(string); ok && value == "" {
+					v.Set(server.FlagMinGasPrices, "0"+clairveiltypes.DefaultDenom)
+				}
+			}
+			return nil
 		},
 	}
 
@@ -301,7 +314,10 @@ func defaultAuditGenesisAssets() []*privacytypes.AssetRegistryEntryV1 {
 }
 
 func addModuleInitFlags(startCmd *cobra.Command) {
-	startCmd.Flags().Set(server.FlagMinGasPrices, "0"+clairveiltypes.DefaultDenom)
+	flag := startCmd.Flags().Lookup(server.FlagMinGasPrices)
+	flag.DefValue = "0" + clairveiltypes.DefaultDenom
+	// Set the default value without marking the flag as explicitly supplied.
+	_ = flag.Value.Set(flag.DefValue)
 }
 
 func queryCommand(basicManager module.BasicManager) *cobra.Command {
@@ -468,7 +484,18 @@ func newPrivacyApp(logger log.Logger, db dbm.DB, appOpts servertypes.AppOptions,
 	}
 	var nonce [32]byte
 	copy(nonce[:], config.NetworkNonce)
-	application := app.NewAuditFieldApp(logger, db, nil, appOpts, privacykeeper.AuditRuntimeConfig{ArtifactDir: artifactDir, ExpectedIdentity: config.CircuitSetIdentity, ExpectedInitialAuditKey: config.InitialAuditKey, NetworkNonce: nonce, InitialHeight: config.InitialHeight, Authority: types.NewModuleAddress("gov").String()}, baseapp.SetChainID(config.ChainID))
+	var minGasPrices string
+	if value := appOpts.Get(server.FlagMinGasPrices); value != nil {
+		var ok bool
+		minGasPrices, ok = value.(string)
+		if !ok {
+			return nil, fmt.Errorf("minimum gas prices must be a string, got %T", value)
+		}
+	}
+	if _, err := sdk.ParseDecCoins(minGasPrices); err != nil {
+		return nil, fmt.Errorf("invalid minimum gas prices: %w", err)
+	}
+	application := app.NewAuditFieldApp(logger, db, nil, appOpts, privacykeeper.AuditRuntimeConfig{ArtifactDir: artifactDir, ExpectedIdentity: config.CircuitSetIdentity, ExpectedInitialAuditKey: config.InitialAuditKey, NetworkNonce: nonce, InitialHeight: config.InitialHeight, Authority: types.NewModuleAddress("gov").String()}, baseapp.SetChainID(config.ChainID), baseapp.SetMinGasPrices(minGasPrices))
 	if height >= 0 {
 		if err := application.LoadHeight(height); err != nil {
 			return nil, err

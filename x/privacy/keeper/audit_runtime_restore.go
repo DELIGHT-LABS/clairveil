@@ -1,12 +1,10 @@
 package keeper
 
 import (
-	"bytes"
 	"encoding/binary"
 	"errors"
 	"fmt"
 
-	"github.com/DELIGHT-LABS/clairveil/internal/auditinit"
 	sdk "github.com/cosmos/cosmos-sdk/types"
 )
 
@@ -62,28 +60,8 @@ func (k *Keeper) RestoreAuditRuntime(ctx sdk.Context, config AuditRuntimeConfig)
 	if err := candidate.ConfigureAuditRuntime(config); err != nil {
 		return err
 	}
-	if err := candidate.ValidateLoadedAuditIdentity(ctx); err != nil {
+	if err := candidate.ValidateLoadedAuditState(ctx); err != nil {
 		return err
-	}
-	history, err := candidate.exportAuditManagementState(ctx)
-	if err != nil {
-		return err
-	}
-	history.RestartHeight = uint64(ctx.BlockHeight()) + 1
-	if err := history.ValidateAuditManagementState(); err != nil {
-		return err
-	}
-	anchor, err := auditinit.GenesisAnchor(ctx.ChainID(), config.NetworkNonce[:], config.InitialHeight)
-	if err != nil {
-		return err
-	}
-	stored, err := k.storeService.OpenKVStore(ctx).Get([]byte{0x1b})
-	if err != nil {
-		return err
-	}
-	origin := history.AuditKeyHistory[0].Origin
-	if origin.Kind != 3 || !bytes.Equal(origin.Anchor, anchor[:]) || !bytes.Equal(stored, anchor[:]) {
-		return fmt.Errorf("loaded initial audit key provenance mismatch")
 	}
 	return k.publishAuditRuntime(candidate.audit)
 }

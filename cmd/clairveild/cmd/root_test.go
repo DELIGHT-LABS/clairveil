@@ -1,8 +1,16 @@
 package cmd
 
 import (
-	"cosmossdk.io/log/v2"
+	"context"
+	"encoding/binary"
 	"encoding/json"
+	"math/big"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+
+	"cosmossdk.io/log/v2"
 	privacymodule "github.com/DELIGHT-LABS/clairveil/x/privacy"
 	privacycrypto "github.com/DELIGHT-LABS/clairveil/x/privacy/crypto"
 	"github.com/DELIGHT-LABS/clairveil/x/privacy/crypto/auditfield"
@@ -10,15 +18,14 @@ import (
 	privacyzk "github.com/DELIGHT-LABS/clairveil/x/privacy/zk"
 	tmproto "github.com/cometbft/cometbft/proto/tendermint/types"
 	dbm "github.com/cosmos/cosmos-db"
+	"github.com/cosmos/cosmos-sdk/server"
+	svrcmd "github.com/cosmos/cosmos-sdk/server/cmd"
+	serverconfig "github.com/cosmos/cosmos-sdk/server/config"
+	"github.com/cosmos/cosmos-sdk/store/v2/rootmulti"
+	storetypes "github.com/cosmos/cosmos-sdk/store/v2/types"
 	sdk "github.com/cosmos/cosmos-sdk/types"
+	"github.com/spf13/cobra"
 	"github.com/spf13/viper"
-	"math/big"
-	"os"
-	"path/filepath"
-	"strings"
-
-	"testing"
-
 	"github.com/stretchr/testify/require"
 
 	clairveiltypes "github.com/DELIGHT-LABS/clairveil/types"
@@ -50,6 +57,62 @@ func TestRootCommandIncludesReferenceChainCommands(t *testing.T) {
 	} {
 		_, _, err := rootCmd.Find(path)
 		require.NoError(t, err, path)
+	}
+}
+
+func TestStartMinGasPricesPrecedence(t *testing.T) {
+	executable, err := os.Executable()
+	require.NoError(t, err)
+	envKey := strings.NewReplacer(".", "_", "-", "_").Replace(strings.ToUpper(filepath.Base(executable)) + "_MINIMUM_GAS_PRICES")
+	for _, tc := range []struct {
+		name, config, env, cli, want string
+		cliSet, wantErr              bool
+	}{
+		{name: "generated defaults", want: "0uclair"},
+		{name: "existing empty config", config: "empty", want: "0uclair"},
+		{name: "config", config: "0.01uclair", want: "0.01uclair"},
+		{name: "env over config", config: "0.01uclair", env: "0.02uclair", want: "0.02uclair"},
+		{name: "cli over env and config", config: "0.01uclair", env: "0.02uclair", cli: "0.03uclair", want: "0.03uclair"},
+		{name: "explicit zero", config: "0.01uclair", env: "0.02uclair", cli: "0uclair", want: "0uclair"},
+		{name: "explicit empty", config: "0.01uclair", env: "0.02uclair", cliSet: true, wantErr: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Setenv(envKey, tc.env)
+			home := t.TempDir()
+			if tc.config != "" {
+				require.NoError(t, os.MkdirAll(filepath.Join(home, "config"), 0700))
+				config := serverconfig.DefaultConfig()
+				if tc.config != "empty" {
+					config.MinGasPrices = tc.config
+				}
+				serverconfig.WriteConfigFile(filepath.Join(home, "config", "app.toml"), config)
+			}
+			root := NewRootCmd()
+			root.SilenceUsage = true
+			root.SilenceErrors = true
+			start, _, err := root.Find([]string{"start"})
+			require.NoError(t, err)
+			require.False(t, start.Flags().Changed(server.FlagMinGasPrices))
+			require.Equal(t, "0uclair", start.Flags().Lookup(server.FlagMinGasPrices).DefValue)
+			// Keep the real pre-run/config merge, stopping before node startup.
+			start.RunE = func(cmd *cobra.Command, _ []string) error {
+				config, err := serverconfig.GetConfig(server.GetServerContextFromCmd(cmd).Viper)
+				require.NoError(t, err)
+				require.Equal(t, tc.want, config.MinGasPrices)
+				return config.ValidateBasic()
+			}
+			args := []string{"start", "--home", home}
+			if tc.cliSet || tc.cli != "" {
+				args = append(args, "--"+server.FlagMinGasPrices, tc.cli)
+			}
+			root.SetArgs(args)
+			err = root.ExecuteContext(svrcmd.CreateExecuteContext(context.Background()))
+			if tc.wantErr {
+				require.ErrorContains(t, err, "set min gas price in app.toml or flag or env variable")
+			} else {
+				require.NoError(t, err)
+			}
+		})
 	}
 }
 
@@ -96,7 +159,40 @@ func TestNewPrivacyAppValidatesLoadedState(t *testing.T) {
 		require.NoError(t, err)
 		require.NoError(t, a.Close())
 	}
-	for _, scenario := range []string{"valid", "different PoP", "identity", "key", "network", "missing metadata", "committed empty"} {
+	for _, tc := range []struct {
+		name    string
+		value   any
+		wantErr bool
+	}{
+		{name: "unset"},
+		{name: "empty", value: ""},
+		{name: "zero", value: "0uclair"},
+		{name: "positive", value: "0.025uclair"},
+		{name: "invalid string", value: "invalid", wantErr: true},
+		{name: "invalid type", value: 7, wantErr: true},
+	} {
+		t.Run("minimum gas prices/"+tc.name, func(t *testing.T) {
+			gasOpts := options(config)
+			if tc.value != nil {
+				gasOpts.Set(server.FlagMinGasPrices, tc.value)
+			}
+			a, err := newPrivacyApp(log.NewNopLogger(), dbm.NewMemDB(), gasOpts, -1)
+			if tc.wantErr {
+				require.ErrorContains(t, err, "minimum gas prices")
+				require.Nil(t, a)
+				return
+			}
+			require.NoError(t, err)
+			defer a.Close()
+			value, _ := tc.value.(string)
+			want, err := sdk.ParseDecCoins(value)
+			require.NoError(t, err)
+			ctx := a.GetContextForCheckTx(nil)
+			require.True(t, ctx.IsCheckTx())
+			require.Equal(t, want, ctx.MinGasPrices())
+		})
+	}
+	for _, scenario := range []string{"valid", "different PoP", "identity", "key", "network", "missing metadata", "committed empty", "missing active", "invalid schedule"} {
 		t.Run(scenario, func(t *testing.T) {
 			db := dbm.NewMemDB()
 			original, err := newPrivacyApp(log.NewNopLogger(), db, opts, -1)
@@ -121,6 +217,14 @@ func TestNewPrivacyAppValidatesLoadedState(t *testing.T) {
 			}))
 			if scenario != "committed empty" {
 				require.Error(t, original.ValidateLoadedAuditState(), "version zero with partial or initialized state must not be fresh")
+			}
+			store := original.CommitMultiStore().(*rootmulti.Store).GetStoreByName(privacytypes.StoreKey).(storetypes.KVStore)
+			switch scenario {
+			case "missing active":
+				store.Delete([]byte{0x18})
+			case "invalid schedule":
+				// An already active key cannot also have a future activation.
+				store.Set(binary.BigEndian.AppendUint64([]byte{0x17}, 2), binary.BigEndian.AppendUint64(nil, 1))
 			}
 			original.CommitMultiStore().Commit()
 			reloadConfig := config

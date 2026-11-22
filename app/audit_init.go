@@ -117,5 +117,5 @@ func (app *ClairveilApp) ValidateLoadedAuditState() error {
 		}
 		return fmt.Errorf("uncommitted privacy store must be empty")
 	}
-	return app.PrivacyKeeper.ValidateLoadedAuditIdentity(ctx)
+	return app.PrivacyKeeper.ValidateLoadedAuditState(ctx)
 }

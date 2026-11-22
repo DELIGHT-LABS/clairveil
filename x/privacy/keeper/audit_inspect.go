@@ -3,9 +3,44 @@ package keeper
 import (
 	"bytes"
 	"fmt"
-	sdk "github.com/cosmos/cosmos-sdk/types"
 	"reflect"
+
+	"github.com/DELIGHT-LABS/clairveil/internal/auditinit"
+	sdk "github.com/cosmos/cosmos-sdk/types"
 )
+
+// ValidateLoadedAuditState checks a committed DB, including its complete key
+// lifecycle. InitChain uses ValidateLoadedAuditIdentity instead: its context
+// may precede the immutable first-chain height and is not a committed block.
+func (k Keeper) ValidateLoadedAuditState(ctx sdk.Context) error {
+	if err := k.ValidateLoadedAuditIdentity(ctx); err != nil {
+		return err
+	}
+	if ctx.ChainID() == "" || ctx.BlockHeight() < 1 || k.audit.initialHeight > uint64(ctx.BlockHeight()) {
+		return fmt.Errorf("invalid loaded audit initial height")
+	}
+	history, err := k.exportAuditManagementState(ctx)
+	if err != nil {
+		return err
+	}
+	history.RestartHeight = uint64(ctx.BlockHeight()) + 1
+	if err := history.ValidateAuditManagementState(); err != nil {
+		return err
+	}
+	anchor, err := auditinit.GenesisAnchor(ctx.ChainID(), k.audit.nonce[:], k.audit.initialHeight)
+	if err != nil {
+		return err
+	}
+	stored, err := k.storeService.OpenKVStore(ctx).Get([]byte{0x1b})
+	if err != nil {
+		return err
+	}
+	origin := history.AuditKeyHistory[0].Origin
+	if origin.Kind != 3 || !bytes.Equal(origin.Anchor, anchor[:]) || !bytes.Equal(stored, anchor[:]) {
+		return fmt.Errorf("loaded initial audit key provenance mismatch")
+	}
+	return nil
+}
 
 func (k Keeper) ValidateLoadedAuditIdentity(ctx sdk.Context) error {
 	if k.audit == nil {
