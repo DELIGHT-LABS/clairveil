@@ -32,21 +32,27 @@ func ReadFile(path string, limit int64) (contents []byte, err error) {
 	if !info.Mode().IsRegular() {
 		return nil, fmt.Errorf("input must be a regular file")
 	}
-	if info.Size() > limit {
+	size := info.Size()
+	if size < 0 || size > limit || size > math.MaxInt {
 		return nil, fmt.Errorf("input exceeds size limit of %d bytes", limit)
 	}
-	contents, err = io.ReadAll(io.LimitReader(file, limit+1))
-	if err != nil {
+	contents = make([]byte, int(size))
+	if _, err := io.ReadFull(file, contents); err == io.EOF || err == io.ErrUnexpectedEOF {
+		return nil, fmt.Errorf("input size changed while reading")
+	} else if err != nil {
 		return nil, err
 	}
-	if int64(len(contents)) > limit {
-		return nil, fmt.Errorf("input exceeds size limit of %d bytes", limit)
+	var extra [1]byte
+	if _, err := io.ReadFull(file, extra[:]); err == nil {
+		return nil, fmt.Errorf("input size changed while reading")
+	} else if err != io.EOF {
+		return nil, err
 	}
 	after, err := file.Stat()
 	if err != nil {
 		return nil, err
 	}
-	if int64(len(contents)) != info.Size() || after.Size() != info.Size() {
+	if after.Size() != size {
 		return nil, fmt.Errorf("input size changed while reading")
 	}
 	return contents, nil
