@@ -23,6 +23,9 @@ func (k Keeper) freshEntries(ctx sdk.Context, g types.GenesisStateV4, anchor [32
 	}
 	height := k.audit.initialHeight - 1
 	key := g.InitialAuditKey
+	if !k.audit.matchesInitialKey(key.Epoch, key.Suite, key.KeyID, key.PublicKey) {
+		return nil, fmt.Errorf("initial audit key mismatch")
+	}
 	var id [32]byte
 	copy(id[:], key.KeyID)
 	record := &auditKeyRecord{Epoch: key.Epoch, KeyID: id, Suite: key.Suite, PK: key.PublicKey, PoP: key.PoP, ActivationHeight: height, RegisteredHeight: height, Origin: auditOrigin{Kind: 3, Anchor: anchor, Height: height}}
@@ -83,7 +86,7 @@ func (k Keeper) InitializeFreshAudit(ctx sdk.Context, g types.GenesisStateV4, an
 			return err
 		}
 	}
-	return nil
+	return k.persistAuditRuntime(ctx)
 }
 
 // InitializeAuditMetadata installs only the V4 key/identity metadata around
@@ -97,7 +100,7 @@ func (k Keeper) InitializeAuditMetadata(ctx sdk.Context, g types.GenesisStateV4,
 	if g.State == nil {
 		return fmt.Errorf("exported privacy state is required")
 	}
-	if k.audit == nil || !bytes.Equal(g.NetworkNonce, k.audit.nonce[:]) {
+	if k.audit == nil || !bytes.Equal(g.NetworkNonce, k.audit.nonce[:]) || g.InitialHeight != k.audit.initialHeight {
 		return fmt.Errorf("exported privacy network identity mismatch")
 	}
 	if err := g.Validate(); err != nil {
@@ -106,6 +109,10 @@ func (k Keeper) InitializeAuditMetadata(ctx sdk.Context, g types.GenesisStateV4,
 	identity, found, err := k.GetCircuitSetIdentity(ctx)
 	if err != nil || !found || !bytes.Equal(mustMarshalCircuitIdentity(identity), mustMarshalCircuitIdentity(g.CircuitSetIdentity)) {
 		return fmt.Errorf("exported privacy circuit identity mismatch")
+	}
+	key := g.InitialAuditKey
+	if !k.audit.matchesInitialKey(key.Epoch, key.Suite, key.KeyID, key.PublicKey) {
+		return fmt.Errorf("initial audit key mismatch")
 	}
 	entries, err := k.auditMetadataEntriesFromGenesis(ctx, g, anchor)
 	if err != nil {
@@ -132,7 +139,7 @@ func (k Keeper) InitializeAuditMetadata(ctx sdk.Context, g types.GenesisStateV4,
 			return err
 		}
 	}
-	return nil
+	return k.persistAuditRuntime(ctx)
 }
 
 func (k Keeper) ExportAuditGenesisMetadata(ctx sdk.Context) (types.GenesisStateV4, error) {
@@ -196,14 +203,6 @@ func (k Keeper) ValidateFreshAudit(ctx sdk.Context, g types.GenesisStateV4, anch
 	return nil
 }
 
-type auditManagementGenesis struct {
-	AuditKeyHistory    []*types.AuditKeyHistoryV4
-	ActiveAuditEpoch   uint64
-	PendingAuditKey    *types.AuditKeyActivationV4
-	AuditCancellations []*types.AuditKeyCancellationV4
-	PrivacyHalted      bool
-}
-
 func auditOriginToGenesis(origin auditOrigin) *types.AuditOriginV4 {
 	return &types.AuditOriginV4{Kind: origin.Kind, Anchor: append([]byte(nil), origin.Anchor[:]...), Height: origin.Height}
 }
@@ -265,8 +264,8 @@ func encodeAuditCancellation(origin auditOrigin, height uint64) ([]byte, error) 
 	return w.Bytes(), nil
 }
 
-func (k Keeper) exportAuditManagementState(ctx sdk.Context) (auditManagementGenesis, error) {
-	result := auditManagementGenesis{}
+func (k Keeper) exportAuditManagementState(ctx sdk.Context) (types.GenesisStateV4, error) {
+	result := types.GenesisStateV4{}
 	network, err := k.auditNetwork(ctx)
 	if err != nil {
 		return result, err

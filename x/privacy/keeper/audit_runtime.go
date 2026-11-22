@@ -3,15 +3,17 @@ package keeper
 import (
 	"crypto/sha256"
 	"fmt"
-	"github.com/DELIGHT-LABS/clairveil/internal/auditinit"
+
+	"cosmossdk.io/core/store"
 	"github.com/cometbft/cometbft/crypto/tmhash"
+	sdk "github.com/cosmos/cosmos-sdk/types"
 	authtypes "github.com/cosmos/cosmos-sdk/x/auth/types"
 	govtypes "github.com/cosmos/cosmos-sdk/x/gov/types"
 
+	"github.com/DELIGHT-LABS/clairveil/internal/auditinit"
 	"github.com/DELIGHT-LABS/clairveil/x/privacy/crypto/auditfield"
 	"github.com/DELIGHT-LABS/clairveil/x/privacy/types"
 	"github.com/DELIGHT-LABS/clairveil/x/privacy/zk"
-	sdk "github.com/cosmos/cosmos-sdk/types"
 )
 
 // AuditRuntimeConfig prepares the audit-field v2 execution lane. Its artifact
@@ -25,6 +27,9 @@ type AuditPrincipalAdapter interface {
 // The adapter must enforce exact final endpoints, one-shot consumption, and
 // no reentrant bank effect. No raw BankKeeper is promoted to this capability.
 type AuditRuntimeConfig struct {
+	// RuntimeStore is the optional dedicated audit_runtime store for hosts
+	// that restore the network nonce and initial height from committed state.
+	RuntimeStore            store.KVStoreService
 	PrincipalAdapter        AuditPrincipalAdapter
 	ArtifactDir             string
 	ExpectedIdentity        *types.CircuitSetIdentity
@@ -34,6 +39,7 @@ type AuditRuntimeConfig struct {
 	Authority               string
 }
 type auditRuntime struct {
+	runtimeStore  store.KVStoreService
 	principal     AuditPrincipalAdapter
 	registry      *zk.ArtifactRegistry
 	identity      *types.CircuitSetIdentity
@@ -47,7 +53,7 @@ func (k *Keeper) ConfigureAuditRuntime(config AuditRuntimeConfig) error {
 	if config.PrincipalAdapter == nil {
 		return fmt.Errorf("audit principal adapter is required")
 	}
-	if k.audit != nil {
+	if k.AuditRuntimeEnabled() {
 		return fmt.Errorf("audit runtime is immutable once configured")
 	}
 	if config.InitialHeight == 0 || config.InitialHeight > 1<<63-1 {
@@ -77,10 +83,42 @@ func (k *Keeper) ConfigureAuditRuntime(config AuditRuntimeConfig) error {
 	if err := registry.CheckReadiness(zk.ArtifactRoleValidator, zk.AuditFieldCircuitIDs(), identity); err != nil {
 		return err
 	}
-	k.audit = &auditRuntime{principal: config.PrincipalAdapter, registry: registry, identity: identity, initialKey: key, nonce: config.NetworkNonce, initialHeight: config.InitialHeight, authority: config.Authority}
+	return k.publishAuditRuntime(&auditRuntime{runtimeStore: config.RuntimeStore, principal: config.PrincipalAdapter, registry: registry, identity: identity, initialKey: key, nonce: config.NetworkNonce, initialHeight: config.InitialHeight, authority: config.Authority})
+}
+
+func (k *Keeper) publishAuditRuntime(runtime *auditRuntime) error {
+	if k.auditMu == nil {
+		return fmt.Errorf("audit runtime requires a keeper constructed with NewKeeper")
+	}
+	k.auditMu.Lock()
+	defer k.auditMu.Unlock()
+	if k.audit != nil {
+		return fmt.Errorf("audit runtime is immutable once configured")
+	}
+	k.audit = runtime
 	return nil
 }
-func (k Keeper) AuditRuntimeEnabled() bool { return k.audit != nil }
+
+func (k *Keeper) AuditRuntimeEnabled() bool {
+	if k == nil || k.auditMu == nil {
+		return false
+	}
+	k.auditMu.RLock()
+	defer k.auditMu.RUnlock()
+	return k.audit != nil
+}
+
+// AuditRuntimeSnapshot returns a call-local keeper once configuration or
+// restore has published it. Hosts must keep the original keeper at a stable
+// address and use this method before dispatching concurrent audit calls.
+func (k *Keeper) AuditRuntimeSnapshot() (Keeper, bool) {
+	if !k.AuditRuntimeEnabled() {
+		return Keeper{}, false
+	}
+	// The read lock observed the sole successful write. Once ready, no writer
+	// can change audit, so copying the keeper after releasing the lock is safe.
+	return *k, true
+}
 
 // allowsGenesisStateImport is true only for the app's scoped, atomic genesis
 // context. It does not open raw mutation methods to transactions.
@@ -136,7 +174,7 @@ type auditAssetSimulationContextKey struct{}
 // remains visible to later Privacy calls and policy checks in this simulation.
 // The temporary origin anchor is not a transaction hash and must never be
 // published as persistent provenance. Governance/key lifecycle is unaffected.
-func (k Keeper) WithAuditAssetSimulation(ctx sdk.Context) sdk.Context {
+func (*Keeper) WithAuditAssetSimulation(ctx sdk.Context) sdk.Context {
 	return ctx.WithValue(auditAssetSimulationContextKey{}, true)
 }
 

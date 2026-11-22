@@ -201,6 +201,15 @@ if err := app.ModuleManager.RegisterServices(app.configurator); err != nil {
 }
 ```
 
+### Hosts that register audit services before genesis
+
+The metered scan and deferred audit APIs in this guide require the `release/v0.7.x` changes for Maroo #118 and #114.
+
+1. Mount `privacytypes.AuditRuntimeStoreKey` and pass `runtime.NewKVStoreService(keys[privacytypes.AuditRuntimeStoreKey])` as `keeper.AuditRuntimeConfig.RuntimeStore`. Use `privacy.NewAuditAppModule(appCodec, &app.PrivacyKeeper)` in the module manager and register services normally. Retain the same keeper address. At precompile entry, take one call-local view with `view, ready := app.PrivacyKeeper.AuditRuntimeSnapshot()` and dispatch through `view` only when ready. This also covers calls overlapping the final state-sync chunk. V1 queries and V2 messages/queries return `FailedPrecondition` while the keeper is waiting for initialization.
+2. For fresh genesis or an authorized upgrade, configure the keeper with the host principal adapter, verifying artifacts, governance authority, trusted circuit identity, epoch-1 `ExpectedInitialAuditKey`, nonce and original height. Run the V4 genesis sequence below in the host’s cache. `InitializeFreshAudit` and `InitializeAuditMetadata` persist the original nonce and height in that cache. The host owns the bank adapter and the application lifecycle callbacks.
+3. After loading a committed DB version or applying the **last** snapshot chunk, create a new query context at the actual committed height and chain ID. Use an unlimited SDK gas meter for this internal callback. Call `app.PrivacyKeeper.RestoreAuditRuntime(ctx, config)` on the uninitialized keeper with the same store, adapter, authority, artifacts and trusted identity/key pins. It reads the nonce and height from the store and verifies the initial key, PoPs, genesis provenance and epoch history before publishing the runtime. For a new, empty database wait for InitChain or snapshot completion. Only an authenticated pre-upgrade boundary may handle `errors.Is(err, keeper.ErrAuditRuntimeMetadataMissing)` by preparing its configured upgrade.
+4. Keep Maroo’s existing `audit_runtime` mount. Its version-1 record at key `0x01` already contains the 32-byte nonce and big-endian uint64 height. Compatible DBs and snapshots use those bytes in place. Maroo deployments using Clairveil v0.6.1 with Suite 2 pins, PoPs and artifacts require a coordinated transition to a fresh Suite 3 privacy genesis with new pins and artifacts. Changing the dependency or metadata record alone cannot convert those proofs or state.
+
 ### V4 genesis initialization
 
 When audit runtime is enabled, wrap the complete privacy genesis sequence in a `CacheContext` and `privacy.RunAuditGenesis`. Initialize or load the V4 metadata, call `ModuleManager.InitGenesis` with the marked context, validate the result, and publish the cache only after every step succeeds. Do not import `internal/auditinit` or recreate its context marker.

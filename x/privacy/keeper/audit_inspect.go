@@ -24,9 +24,14 @@ func (k Keeper) ValidateLoadedAuditIdentity(ctx sdk.Context) error {
 	if err != nil {
 		return err
 	}
-	expected := k.audit.initialKey
-	if key.Epoch != expected.Epoch || key.Suite != expected.Suite || !bytes.Equal(key.KeyID[:], expected.KeyID) || !bytes.Equal(key.PK, expected.PublicKey) {
+	if !k.audit.matchesInitialKey(key.Epoch, key.Suite, key.KeyID[:], key.PK) {
 		return fmt.Errorf("loaded initial audit key mismatch")
 	}
 	return nil
+}
+
+// The configured pin covers the key. Each stored PoP is verified against the network separately.
+func (r *auditRuntime) matchesInitialKey(epoch uint64, suite uint16, id, public []byte) bool {
+	pin := r.initialKey
+	return pin.Epoch == epoch && pin.Suite == suite && bytes.Equal(pin.KeyID, id) && bytes.Equal(pin.PublicKey, public)
 }

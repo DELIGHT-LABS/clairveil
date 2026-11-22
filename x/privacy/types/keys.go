@@ -12,6 +12,9 @@ const (
 	// StoreKey defines the primary module store key
 	StoreKey = ModuleName
 
+	// AuditRuntimeStoreKey is the dedicated V4 runtime metadata store.
+	AuditRuntimeStoreKey = "audit_runtime"
+
 	// RouterKey defines the module's message routing key
 	RouterKey = ModuleName
 

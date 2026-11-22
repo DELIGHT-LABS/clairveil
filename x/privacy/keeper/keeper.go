@@ -3,6 +3,7 @@ package keeper
 import (
 	"context"
 	"fmt"
+	"sync"
 
 	"cosmossdk.io/core/store"
 	"cosmossdk.io/log/v2"
@@ -22,6 +23,8 @@ type BankKeeper interface {
 }
 
 type Keeper struct {
+	// Keep the lock behind a pointer because SDK keepers are copied by value.
+	auditMu                         *sync.RWMutex
 	audit                           *auditRuntime
 	cdc                             codec.BinaryCodec
 	storeService                    store.KVStoreService
@@ -41,6 +44,7 @@ func NewKeeper(
 	bk BankKeeper,
 ) *Keeper {
 	return &Keeper{
+		auditMu:                         new(sync.RWMutex),
 		cdc:                             cdc,
 		storeService:                    ss,
 		paramstore:                      ps,

@@ -199,6 +199,15 @@ if err := app.ModuleManager.RegisterServices(app.configurator); err != nil {
 }
 ```
 
+### Genesis 전에 audit 서비스를 등록하는 호스트
+
+이 가이드의 metered scan과 지연 등록 API는 Maroo #118·#114 변경이 포함된 Clairveil `release/v0.7.x` 커밋을 기준으로 합니다.
+
+1. `privacytypes.AuditRuntimeStoreKey`를 마운트하고 `keeper.AuditRuntimeConfig.RuntimeStore`에 `runtime.NewKVStoreService(keys[privacytypes.AuditRuntimeStoreKey])`를 전달합니다. 모듈 매니저에 `privacy.NewAuditAppModule(appCodec, &app.PrivacyKeeper)`를 추가하고 평소처럼 서비스를 등록합니다. Precompile도 같은 Keeper 주소를 유지합니다. 호출마다 `view, ready := app.PrivacyKeeper.AuditRuntimeSnapshot()`으로 한 번 읽고 준비가 끝나면 그 `view`로 처리합니다. 이 방식은 마지막 state-sync 청크와 겹치는 조회에도 적용됩니다. 초기화 대기 중 V1 query와 V2 msg/query 호출은 `FailedPrecondition`을 반환합니다.
+2. 신규 genesis 또는 승인된 업그레이드에서 호스트 principal adapter, 검증 아티팩트, 거버넌스 authority, 신뢰한 회로 identity와 epoch 1의 `ExpectedInitialAuditKey`, nonce와 최초 높이로 Keeper를 구성합니다. 호스트 캐시 안에서 아래 V4 초기화 절차를 실행합니다. `InitializeFreshAudit`와 `InitializeAuditMetadata`는 같은 캐시에 원래 nonce와 최초 높이를 저장합니다. Bank adapter와 앱 수명주기 훅은 호스트가 담당합니다.
+3. 커밋된 DB 버전을 로드하거나 **마지막** 스냅샷 청크를 적용한 뒤, 실제 커밋 높이와 chain ID로 새 query context를 만듭니다. 이 내부 호출에는 무제한 SDK gas meter를 사용합니다. 미초기화 Keeper에 같은 스토어·adapter·authority·아티팩트와 신뢰한 회로 identity·최초 키를 전달해 `app.PrivacyKeeper.RestoreAuditRuntime(ctx, config)`를 호출합니다. Keeper가 저장된 nonce와 높이를 읽고 최초 키, PoP, genesis 출처, epoch 이력을 확인한 뒤 런타임을 활성화합니다. 신규 빈 DB는 InitChain 또는 스냅샷 완료를 기다립니다. `errors.Is(err, keeper.ErrAuditRuntimeMetadataMissing)`에 따른 업그레이드 준비는 호스트가 검증한 업그레이드 직전 높이에서만 수행합니다.
+4. 기존 Maroo의 `audit_runtime` 마운트를 유지합니다. `0x01` 키의 버전 1 레코드에는 32바이트 nonce와 big-endian uint64 최초 높이가 들어 있어, 호환되는 DB와 스냅샷은 기존 바이트를 그대로 읽습니다. Clairveil v0.6.1을 사용하는 Maroo의 Suite 2 배포 상태는 새 키 ID·PoP·아티팩트를 사용하는 Suite 3 privacy genesis로 전환하는 별도 체인 절차가 필요합니다.
+
 ### V4 genesis 초기화
 
 Audit runtime을 켠 경우 전체 privacy genesis sequence를 `CacheContext`와 `privacy.RunAuditGenesis` 안에서 실행합니다. V4 metadata를 초기화하거나 load하고 marked context로 `ModuleManager.InitGenesis`를 호출한 뒤 결과를 검증하며, 모든 단계가 성공한 뒤에만 cache를 publish합니다. `internal/auditinit`을 import하거나 context marker를 다시 만들면 안 됩니다.

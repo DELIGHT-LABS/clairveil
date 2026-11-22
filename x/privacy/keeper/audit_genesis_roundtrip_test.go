@@ -101,6 +101,13 @@ func TestAuditGenesisExportImportRetainsKeyManagementAndPrivacyState(t *testing.
 	cancelledPending.PendingAuditKey = &types.AuditKeyActivationV4{Epoch: 3, ActivationHeight: 12}
 	require.ErrorContains(t, cancelledPending.Validate(), "pending audit key epoch 3 is already cancelled")
 
+	// Epoch 3 was cancelled, but its key ID is still reserved.
+	nextKey := metadata.AuditKeyHistory[3]
+	originalID := nextKey.KeyID
+	nextKey.KeyID = metadata.AuditKeyHistory[2].KeyID
+	require.ErrorContains(t, metadata.Validate(), "audit key ID cannot be reused")
+	nextKey.KeyID = originalID
+
 	wrongActive := metadata
 	wrongActive.RestartHeight = 13 // The scheduled height of the cancelled epoch has passed.
 	for _, epoch := range []uint64{1, 3} {
@@ -119,7 +126,7 @@ func TestAuditGenesisExportImportRetainsKeyManagementAndPrivacyState(t *testing.
 			candidate.RestartHeight = restart
 			r, c, _ := setupMsgServerKeeper()
 			c = c.WithChainID(ctx.ChainID()).WithBlockHeight(int64(restart))
-			r.audit = &auditRuntime{identity: identity, initialHeight: 1}
+			r.audit = &auditRuntime{identity: identity, initialHeight: 1, initialKey: metadata.InitialAuditKey}
 			err := auditinit.Run(c, func(init sdk.Context) error {
 				if err := r.SetCircuitSetIdentity(init, identity); err != nil {
 					return err
@@ -147,7 +154,7 @@ func TestAuditGenesisExportImportRetainsKeyManagementAndPrivacyState(t *testing.
 
 	restored, restoredCtx, _ := setupMsgServerKeeper()
 	restoredCtx = restoredCtx.WithChainID(ctx.ChainID()).WithBlockHeight(int64(metadata.RestartHeight))
-	restored.audit = &auditRuntime{identity: identity, initialHeight: 1}
+	restored.audit = &auditRuntime{identity: identity, initialHeight: 1, initialKey: metadata.InitialAuditKey}
 	require.NoError(t, auditinit.Run(restoredCtx, func(init sdk.Context) error {
 		if err := restored.SetCircuitSetIdentity(init, identity); err != nil {
 			return err

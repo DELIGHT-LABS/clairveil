@@ -4,7 +4,6 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
-	"github.com/DELIGHT-LABS/clairveil/internal/auditinit"
 
 	"github.com/grpc-ecosystem/grpc-gateway/runtime"
 
@@ -18,6 +17,7 @@ import (
 	sdk "github.com/cosmos/cosmos-sdk/types"
 	"github.com/cosmos/cosmos-sdk/types/module"
 
+	"github.com/DELIGHT-LABS/clairveil/internal/auditinit"
 	"github.com/DELIGHT-LABS/clairveil/x/privacy/client/cli"
 	"github.com/DELIGHT-LABS/clairveil/x/privacy/keeper"
 	"github.com/DELIGHT-LABS/clairveil/x/privacy/types"
@@ -90,26 +90,33 @@ func (AppModuleBasic) GetQueryCmd() *cobra.Command {
 
 type AppModule struct {
 	AppModuleBasic
-	keeper keeper.Keeper
+	keeper *keeper.Keeper
 }
 
 func NewAppModule(cdc codec.Codec, k keeper.Keeper) AppModule {
 	return AppModule{
 		AppModuleBasic: AppModuleBasic{AuditRuntime: k.AuditRuntimeEnabled()},
-		keeper:         k,
+		keeper:         &k,
 	}
+}
+
+// NewAuditAppModule registers audit services even before the host configures
+// or restores its keeper. The host must keep k at a stable address.
+func NewAuditAppModule(cdc codec.Codec, k *keeper.Keeper) AppModule {
+	return AppModule{AppModuleBasic: AppModuleBasic{AuditRuntime: true}, keeper: k}
 }
 
 func (AppModule) Name() string { return types.ModuleName }
 
 func (am AppModule) RegisterServices(cfg module.Configurator) {
 	if am.AuditRuntime {
-		v2.RegisterMsgServer(cfg.MsgServer(), keeper.NewAuditMsgServerImpl(am.keeper))
-		v2.RegisterQueryServer(cfg.QueryServer(), keeper.NewAuditQueryServer(am.keeper))
-	} else {
-		types.RegisterMsgServer(cfg.MsgServer(), keeper.NewMsgServerImpl(am.keeper))
+		registerAuditService(cfg.MsgServer(), v2.Msg_serviceDesc, am.keeper, keeper.NewAuditMsgServerImpl)
+		registerAuditService(cfg.QueryServer(), v2.Query_serviceDesc, am.keeper, keeper.NewAuditQueryServer)
+		registerAuditService(cfg.QueryServer(), types.Query_serviceDesc, am.keeper, func(k keeper.Keeper) types.QueryServer { return k })
+		return
 	}
-	types.RegisterQueryServer(cfg.QueryServer(), am.keeper)
+	types.RegisterMsgServer(cfg.MsgServer(), keeper.NewMsgServerImpl(*am.keeper))
+	types.RegisterQueryServer(cfg.QueryServer(), *am.keeper)
 }
 
 func (am AppModule) IsAppModule() {}
@@ -125,14 +132,18 @@ func (am AppModule) InitGenesis(ctx sdk.Context, cdc codec.JSONCodec, data json.
 	}
 	var genesisState types.GenesisState
 	cdc.MustUnmarshalJSON(data, &genesisState)
-	InitGenesis(ctx, am.keeper, genesisState)
+	InitGenesis(ctx, *am.keeper, genesisState)
 	return []abci.ValidatorUpdate{}
 }
 
 func (am AppModule) ExportGenesis(ctx sdk.Context, cdc codec.JSONCodec) json.RawMessage {
-	gs := ExportGenesis(ctx, am.keeper)
 	if am.AuditRuntime {
-		metadata, err := am.keeper.ExportAuditGenesisMetadata(ctx)
+		k, ready := am.keeper.AuditRuntimeSnapshot()
+		if !ready {
+			panic("privacy audit runtime is not initialized")
+		}
+		gs := ExportGenesis(ctx, k)
+		metadata, err := k.ExportAuditGenesisMetadata(ctx)
 		if err != nil {
 			panic(err)
 		}
@@ -146,7 +157,7 @@ func (am AppModule) ExportGenesis(ctx sdk.Context, cdc codec.JSONCodec) json.Raw
 		}
 		return encoded
 	}
-	return cdc.MustMarshalJSON(gs)
+	return cdc.MustMarshalJSON(ExportGenesis(ctx, *am.keeper))
 }
 
 func (AppModule) ConsensusVersion() uint64 { return 2 }

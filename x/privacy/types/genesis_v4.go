@@ -99,7 +99,7 @@ func (g GenesisStateV4) Validate() error {
 		if !sameGenesisAssetRegistry(g.AssetRegistry, g.State.AssetRegistry) {
 			return fmt.Errorf("FRESH exported asset registry differs from audit asset registry")
 		}
-		if err := g.validateAuditManagementState(); err != nil {
+		if err := g.ValidateAuditManagementState(); err != nil {
 			return err
 		}
 	}
@@ -113,7 +113,8 @@ func (g GenesisStateV4) Validate() error {
 	return validateGenesisAssetRegistryV1(g.AssetRegistry)
 }
 
-func (g GenesisStateV4) validateAuditManagementState() error {
+// ValidateAuditManagementState checks the epoch history at the boundary before RestartHeight.
+func (g GenesisStateV4) ValidateAuditManagementState() error {
 	if len(g.AuditKeyHistory) == 0 || g.ActiveAuditEpoch == 0 {
 		return fmt.Errorf("FRESH exported audit key history and active epoch are required")
 	}
@@ -136,11 +137,17 @@ func (g GenesisStateV4) validateAuditManagementState() error {
 		return fmt.Errorf("invalid exported pending audit activation")
 	}
 	// The snapshot ends before the first BeginBlock at RestartHeight.
+	seenIDs := make(map[[32]byte]struct{}, len(g.AuditKeyHistory))
 	var activeEpoch, resolvedHeight uint64
 	for i, key := range g.AuditKeyHistory {
 		if key == nil || key.Epoch != uint64(i)+1 || key.Suite != auditfield.AuditSuite || len(key.KeyID) != 32 || len(key.PublicKey) != 64 || len(key.PoP) != 96 || key.Origin == nil || key.Origin.Kind < 1 || key.Origin.Kind > 3 || len(key.Origin.Anchor) != 32 || key.Origin.Height != key.RegisteredHeight {
 			return fmt.Errorf("invalid exported audit key history")
 		}
+		id := [32]byte(key.KeyID)
+		if _, exists := seenIDs[id]; exists {
+			return fmt.Errorf("audit key ID cannot be reused at epoch %d", key.Epoch)
+		}
+		seenIDs[id] = struct{}{}
 		if key.RegisteredHeight < resolvedHeight || key.RegisteredHeight >= g.RestartHeight {
 			return fmt.Errorf("invalid registration height for audit epoch %d", key.Epoch)
 		}
