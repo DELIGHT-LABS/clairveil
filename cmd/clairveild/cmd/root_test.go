@@ -166,6 +166,7 @@ func TestNewPrivacyAppValidatesLoadedState(t *testing.T) {
 	}{
 		{name: "unset"},
 		{name: "empty", value: ""},
+		{name: "whitespace only", value: " \t ", wantErr: true},
 		{name: "zero", value: "0uclair"},
 		{name: "positive", value: "0.025uclair"},
 		{name: "invalid string", value: "invalid", wantErr: true},

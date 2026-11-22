@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"strings"
 
 	"github.com/spf13/cobra"
 	"github.com/spf13/viper"
@@ -490,6 +491,9 @@ func newPrivacyApp(logger log.Logger, db dbm.DB, appOpts servertypes.AppOptions,
 		minGasPrices, ok = value.(string)
 		if !ok {
 			return nil, fmt.Errorf("minimum gas prices must be a string, got %T", value)
+		}
+		if minGasPrices != "" && strings.TrimSpace(minGasPrices) == "" {
+			return nil, fmt.Errorf("minimum gas prices cannot consist only of whitespace")
 		}
 	}
 	if _, err := sdk.ParseDecCoins(minGasPrices); err != nil {
