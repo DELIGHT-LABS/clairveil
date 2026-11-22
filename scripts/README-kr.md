@@ -14,7 +14,7 @@
 - `privacy-batch-joinsplit-localnet.sh`: node/prover를 시작하지 않고 static legacy batch fixture와 SDK conformance를 검증합니다. 0이 아닌 `RUN_LOCALNET`은 검증 전에 거절하며 live V2 증적에는 별도의 명시적 native harness가 필요합니다.
 - `privacy-bench.sh`: privacy circuit benchmark를 실행하고 structured JSON/Markdown report를 생성합니다.
 - `privacy-proverd-bench.sh`: in-process prover HTTP transport benchmark를 실행합니다.
-- `privacy-proverd-load-bench.sh`: 기본 profile은 `audit_field_only`입니다. complete V2 witness request인 `PROVERLOAD_AUDIT_REQUEST`를 설정하고 이를 보관하거나 log에 남기면 안 됩니다. 도구는 HTTP response version/circuit/artifact/PI23 framing을 검사하며 current transaction CLI가 exact-artifact 암호 검증을 수행합니다.
+- `privacy-proverd-load-bench.sh`: 기본 profile은 `audit_field_only`입니다. complete V2 witness request인 `PROVERLOAD_AUDIT_REQUEST`를 설정하고 이를 보관하거나 log에 남기면 안 됩니다. 도구는 HTTP response version/circuit/artifact/PI23 framing을 검사하며 current transaction CLI가 exact-artifact 암호 검증을 수행합니다. 토큰은 `PROVERD_BEARER_TOKEN`, `CLAIRVEIL_PROVERD_BEARER_TOKEN`, Compose의 `CLAIRVEIL_PRIVACY_PROVER_BEARER_TOKEN` 순서로 처음 발견한 비어 있지 않은 값을 사용합니다.
 - `privacy-proverd-scale-bench.sh`: pool 측정용 기본값으로 external prover load benchmark를 실행하고 `privacy-proverd-scale` report를 생성합니다. comma-separated `PROVERD_URLS`가 필요하며 unhealthy endpoint 제외 모드를 기본으로 켭니다. 단 public claim eligibility는 `unhealthy_endpoint_count=0`일 때만 통과합니다.
 - `privacy-bulk-transfer-bench.sh`: chunk size, prover 수, tx/sec 계획을 위한 synthetic bulk payroll 처리량 summary를 생성합니다.
 - `reference-payroll-demo.sh`: local file state 위에서 reference payroll product를 simulated daemon까지 실행합니다.

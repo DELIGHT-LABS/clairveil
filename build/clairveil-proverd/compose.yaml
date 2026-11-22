@@ -27,7 +27,7 @@ services:
       - -max-request-bytes
       - "8388608"
     healthcheck:
-      test: ["CMD-SHELL", "wget -qO- --header=\"Authorization: Bearer $$CLAIRVEIL_PRIVACY_PROVER_BEARER_TOKEN\" http://127.0.0.1:8080/healthz"]
+      test: ["CMD", "/usr/bin/clairveil-proverd", "-healthcheck"]
       interval: 30s
       timeout: 5s
       retries: 3

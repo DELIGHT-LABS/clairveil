@@ -112,6 +112,7 @@ func NewAuditFieldProofRequest(prepared *privacyaudit.Prepared, full witness.Wit
 	publicBytes := fieldBytes(inputs)
 	var encoded bytes.Buffer
 	if _, err := full.WriteTo(&encoded); err != nil {
+		clear(encoded.Bytes())
 		return nil, fmt.Errorf("encode audit full witness: %w", err)
 	}
 	artifactHash := prepared.Snapshot().ArtifactHash
@@ -124,6 +125,7 @@ func NewAuditFieldProofRequest(prepared *privacyaudit.Prepared, full witness.Wit
 		Witness:      encoded.Bytes(),
 	}
 	if err := ValidateAuditFieldProofRequest(request); err != nil {
+		clear(request.Witness)
 		return nil, err
 	}
 	return &request, nil
@@ -144,11 +146,18 @@ func DecodeAuditFieldProofWitness(request AuditFieldProofRequest) (witness.Witne
 	if err != nil {
 		return nil, err
 	}
-	reader := bytes.NewReader(request.Witness)
+	return readAuditWitness(full, request.Witness, inputs)
+}
+
+// On success the caller owns full. On error even a partially read vector is cleared.
+func readAuditWitness(full witness.Witness, encoded []byte, inputs []auditfield.Field32) (witness.Witness, error) {
+	reader := bytes.NewReader(encoded)
 	if _, err := full.ReadFrom(reader); err != nil || reader.Len() != 0 {
+		clearAuditWitness(full)
 		return nil, fmt.Errorf("invalid audit full witness")
 	}
 	if err := validateWitnessPublicInputs(full, inputs); err != nil {
+		clearAuditWitness(full)
 		return nil, err
 	}
 	return full, nil
@@ -282,6 +291,7 @@ func ValidateAuditFieldProofResponseForSnapshot(prepared *privacyaudit.Prepared,
 func DecodeAuditFieldProofRequestJSON(payload []byte) (*AuditFieldProofRequest, error) {
 	var request AuditFieldProofRequest
 	if err := decodeStrictJSON(payload, &request); err != nil {
+		clear(request.Witness)
 		return nil, fmt.Errorf("invalid audit-field proof request JSON: %w", err)
 	}
 	return &request, nil

@@ -5,14 +5,17 @@ import (
 	"encoding/binary"
 	"encoding/json"
 	"fmt"
+	"io"
 	"math/big"
 	"net/http"
 	"net/http/httptest"
 	"testing"
 
+	privacyaudit "github.com/DELIGHT-LABS/clairveil/x/privacy/client/sdk/audit"
 	"github.com/DELIGHT-LABS/clairveil/x/privacy/crypto/auditfield"
 	privacyzk "github.com/DELIGHT-LABS/clairveil/x/privacy/zk"
 	"github.com/consensys/gnark-crypto/ecc"
+	bn254fr "github.com/consensys/gnark-crypto/ecc/bn254/fr"
 	"github.com/consensys/gnark/backend/groth16"
 	"github.com/consensys/gnark/backend/witness"
 	"github.com/consensys/gnark/constraint"
@@ -32,7 +35,7 @@ func auditWitnessRequestForTest(t *testing.T, id privacyzk.CircuitID) AuditField
 		values <- new(big.Int).SetBytes(inputs[i][:])
 	}
 	for range schema.NbSecret {
-		values <- 0
+		values <- 7
 	}
 	close(values)
 	full, err := witness.New(ecc.BN254.ScalarField())
@@ -95,6 +98,55 @@ func TestDecodeAuditFieldProofWitnessRejectsMalformedFraming(t *testing.T) {
 			_, err := DecodeAuditFieldProofWitness(request)
 			require.Error(t, err)
 		})
+	}
+}
+
+func TestReadAuditWitnessClearsPrivateCopyOnError(t *testing.T) {
+	for _, failure := range []string{"PI23 mismatch", "partial decode"} {
+		t.Run(failure, func(t *testing.T) {
+			request := auditWitnessRequestForTest(t, privacyzk.CircuitDepositAuditField)
+			inputs, err := validateAuditFieldProofRequest(request)
+			require.NoError(t, err)
+			if failure == "PI23 mismatch" {
+				inputs[0] = auditfield.Field32FromUint64(99)
+			} else {
+				ecc.BN254.ScalarField().FillBytes(request.Witness[len(request.Witness)-32:])
+			}
+			original := bytes.Clone(request.Witness)
+			full, err := witness.New(ecc.BN254.ScalarField())
+			require.NoError(t, err)
+			decoded, err := readAuditWitness(full, request.Witness, inputs)
+			require.Error(t, err)
+			require.Nil(t, decoded)
+			values := full.Vector().(bn254fr.Vector)
+			require.Greater(t, len(values), len(inputs))
+			for i := range values {
+				require.True(t, values[i].IsZero())
+			}
+			require.Equal(t, original, request.Witness)
+		})
+	}
+}
+
+type recordingWitness struct {
+	witness.Witness
+	encoded []byte
+	err     error
+}
+
+func (w *recordingWitness) WriteTo(dst io.Writer) (int64, error) {
+	n, _ := dst.Write([]byte{1, 2, 3})
+	w.encoded = dst.(*bytes.Buffer).Bytes()
+	return int64(n), w.err
+}
+
+func TestNewAuditFieldProofRequestClearsEncodingOnError(t *testing.T) {
+	for _, writeErr := range []error{io.ErrUnexpectedEOF, nil} {
+		full := &recordingWitness{err: writeErr}
+		request, err := NewAuditFieldProofRequest(&privacyaudit.Prepared{}, full)
+		require.Error(t, err)
+		require.Nil(t, request)
+		require.Equal(t, []byte{0, 0, 0}, full.encoded)
 	}
 }
 

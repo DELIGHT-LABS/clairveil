@@ -18,10 +18,34 @@ func configureSDK() {
 	clairveiltypes.SetConfig()
 }
 
+func checkHealth(address, token string) error {
+	req, err := http.NewRequest(http.MethodGet, "http://"+address+privacyproverservice.HealthPath, nil)
+	if err != nil {
+		return err
+	}
+	if token != "" {
+		req.Header.Set("Authorization", "Bearer "+token)
+	}
+	client := http.Client{
+		Timeout:       4 * time.Second,
+		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
+	}
+	resp, err := client.Do(req)
+	if err != nil {
+		return err
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		return fmt.Errorf("healthcheck returned HTTP %d", resp.StatusCode)
+	}
+	return nil
+}
+
 func main() {
 	configureSDK()
 
 	config := privacyproverservice.DefaultServerConfig()
+	healthcheck := flag.Bool("healthcheck", false, "check the local prover health endpoint and exit")
 	flag.StringVar(&config.ListenAddress, "listen", config.ListenAddress, "listen address for the privacy prover service")
 	flag.DurationVar(&config.ReadHeaderTimeout, "read-header-timeout", config.ReadHeaderTimeout, "maximum duration for reading request headers")
 	flag.DurationVar(&config.ReadTimeout, "read-timeout", config.ReadTimeout, "maximum duration for reading the full request body")
@@ -37,6 +61,13 @@ func main() {
 	}
 
 	bearerToken := strings.TrimSpace(config.BearerToken)
+	if *healthcheck {
+		if err := checkHealth(privacyproverservice.DefaultListenAddress, bearerToken); err != nil {
+			fmt.Fprintln(os.Stderr, err)
+			os.Exit(1)
+		}
+		return
+	}
 	artifactDir := strings.TrimSpace(os.Getenv(privacyzk.ZKArtifactDirEnv))
 	if artifactDir == "" {
 		fmt.Fprintln(os.Stderr, "CLAIRVEIL_PRIVACY_ZK_ARTIFACT_DIR is required for the audit-field V2 runtime")

@@ -24,7 +24,7 @@ fixture_bundle="${PROVERLOAD_FIXTURE_BUNDLE:-}"
 transfer_request="${PROVERLOAD_TRANSFER_REQUEST:-}"
 withdraw_request="${PROVERLOAD_WITHDRAW_REQUEST:-}"
 audit_request="${PROVERLOAD_AUDIT_REQUEST:-}"
-bearer_token="${PROVERD_BEARER_TOKEN:-${CLAIRVEIL_PROVERD_BEARER_TOKEN:-}}"
+bearer_token="${PROVERD_BEARER_TOKEN:-${CLAIRVEIL_PROVERD_BEARER_TOKEN:-${CLAIRVEIL_PRIVACY_PROVER_BEARER_TOKEN:-}}}"
 run_profile="${RUN_PROFILE:-smoke}"
 claim_types="${CLAIM_TYPES:-prover_rps}"
 machine_profile="${MACHINE_PROFILE:-}"
@@ -73,9 +73,6 @@ fi
 if [[ "$allow_unhealthy_endpoints" == "1" ]]; then
   load_args+=(-allow-unhealthy-endpoints)
 fi
-if [[ -n "$bearer_token" ]]; then
-  load_args+=(-bearer-token "$bearer_token")
-fi
 if [[ -n "$fixture_bundle" ]]; then
   load_args+=(-fixture-bundle "$fixture_bundle")
 fi
@@ -107,7 +104,7 @@ elif [[ "$profile" == "audit_field_only" ]]; then
 else
   echo "  PROVERLOAD_FIXTURE_BUNDLE=<generated prover-valid requests>"
 fi
-go "${load_args[@]}"
+CLAIRVEIL_PROVERD_BEARER_TOKEN="$bearer_token" go "${load_args[@]}"
 run_ended_at="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
 cp "$summary_file" "$bench_out_dir/latest-load-summary.json"
 

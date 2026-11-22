@@ -12,7 +12,7 @@ RUN CGO_ENABLED=0 GOOS=linux GOARCH=${TARGETARCH} go build -o /out/clairveil-pro
 FROM alpine:3.24 AS runtime
 
 RUN adduser -D -g '' proveruser
-RUN apk add --no-cache ca-certificates wget
+RUN apk add --no-cache ca-certificates
 
 COPY --from=build /out/clairveil-proverd /usr/bin/clairveil-proverd
 
