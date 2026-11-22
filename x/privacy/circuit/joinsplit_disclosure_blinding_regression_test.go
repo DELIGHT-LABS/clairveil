@@ -176,7 +176,7 @@ func TestJoinSplitDisclosureBlindingSeparationResourceGate(t *testing.T) {
 		LegacyControl:    legacyControl,
 		Production:       production,
 		ConstraintDelta:  production.ConstraintCount - legacyControl.ConstraintCount,
-		BatchConstraints: 1_083_642,
+		BatchConstraints: testutil.NoteV1BatchJoinSplit16x32Constraints,
 	}
 	require.Equal(t, 10, report.ConstraintDelta)
 	require.Equal(t, testutil.NoteV1JoinSplitConstraints, report.Production.ConstraintCount)

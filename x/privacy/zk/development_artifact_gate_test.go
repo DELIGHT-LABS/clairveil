@@ -21,7 +21,6 @@ const (
 	developmentArtifactGateEnv                = "CLAIRVEIL_RUN_BATCH_DEVELOPMENT_ARTIFACT_GATE"
 	joinSplitArtifactRotationGateEnv          = "CLAIRVEIL_RUN_JOINSPLIT_ARTIFACT_ROTATION_GATE"
 	previousArtifactDirEnv                    = "CLAIRVEIL_PRIVACY_PREVIOUS_ZK_ARTIFACT_DIR"
-	batchJoinSplit16x32ConstraintCountV1      = 1_111_837
 	batchJoinSplit16x32PublicInputSchemaSHAV1 = "5606327d69dcb06c00811f2135291d39a2ea1cedf554f114f7eb4a178098d333"
 	joinSplitPublicInputSchemaSHAV2           = "4946e23db34529c6fce0a95ce69f6df08563a305ddcc70c7b6b786471e03aa82"
 )
@@ -84,7 +83,7 @@ func TestBatchDevelopmentArtifactRoleReadinessGate(t *testing.T) {
 	require.Zero(t, proverReads[BatchJoinSplit16x32VKFile])
 	batchR1CS, err := proverRegistry.R1CS(CircuitBatchJoinSplit16x32V1)
 	require.NoError(t, err)
-	require.Equal(t, batchJoinSplit16x32ConstraintCountV1, batchR1CS.GetNbConstraints())
+	require.Equal(t, testutil.NoteV1BatchJoinSplit16x32Constraints, batchR1CS.GetNbConstraints())
 }
 
 // TestJoinSplitDevelopmentArtifactRotationGate validates a real JoinSplit-only
