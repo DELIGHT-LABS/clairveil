@@ -54,17 +54,19 @@ type txMetricBucket struct {
 }
 
 type txMetric struct {
-	TxType          string `json:"tx_type"`
-	TxHash          string `json:"txhash,omitempty"`
-	SourceFile      string `json:"source_file,omitempty"`
-	Height          int64  `json:"height,omitempty"`
-	GasUsed         uint64 `json:"gas_used"`
-	GasWanted       uint64 `json:"gas_wanted,omitempty"`
-	MessageCount    int    `json:"message_count,omitempty"`
-	TxJSONSizeBytes int    `json:"tx_json_size_bytes,omitempty"`
-	Success         *bool  `json:"success,omitempty"`
-	SubmittedAt     string `json:"submitted_at,omitempty"`
-	IncludedAt      string `json:"included_at,omitempty"`
+	TxType          string  `json:"tx_type"`
+	TxHash          string  `json:"txhash,omitempty"`
+	SourceFile      string  `json:"source_file,omitempty"`
+	Height          int64   `json:"height,omitempty"`
+	GasUsed         uint64  `json:"gas_used"`
+	GasWanted       uint64  `json:"gas_wanted,omitempty"`
+	MessageCount    int     `json:"message_count,omitempty"`
+	TxJSONSizeBytes int     `json:"tx_json_size_bytes,omitempty"`
+	Success         *bool   `json:"success,omitempty"`
+	CheckTxAccepted *bool   `json:"check_tx_accepted,omitempty"`
+	RetryCount      *uint64 `json:"retry_count,omitempty"`
+	SubmittedAt     string  `json:"submitted_at,omitempty"`
+	IncludedAt      string  `json:"included_at,omitempty"`
 }
 
 func main() {
@@ -174,6 +176,10 @@ func summarizeBucket(bucket txMetricBucket) (benchmarkSummary, error) {
 	included := 0
 	successful := 0
 	failed := 0
+	accepted := 0
+	acceptanceObserved := 0
+	retried := 0
+	retryObserved := 0
 	heights := make(map[int64]struct{})
 	var inclusionLatencies []float64
 	var gasUsed []float64
@@ -188,6 +194,18 @@ func summarizeBucket(bucket txMetricBucket) (benchmarkSummary, error) {
 			successful++
 		} else {
 			failed++
+		}
+		if tx.CheckTxAccepted != nil {
+			acceptanceObserved++
+			if *tx.CheckTxAccepted {
+				accepted++
+			}
+		}
+		if tx.RetryCount != nil {
+			retryObserved++
+			if *tx.RetryCount > 0 {
+				retried++
+			}
 		}
 		if tx.GasUsed > 0 {
 			gasUsed = append(gasUsed, float64(tx.GasUsed))
@@ -204,21 +222,26 @@ func summarizeBucket(bucket txMetricBucket) (benchmarkSummary, error) {
 	}
 	total := len(bucket.Transactions)
 	durationSeconds := duration.Seconds()
-	accepted := total
 	name := strings.TrimSpace(bucket.Name)
 	if name == "" {
 		name = fmt.Sprintf("%sTarget%s", profileName(loadProfile), formatTarget(bucket.TargetTxPerSec))
 	}
 	metrics := map[string]metricSummary{
 		"submitted_tx/sec":  scalarMetric(float64(total) / durationSeconds),
-		"accepted_tx/sec":   scalarMetric(float64(accepted) / durationSeconds),
 		"included_tx/sec":   scalarMetric(float64(included) / durationSeconds),
 		"successful_tx/sec": scalarMetric(float64(successful) / durationSeconds),
 		"tx/sec":            scalarMetric(float64(successful) / durationSeconds),
 		"failed_tx_rate":    scalarMetric(rate(failed, total)),
-		"retried_tx_count":  scalarMetric(0),
 		"block_count":       scalarMetric(float64(len(heights))),
 		"gas_used":          summarizeValues(gasUsed),
+	}
+	// A bucket-wide count or rate requires observations for every transaction.
+	if acceptanceObserved == total {
+		metrics["accepted_tx/sec"] = scalarMetric(float64(accepted) / durationSeconds)
+	}
+	if retryObserved == total {
+		// Count transactions with at least one retry.
+		metrics["retried_tx_count"] = scalarMetric(float64(retried))
 	}
 	if len(inclusionLatencies) > 0 {
 		metrics["inclusion_latency_ms"] = summarizeValues(inclusionLatencies)

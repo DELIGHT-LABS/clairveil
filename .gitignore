@@ -26,6 +26,9 @@
 *.cover
 coverage.out
 
+# Opt-in legacy SDK fixture output
+/x/privacy/client/sdk/provertransport/testdata/privacy_prover_example_bundle_v1.json
+
 # Node examples
 node_modules/
 npm-debug.log*

@@ -1,12 +1,16 @@
 package main
 
 import (
+	"encoding/json"
+	"errors"
 	"fmt"
+	"io"
 	"math"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
+	"testing/iotest"
 
 	privacyzk "github.com/DELIGHT-LABS/clairveil/x/privacy/zk"
 )
@@ -23,7 +27,10 @@ BenchmarkDepositCircuitVerify-16            1     50000000 ns/op   1024 B/op    
 PASS
 `
 
-	samples, cpu := parseBenchmarkOutput(raw)
+	samples, cpu, err := parseBenchmarkOutput(strings.NewReader(raw))
+	if err != nil {
+		t.Fatalf("parse benchmark output: %v", err)
+	}
 	if cpu != "Apple M3 Max" {
 		t.Fatalf("unexpected cpu %q", cpu)
 	}
@@ -44,7 +51,10 @@ cpu: Apple M5 Pro
 BenchmarkHTTPProverLoadTransfer-16     100   1000000 ns/op   12.5 proofs/sec   0.01 errors/op   4096 B/op   4 allocs/op
 `
 
-	samples, cpu := parseBenchmarkOutput(raw)
+	samples, cpu, err := parseBenchmarkOutput(strings.NewReader(raw))
+	if err != nil {
+		t.Fatalf("parse benchmark output: %v", err)
+	}
 	if cpu != "Apple M5 Pro" {
 		t.Fatalf("unexpected cpu %q", cpu)
 	}
@@ -57,6 +67,29 @@ BenchmarkHTTPProverLoadTransfer-16     100   1000000 ns/op   12.5 proofs/sec   0
 	}
 	requireFloatNear(t, "proofs/sec", got.Metrics["proofs/sec"], 12.5)
 	requireFloatNear(t, "errors/op", got.Metrics["errors/op"], 0.01)
+}
+
+func TestParseBenchmarkOutputRejectsPartialInput(t *testing.T) {
+	const valid = "cpu: test CPU\nBenchmarkSample-1 1 42 ns/op\n"
+	readErr := errors.New("read failed")
+	for _, tc := range []struct {
+		name string
+		raw  io.Reader
+		want error
+	}{
+		{"overlong line", strings.NewReader(valid + strings.Repeat("x", 64*1024) + "\n" + valid), nil},
+		{"read error", io.MultiReader(strings.NewReader(valid), iotest.ErrReader(readErr)), readErr},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			samples, cpu, err := parseBenchmarkOutput(tc.raw)
+			if err == nil || (tc.want != nil && !errors.Is(err, tc.want)) {
+				t.Fatalf("unexpected parse error: %v", err)
+			}
+			if len(samples) != 0 || cpu != "" {
+				t.Fatalf("partial result escaped: samples=%+v, cpu=%q", samples, cpu)
+			}
+		})
+	}
 }
 
 func TestSummarizeBenchmarks(t *testing.T) {
@@ -500,11 +533,13 @@ func TestRenderMarkdownIncludesFeeFailures(t *testing.T) {
 func TestBuildAggregateReportCombinesEligibleComponents(t *testing.T) {
 	dir := t.TempDir()
 	prover := completePublicProverReport()
+	prover.Commit = "abc123"
 	prover.ClaimProfile = evaluateClaimProfile(prover)
 	if !prover.ClaimProfile.Eligible {
 		t.Fatalf("prover fixture is not eligible: %+v", prover.ClaimProfile)
 	}
 	chain := completePublicChainReport()
+	chain.Commit = prover.Commit
 	chain.ClaimProfile = evaluateClaimProfile(chain)
 	if !chain.ClaimProfile.Eligible {
 		t.Fatalf("chain fixture is not eligible: %+v", chain.ClaimProfile)
@@ -526,16 +561,20 @@ func TestBuildAggregateReportCombinesEligibleComponents(t *testing.T) {
 		t.Fatalf("hash chain report: %v", err)
 	}
 
+	const generatorCommit = "def456"
 	rep, err := buildAggregateReport(
 		[]string{proverPath, chainPath},
 		"2026-06-12T00:20:00Z",
-		"abc123",
+		generatorCommit,
 		false,
 		"public_claim",
 		environment{MachineProfile: "m5-pro-reference", CPUGovernor: "high-power", MemoryGiB: "48"},
 	)
 	if err != nil {
 		t.Fatalf("build aggregate report: %v", err)
+	}
+	if rep.Commit != prover.Commit || rep.GeneratorCommit != generatorCommit {
+		t.Fatalf("unexpected measured or generator commit: %q / %q", rep.Commit, rep.GeneratorCommit)
 	}
 	if rep.ResultFamily != "public-capacity" {
 		t.Fatalf("unexpected result family %q", rep.ResultFamily)
@@ -569,11 +608,22 @@ func TestBuildAggregateReportCombinesEligibleComponents(t *testing.T) {
 	}
 
 	md := renderMarkdown(rep)
+	if !strings.Contains(md, "- commit: `"+prover.Commit+"`") ||
+		!strings.Contains(md, "- generator_commit: `"+generatorCommit+"`") {
+		t.Fatalf("commit provenance missing from markdown:\n%s", md)
+	}
 	if !strings.Contains(md, "## Claim Evidence By Type") || !strings.Contains(md, "| `chain_tps` | `mixed-shielded` |") {
 		t.Fatalf("claim evidence by type markdown missing:\n%s", md)
 	}
 	if !strings.Contains(md, "## Component Reports") || !strings.Contains(md, "| `"+proverPath+"` | `privacy-proverd-load` | `prover_rps` | `true` |") {
 		t.Fatalf("component report markdown missing:\n%s", md)
+	}
+
+	// An aggregate read from disk must also reject a relabelled measurement.
+	rep.Commit = generatorCommit
+	profile := evaluateClaimProfile(rep)
+	if profile.Eligible || !strings.Contains(strings.Join(profile.BlockingReasons, "\n"), "does not match aggregate commit") {
+		t.Fatalf("expected aggregate commit mismatch to block the claim: %+v", profile)
 	}
 }
 
@@ -623,6 +673,36 @@ func TestSummarizeFees(t *testing.T) {
 	}
 	if got.EstimatedFeeP50 != "5uclair" || got.EstimatedFeeP95 != "6uclair" {
 		t.Fatalf("unexpected fee estimates: %+v", got)
+	}
+}
+
+func TestSummarizeFeesKeepsFailedOnlyTransactionTypes(t *testing.T) {
+	failed := false
+	summaries, err := summarizeFees([]txMetric{
+		{TxType: "withdraw", GasUsed: 999, Success: &failed},
+		{TxType: "withdraw"},
+	}, feeModel{FeeDenom: "uclair", MinGasPrice: "0.025"})
+	if err != nil {
+		t.Fatalf("summarize fees: %v", err)
+	}
+	if len(summaries) != 1 || summaries[0].Samples != 0 || summaries[0].FailedSamples != 2 {
+		t.Fatalf("missing failed-only transaction summary: %+v", summaries)
+	}
+	raw, err := json.Marshal(summaries[0])
+	if err != nil {
+		t.Fatalf("encode fees: %v", err)
+	}
+	if strings.Contains(string(raw), "gas_used_") || strings.Contains(string(raw), "estimated_fee_") {
+		t.Fatalf("unmeasured gas or fee estimate was published: %s", raw)
+	}
+	rep := report{Fees: summaries}
+	if md := renderMarkdown(rep); !strings.Contains(md, "| `withdraw` | 0 | 2 | — | — | — | — | — | — |") {
+		t.Fatalf("missing failed-only fee row:\n%s", md)
+	}
+	var human strings.Builder
+	renderHumanSummaryLocalnet(&human, humanSummaryComponent{Report: rep}, true)
+	if !strings.Contains(human.String(), "| `withdraw` | 0 | 2 | — | — | — | — |") {
+		t.Fatalf("missing failed-only fee row in human summary:\n%s", human.String())
 	}
 }
 
@@ -1775,6 +1855,7 @@ func TestEvaluateClaimProfileBlocksPublicCapacityMultiClaimWithoutPerClaimEviden
 func TestEvaluateClaimProfileValidatesPublicCapacityComponentReports(t *testing.T) {
 	rep := completePublicProverReport()
 	rep.ResultFamily = "public-capacity"
+	rep.Commit = "abc123"
 	rep.ClaimEvidenceByType = map[string]claimEvidence{
 		"prover_rps": rep.ClaimEvidence,
 	}
@@ -1786,6 +1867,7 @@ func TestEvaluateClaimProfileValidatesPublicCapacityComponentReports(t *testing.
 			RunProfile:     "public_claim",
 			ClaimTypes:     []string{"prover_rps"},
 			Eligible:       true,
+			Commit:         rep.Commit,
 			ActiveSetID:    rep.ActiveSetID,
 			ManifestSHA256: rep.ArtifactSet.ManifestSHA256,
 		},
@@ -1803,6 +1885,7 @@ func TestEvaluateClaimProfileValidatesPublicCapacityComponentReports(t *testing.
 func TestEvaluateClaimProfileRequiresComponentReportsAsSourceEvidence(t *testing.T) {
 	rep := completePublicProverReport()
 	rep.ResultFamily = "public-capacity"
+	rep.Commit = "abc123"
 	rep.ClaimEvidenceByType = map[string]claimEvidence{
 		"prover_rps": rep.ClaimEvidence,
 	}
@@ -1814,6 +1897,7 @@ func TestEvaluateClaimProfileRequiresComponentReportsAsSourceEvidence(t *testing
 			RunProfile:     "public_claim",
 			ClaimTypes:     []string{"prover_rps"},
 			Eligible:       true,
+			Commit:         rep.Commit,
 			ActiveSetID:    rep.ActiveSetID,
 			ManifestSHA256: rep.ArtifactSet.ManifestSHA256,
 		},

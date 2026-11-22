@@ -75,6 +75,16 @@ func TestAppendPrivateFileBoundary(t *testing.T) {
 	require.Equal(t, "old\nnew\n", string(contents))
 }
 
+func TestAppendRejectsTrailingDirectorySeparator(t *testing.T) {
+	dir := filepath.Join(t.TempDir(), "logs")
+	require.NoError(t, os.Mkdir(dir, 0o700))
+	require.NoError(t, os.Chmod(dir, 0o700))
+	path := dir + string(os.PathSeparator)
+	require.ErrorContains(t, Append(path, nil), "directory separator")
+	require.ErrorContains(t, Append(path, []byte("record")), "directory separator")
+	require.NoFileExists(t, filepath.Join(dir, filepath.Base(dir)))
+}
+
 type failingAppendWriter struct {
 	n                  int
 	writeErr, closeErr error

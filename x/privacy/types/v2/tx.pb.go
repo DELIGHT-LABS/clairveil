@@ -760,8 +760,7 @@ func (m *MsgSetPrivacyHalt) GetHalted() bool {
 	return false
 }
 
-// AuditSequence was an on-chain audit-record cursor. Privacy execution no
-// longer persists a second transaction ledger, so field 1 stays reserved.
+// Field 1 remains permanently reserved after removal of the transition cursor.
 type MsgDepositResponse struct {
 }
 

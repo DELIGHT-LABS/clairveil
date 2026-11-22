@@ -52,6 +52,74 @@ func TestSummarizeBucket(t *testing.T) {
 	requireFloatNear(t, "tx json size mean", summary.Metrics["tx_json_size_bytes"].Mean, 1050)
 }
 
+func TestSummarizeBucketReportsOnlyObservedAcceptanceAndRetries(t *testing.T) {
+	accepted, rejected := true, false
+	var noRetries, twoRetries uint64 = 0, 2
+	for _, tc := range []struct {
+		name         string
+		transactions []txMetric
+		want         map[string]float64
+	}{
+		{
+			name:         "legacy",
+			transactions: []txMetric{{Success: &accepted, Height: 1}, {Success: &rejected}, {}},
+		},
+		{
+			name: "incomplete",
+			transactions: []txMetric{
+				{CheckTxAccepted: &accepted, RetryCount: &twoRetries},
+				{RetryCount: &noRetries},
+				{},
+			},
+		},
+		{
+			name:         "acceptance only",
+			transactions: []txMetric{{CheckTxAccepted: &accepted}},
+			want:         map[string]float64{"accepted_tx/sec": 0.1},
+		},
+		{
+			name:         "retries only",
+			transactions: []txMetric{{RetryCount: &twoRetries}},
+			want:         map[string]float64{"retried_tx_count": 1},
+		},
+		{
+			name: "complete",
+			transactions: []txMetric{
+				{CheckTxAccepted: &accepted, RetryCount: &twoRetries},
+				{CheckTxAccepted: &rejected, RetryCount: &noRetries},
+			},
+			want: map[string]float64{"accepted_tx/sec": 0.1, "retried_tx_count": 1},
+		},
+		{
+			name:         "observed zeros",
+			transactions: []txMetric{{CheckTxAccepted: &rejected, RetryCount: &noRetries}},
+			want:         map[string]float64{"accepted_tx/sec": 0, "retried_tx_count": 0},
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			summary, err := summarizeBucket(txMetricBucket{
+				TargetTxPerSec: 1,
+				StartedAt:      "2026-06-12T00:00:00Z",
+				EndedAt:        "2026-06-12T00:00:10Z",
+				Transactions:   tc.transactions,
+			})
+			if err != nil {
+				t.Fatalf("summarize bucket: %v", err)
+			}
+			for _, key := range []string{"accepted_tx/sec", "retried_tx_count"} {
+				want, wantPresent := tc.want[key]
+				got, present := summary.Metrics[key]
+				if present != wantPresent {
+					t.Fatalf("metric %s presence: got %t want %t", key, present, wantPresent)
+				}
+				if present {
+					requireFloatNear(t, key, got.Mean, want)
+				}
+			}
+		})
+	}
+}
+
 func TestSummarizeBucketRequiresDuration(t *testing.T) {
 	success := true
 	_, err := summarizeBucket(txMetricBucket{

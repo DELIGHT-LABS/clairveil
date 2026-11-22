@@ -1,6 +1,8 @@
 import assert from "node:assert/strict";
 import { Buffer } from "node:buffer";
+import { execFileSync } from "node:child_process";
 import { describe, it } from "node:test";
+import { fileURLToPath } from "node:url";
 
 import {
   buildPrivacyRootSigningMessage,
@@ -93,6 +95,29 @@ describe("audit disclosure key generation", () => {
       Buffer.from(generated.publicKeyGenesisBase64, "base64").toString("hex"),
       generated.publicKeyHex,
     );
+  });
+
+  it("prints only public key encodings when run directly", () => {
+    const demo = fileURLToPath(new URL("./audit-disclosure-keys.mjs", import.meta.url));
+    const stdout = execFileSync(process.execPath, [demo], { encoding: "utf8" });
+    const lines = stdout.trim().split(/\r?\n/);
+    const labels = [
+      "deterministic private:",
+      "deterministic seed:",
+      "deterministic signer material:",
+      "random:",
+    ];
+    assert.equal(lines.length, labels.length * 4);
+    for (const [index, label] of labels.entries()) {
+      const offset = index * 4;
+      assert.equal(lines[offset], `${label} {`);
+      const hex = lines[offset + 1].match(/^  publicKeyHex: '([0-9a-f]{64})',$/);
+      const base64 = lines[offset + 2].match(/^  publicKeyGenesisBase64: '([A-Za-z0-9+/]{43}=)'$/);
+      assert.ok(hex);
+      assert.ok(base64);
+      assert.equal(Buffer.from(base64[1], "base64").toString("hex"), hex[1]);
+      assert.equal(lines[offset + 3], "}");
+    }
   });
 
   it("rejects invalid private scalars", () => {

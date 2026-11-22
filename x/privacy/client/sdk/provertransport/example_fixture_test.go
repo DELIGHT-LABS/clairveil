@@ -32,7 +32,7 @@ type withdrawExampleFixture struct {
 
 func TestWriteReferenceExampleFixture(t *testing.T) {
 	if os.Getenv(updateExampleFixturesEnv) != "1" {
-		t.Skipf("set %s=1 to rewrite example fixtures", updateExampleFixturesEnv)
+		t.Skipf("set %s=1 to write the legacy v1 example fixture", updateExampleFixturesEnv)
 	}
 
 	fixture := buildReferenceExampleFixture(t)
@@ -42,7 +42,9 @@ func TestWriteReferenceExampleFixture(t *testing.T) {
 	_, filename, _, ok := runtime.Caller(0)
 	require.True(t, ok)
 
-	fixturePath := filepath.Join(filepath.Dir(filename), "..", "conformance", "testdata", "privacy_prover_example_bundle.json")
+	fixtureDir := filepath.Join(filepath.Dir(filename), "testdata")
+	require.NoError(t, os.MkdirAll(fixtureDir, 0o755))
+	fixturePath := filepath.Join(fixtureDir, "privacy_prover_example_bundle_v1.json")
 	require.NoError(t, os.WriteFile(fixturePath, append(fixtureBytes, '\n'), 0o600))
 }
 

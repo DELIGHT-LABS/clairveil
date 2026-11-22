@@ -34,8 +34,30 @@ jobs:
       - name: Download Go modules
         run: go mod download
 
+      - name: Verify generated protobuf sources
+        run: |
+          proto_tools="$RUNNER_TEMP/clairveil-proto"
+          mkdir -p "$proto_tools"
+          curl --fail --silent --show-error --location \
+            https://github.com/protocolbuffers/protobuf/releases/download/v36.2/protoc-36.2-linux-x86_64.zip \
+            --output "$proto_tools/protoc.zip"
+          (cd "$proto_tools" && echo "121f6c7afe1d4d0e3ea6aab9432038599250134cbf4474cb1167d2c7decd4278  protoc.zip" | sha256sum --check)
+          unzip -q "$proto_tools/protoc.zip" -d "$proto_tools"
+          GOBIN="$proto_tools/bin" go install github.com/cosmos/gogoproto/protoc-gen-gocosmos@v1.7.2
+          GOBIN="$proto_tools/bin" go install github.com/grpc-ecosystem/grpc-gateway/protoc-gen-grpc-gateway@v1.16.0
+          PATH="$proto_tools/bin:$PATH" make proto
+          generated_changes="$(git status --porcelain --untracked-files=all -- 'x/privacy/types/*.pb.go' 'x/privacy/types/*.pb.gw.go')"
+          if [[ -n "$generated_changes" ]]; then
+            printf '%s\n' "$generated_changes"
+            git diff -- 'x/privacy/types/*.pb.go' 'x/privacy/types/*.pb.gw.go'
+            exit 1
+          fi
+
       - name: Run CI checks
         run: make ci
+
+      - name: Regenerate and validate SDK fixtures
+        run: make privacy-sdk-fixtures
 
   release-pack-python:
     name: release-pack-python-${{ matrix.python-version }}

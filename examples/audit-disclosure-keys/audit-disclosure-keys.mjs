@@ -251,21 +251,17 @@ const isDirectRun =
   import.meta.url === pathToFileURL(process.argv[1]).href;
 
 if (isDirectRun) {
-  console.log(
-    "deterministic private:",
-    keypairFromPrivateKeyHex("01".padStart(64, "0")),
-  );
-  console.log(
-    "deterministic seed:",
-    keypairFromSeedHex("deadbeef".padStart(64, "0")),
-  );
-  console.log(
-    "deterministic signer material:",
-    keypairFromPrivacyRootMaterial({
+  const examples = {
+    "deterministic private:": keypairFromPrivateKeyHex("01".padStart(64, "0")),
+    "deterministic seed:": keypairFromSeedHex("deadbeef".padStart(64, "0")),
+    "deterministic signer material:": keypairFromPrivacyRootMaterial({
       address: "clair1auditor",
       transparentPubKeyHex: "010203",
       signatureHex: "040506",
     }),
-  );
-  console.log("random:", randomKeypair());
+    "random:": randomKeypair(),
+  };
+  for (const [label, { publicKeyHex, publicKeyGenesisBase64 }] of Object.entries(examples)) {
+    console.log(label, { publicKeyHex, publicKeyGenesisBase64 });
+  }
 }

@@ -1,6 +1,6 @@
 # Audit Disclosure Key 예제
 
-이 예제는 JS/TS wallet 또는 운영 도구가 `app_state.privacy.audit_master_pubkey`에 들어가는 Clairveil audit disclosure public key 형식을 만드는 방법을 보여줍니다.
+이 예제는 JS/TS wallet 또는 운영 도구가 `app_state.privacy.audit_master_pubkey`에 들어가는 구형 Clairveil audit disclosure public key 형식을 만드는 방법을 보여줍니다.
 
 ## 보여주는 내용
 
@@ -29,6 +29,9 @@ npm --prefix examples/audit-disclosure-keys run demo
 ```
 
 이 예제는 Node built-in만 사용하며 npm dependency가 없습니다.
+데모는 공개키 인코딩을 출력하고 무작위 예제 키쌍을 폐기합니다.
+개인 스칼라를 안전하게 보관할 키쌍은 라이브러리 API로 생성하세요.
+현재 V2 초기 감사 키는 별도의 공개키 및 소유 증명 형식을 사용합니다.
 
 ## 사용 메모
 

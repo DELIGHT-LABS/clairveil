@@ -85,6 +85,17 @@ examples:
 	npm --prefix examples/js-sdk-fixture-validator run validate
 	npm --prefix examples/js-sdk-prover-http-client run demo
 
+# Refresh canonical fixture sources before fixtures derived from them.
+.PHONY: privacy-sdk-fixtures
+privacy-sdk-fixtures:
+	PRIVACY_UPDATE_GOLDEN_VECTOR_FIXTURES=1 PRIVACY_UPDATE_PROVER_EXAMPLE_FIXTURE=1 \
+		go test ./x/privacy/client/sdk/conformance -count=1 -run '^TestWrite(GoldenVectors|ProverExampleBundle)Fixture$$'
+	PRIVACY_UPDATE_READONLY_REFERENCE_FIXTURES=1 PRIVACY_UPDATE_BROWSER_SIGNER_PROVIDER_CONTRACT_FIXTURES=1 \
+	PRIVACY_UPDATE_SEND_CAPABLE_FLOW_FIXTURES=1 PRIVACY_UPDATE_RELAY_WITHDRAW_CONTRACT_FIXTURES=1 \
+		go test ./x/privacy/client/sdk/conformance -count=1 -run '^TestWrite(ReadonlyReferenceBundle|BrowserSignerProviderContract|SendCapableReferenceFlow|RelayWithdrawContract)Fixture$$'
+	go test ./x/privacy/client/sdk/conformance -count=1 -skip '^TestWrite'
+	npm --prefix examples/js-sdk-fixture-validator run validate
+
 .PHONY: vulncheck
 vulncheck:
 	./scripts/govulncheck-with-policy.sh

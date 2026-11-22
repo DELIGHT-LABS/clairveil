@@ -1,6 +1,6 @@
 # Audit Disclosure Key Example
 
-This example shows how a JS/TS wallet or operations tool can derive the Clairveil audit disclosure public key format used by `app_state.privacy.audit_master_pubkey`.
+This example shows how a JS/TS wallet or operations tool can derive the legacy Clairveil audit disclosure public key format used by `app_state.privacy.audit_master_pubkey`.
 
 Korean version: [README-kr.md](README-kr.md)
 
@@ -31,6 +31,9 @@ npm --prefix examples/audit-disclosure-keys run demo
 ```
 
 The example uses only Node built-ins and has no npm dependencies.
+The demo prints public encodings and discards the randomly generated example keypair.
+Use the library API to generate a keypair whose private scalar you can retain securely.
+The current V2 initial audit key uses a different public key and proof-of-possession format.
 
 ## Usage Notes
 

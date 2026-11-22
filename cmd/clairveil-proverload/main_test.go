@@ -2,6 +2,8 @@ package main
 
 import (
 	"context"
+	"errors"
+	"io"
 	"math"
 	"net/http"
 	"net/http/httptest"
@@ -441,40 +443,50 @@ func TestDoRequestClassifiesClientTimeout(t *testing.T) {
 	}
 }
 
-func TestDoRequestClassifiesBodyReadTimeout(t *testing.T) {
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		w.Header().Set("Content-Length", "1024")
-		w.WriteHeader(http.StatusOK)
-		_, _ = w.Write([]byte(`{"partial":`))
-		if flusher, ok := w.(http.Flusher); ok {
-			flusher.Flush()
-		}
-		time.Sleep(100 * time.Millisecond)
-		_, _ = w.Write([]byte(`true}`))
-	}))
-	defer server.Close()
+type bodyReadTimeoutTransport struct{}
 
-	client := server.Client()
-	client.Timeout = 10 * time.Millisecond
-	result := doRequest(
-		context.Background(),
-		client,
-		server.URL,
-		"",
-		requestPayload{Route: "transfer", Path: "/prove/transfer", Body: []byte(`{"request":true}`)},
-	)
-	if result.Err == nil {
-		t.Fatal("expected body read timeout error")
-	}
-	if !result.Timeout {
-		t.Fatalf("expected body read timeout to be classified for timeout_rate, got %+v", result)
-	}
-	if result.StatusCode != http.StatusOK {
-		t.Fatalf("expected response status to be preserved, got %+v", result)
-	}
-	if result.RequestBytes == 0 || result.LatencyMS <= 0 {
-		t.Fatalf("expected request metadata to be preserved, got %+v", result)
-	}
+const partialTimeoutResponse = `{"partial":`
+
+func (bodyReadTimeoutTransport) RoundTrip(req *http.Request) (*http.Response, error) {
+	body := io.MultiReader(strings.NewReader(partialTimeoutResponse), timeoutBodyReader{ctx: req.Context()})
+	return &http.Response{StatusCode: http.StatusOK, Body: io.NopCloser(body)}, nil
+}
+
+type timeoutBodyReader struct {
+	ctx context.Context
+}
+
+func (r timeoutBodyReader) Read(_ []byte) (int, error) {
+	<-r.ctx.Done()
+	return 0, r.ctx.Err()
+}
+
+func TestDoRequestClassifiesBodyReadTimeout(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		client := &http.Client{Transport: bodyReadTimeoutTransport{}, Timeout: 10 * time.Millisecond}
+		result := doRequest(
+			context.Background(),
+			client,
+			"http://prover.test",
+			"",
+			requestPayload{Route: "transfer", Path: "/prove/transfer", Body: []byte(`{"request":true}`)},
+		)
+		if !errors.Is(result.Err, context.DeadlineExceeded) {
+			t.Fatalf("expected body read deadline error, got %v", result.Err)
+		}
+		if !result.Timeout {
+			t.Fatalf("expected body read timeout to be classified for timeout_rate, got %+v", result)
+		}
+		if result.StatusCode != http.StatusOK {
+			t.Fatalf("expected response status to be preserved, got %+v", result)
+		}
+		if result.RequestBytes == 0 || result.LatencyMS <= 0 {
+			t.Fatalf("expected request metadata to be preserved, got %+v", result)
+		}
+		if result.ResponseBytes != len(partialTimeoutResponse) {
+			t.Fatalf("expected the partial response to be read before the timeout, got %+v", result)
+		}
+	})
 }
 
 type errBoom struct{}

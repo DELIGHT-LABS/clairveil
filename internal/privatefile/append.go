@@ -15,6 +15,9 @@ import (
 // Append writes one record to an owner-only regular file in an existing,
 // owner-owned 0700 directory. A nil record performs the same path preflight.
 func Append(path string, record []byte) (err error) {
+	if len(path) > 0 && os.IsPathSeparator(path[len(path)-1]) {
+		return fmt.Errorf("private append file path must not end in a directory separator")
+	}
 	dirFD, err := unix.Open(filepath.Dir(path), unix.O_RDONLY|unix.O_DIRECTORY|unix.O_NOFOLLOW|unix.O_CLOEXEC, 0)
 	if err != nil {
 		return err

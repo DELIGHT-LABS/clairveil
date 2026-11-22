@@ -2,11 +2,13 @@ package main
 
 import (
 	"bufio"
+	"bytes"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
 	"flag"
 	"fmt"
+	"io"
 	"math"
 	"math/big"
 	"os"
@@ -37,6 +39,7 @@ type report struct {
 	RunStartedAt        string                   `json:"run_started_at,omitempty"`
 	RunEndedAt          string                   `json:"run_ended_at,omitempty"`
 	Commit              string                   `json:"commit"`
+	GeneratorCommit     string                   `json:"generator_commit,omitempty"`
 	Dirty               bool                     `json:"dirty"`
 	ActiveSetID         string                   `json:"active_set_id"`
 	ClaimProfile        claimProfile             `json:"claim_profile"`
@@ -220,16 +223,16 @@ type feeSummary struct {
 	TxType          string `json:"tx_type"`
 	Samples         int    `json:"samples"`
 	FailedSamples   int    `json:"failed_samples,omitempty"`
-	GasUsedMean     uint64 `json:"gas_used_mean"`
-	GasUsedP50      uint64 `json:"gas_used_p50"`
-	GasUsedP95      uint64 `json:"gas_used_p95"`
-	GasUsedMax      uint64 `json:"gas_used_max"`
+	GasUsedMean     uint64 `json:"gas_used_mean,omitempty"`
+	GasUsedP50      uint64 `json:"gas_used_p50,omitempty"`
+	GasUsedP95      uint64 `json:"gas_used_p95,omitempty"`
+	GasUsedMax      uint64 `json:"gas_used_max,omitempty"`
 	GasWantedMax    uint64 `json:"gas_wanted_max,omitempty"`
 	GasAdjustment   string `json:"gas_adjustment"`
 	MinGasPrice     string `json:"min_gas_price"`
 	FeeDenom        string `json:"fee_denom"`
-	EstimatedFeeP50 string `json:"estimated_fee_p50"`
-	EstimatedFeeP95 string `json:"estimated_fee_p95"`
+	EstimatedFeeP50 string `json:"estimated_fee_p50,omitempty"`
+	EstimatedFeeP95 string `json:"estimated_fee_p95,omitempty"`
 }
 
 type reserveSnapshot struct {
@@ -314,7 +317,7 @@ func main() {
 	flag.StringVar(&gasAdjustment, "gas-adjustment", "", "gas adjustment used for expected fee calculations")
 	flag.StringVar(&txMetricsPath, "tx-metrics", "", "optional JSON file with observed tx gas metrics")
 	flag.StringVar(&benchmarkSummariesPath, "benchmark-summaries", "", "optional structured JSON file with benchmark summaries")
-	flag.StringVar(&commitOverride, "commit", "", "source commit hash override captured before benchmark output files are written")
+	flag.StringVar(&commitOverride, "commit", "", "source commit hash override, or generator commit for -merge-reports")
 	flag.StringVar(&dirtyOverride, "dirty", "", "source dirty state override captured before benchmark output files are written")
 	flag.StringVar(&resultFamily, "result-family", "", "benchmark result family, for example privacy-circuits or privacy-proverd-load")
 	flag.StringVar(&sourceFiles, "source-files", "", "comma-separated source files used to build this report")
@@ -417,7 +420,10 @@ func main() {
 		if err != nil {
 			fatalf("read benchmark input: %v", err)
 		}
-		samples, cpu = parseBenchmarkOutput(string(raw))
+		samples, cpu, err = parseBenchmarkOutput(bytes.NewReader(raw))
+		if err != nil {
+			fatalf("scan benchmark input %s: %v", inputPath, err)
+		}
 		if len(samples) == 0 {
 			fatalf("no benchmark samples found in %s", inputPath)
 		}
@@ -619,10 +625,10 @@ func writeReportFiles(outDir string, rep report) {
 	}
 }
 
-func parseBenchmarkOutput(raw string) ([]benchmarkSample, string) {
+func parseBenchmarkOutput(raw io.Reader) ([]benchmarkSample, string, error) {
 	var samples []benchmarkSample
 	cpu := ""
-	scanner := bufio.NewScanner(strings.NewReader(raw))
+	scanner := bufio.NewScanner(raw)
 	for scanner.Scan() {
 		line := strings.TrimSpace(scanner.Text())
 		if strings.HasPrefix(line, "cpu:") {
@@ -635,7 +641,10 @@ func parseBenchmarkOutput(raw string) ([]benchmarkSample, string) {
 		}
 		samples = append(samples, sample)
 	}
-	return samples, cpu
+	if err := scanner.Err(); err != nil {
+		return nil, "", err
+	}
+	return samples, cpu, nil
 }
 
 func parseBenchmarkLine(line string) (benchmarkSample, bool) {
@@ -788,7 +797,7 @@ func customMetricRows(benchmarks []benchmarkSummary) []namedMetricSummary {
 	return rows
 }
 
-func buildAggregateReport(paths []string, generatedAt, sourceCommit string, sourceDirty bool, runProfile string, env environment) (report, error) {
+func buildAggregateReport(paths []string, generatedAt, generatorCommit string, sourceDirty bool, runProfile string, env environment) (report, error) {
 	paths = uniqueStrings(paths)
 	if len(paths) == 0 {
 		return report{}, fmt.Errorf("at least one report path is required")
@@ -833,9 +842,6 @@ func buildAggregateReport(paths []string, generatedAt, sourceCommit string, sour
 	activeSetID, activeSetOK := commonStringValue(componentReports, func(rep report) string { return rep.ActiveSetID })
 	manifestSHA256, manifestOK := commonStringValue(componentReports, func(rep report) string { return rep.ArtifactSet.ManifestSHA256 })
 	commit, commitOK := commonStringValue(componentReports, func(rep report) string { return rep.Commit })
-	if sourceCommit != "" {
-		commit = sourceCommit
-	}
 	if !activeSetOK {
 		reasons = append(reasons, "component reports use different active_set_id values")
 	}
@@ -843,6 +849,7 @@ func buildAggregateReport(paths []string, generatedAt, sourceCommit string, sour
 		reasons = append(reasons, "component reports use different artifact manifest checksums")
 	}
 	if !commitOK {
+		commit = ""
 		reasons = append(reasons, "component reports use different source commits")
 	}
 	claimEvidenceByType, evidenceIssues := aggregateClaimEvidenceByType(componentReports)
@@ -860,6 +867,7 @@ func buildAggregateReport(paths []string, generatedAt, sourceCommit string, sour
 		RunStartedAt:     runStartedAt,
 		RunEndedAt:       runEndedAt,
 		Commit:           commit,
+		GeneratorCommit:  generatorCommit,
 		Dirty:            sourceDirty || anyComponentDirty(componentReports),
 		ActiveSetID:      activeSetID,
 		ClaimProfile: claimProfile{
@@ -1713,14 +1721,19 @@ func renderHumanSummaryLocalnet(b *strings.Builder, component humanSummaryCompon
 	if rep.FeeModel.FeeDenom != "" || rep.FeeModel.MinGasPrice != "" || rep.FeeModel.GasAdjustment != "" {
 		fmt.Fprintf(b, "Fee model: denom `%s`, min gas price `%s`, gas adjustment `%s`\n\n", rep.FeeModel.FeeDenom, rep.FeeModel.MinGasPrice, rep.FeeModel.GasAdjustment)
 	}
-	fmt.Fprintf(b, "| Tx type | Samples | Gas p50 | Gas p95 | Fee p50 | Fee p95 |\n")
-	fmt.Fprintf(b, "| --- | ---: | ---: | ---: | ---: | ---: |\n")
+	fmt.Fprintf(b, "| Tx type | Samples | Failed | Gas p50 | Gas p95 | Fee p50 | Fee p95 |\n")
+	fmt.Fprintf(b, "| --- | ---: | ---: | ---: | ---: | ---: | ---: |\n")
 	for _, fee := range sortedFees(rep.Fees) {
+		if fee.Samples == 0 {
+			fmt.Fprintf(b, "| `%s` | 0 | %d | — | — | — | — |\n", fee.TxType, fee.FailedSamples)
+			continue
+		}
 		fmt.Fprintf(
 			b,
-			"| `%s` | %d | %d | %d | `%s` | `%s` |\n",
+			"| `%s` | %d | %d | %d | %d | `%s` | `%s` |\n",
 			fee.TxType,
 			fee.Samples,
+			fee.FailedSamples,
 			fee.GasUsedP50,
 			fee.GasUsedP95,
 			fee.EstimatedFeeP50,
@@ -1876,6 +1889,9 @@ func renderMarkdown(rep report) string {
 	fmt.Fprintf(&b, "# Clairveil Privacy Benchmark Report\n\n")
 	fmt.Fprintf(&b, "- generated_at: `%s`\n", rep.GeneratedAt)
 	fmt.Fprintf(&b, "- commit: `%s`\n", rep.Commit)
+	if rep.GeneratorCommit != "" {
+		fmt.Fprintf(&b, "- generator_commit: `%s`\n", rep.GeneratorCommit)
+	}
 	fmt.Fprintf(&b, "- dirty: `%t`\n", rep.Dirty)
 	if rep.ResultFamily != "" {
 		fmt.Fprintf(&b, "- result_family: `%s`\n", rep.ResultFamily)
@@ -2117,6 +2133,10 @@ func renderMarkdown(rep report) string {
 		fmt.Fprintf(&b, "| Tx type | Samples | Failed | Gas mean | Gas p50 | Gas p95 | Gas max | Estimated fee p50 | Estimated fee p95 |\n")
 		fmt.Fprintf(&b, "| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |\n")
 		for _, fee := range rep.Fees {
+			if fee.Samples == 0 {
+				fmt.Fprintf(&b, "| `%s` | 0 | %d | — | — | — | — | — | — |\n", fee.TxType, fee.FailedSamples)
+				continue
+			}
 			fmt.Fprintf(
 				&b,
 				"| `%s` | %d | %d | %d | %d | %d | %d | `%s` | `%s` |\n",
@@ -3076,6 +3096,12 @@ func componentReportIssues(rep report) []string {
 				issues = append(issues, fmt.Sprintf("%s claim_type %q is not in aggregate claim_types", name, claimType))
 			}
 		}
+		componentCommit := strings.TrimSpace(component.Commit)
+		if componentCommit == "" {
+			issues = append(issues, fmt.Sprintf("%s commit is required", name))
+		} else if !strings.EqualFold(strings.TrimSpace(rep.Commit), componentCommit) {
+			issues = append(issues, fmt.Sprintf("%s commit %q does not match aggregate commit %q", name, component.Commit, rep.Commit))
+		}
 		if component.ActiveSetID != "" && rep.ActiveSetID != "" && component.ActiveSetID != rep.ActiveSetID {
 			issues = append(issues, fmt.Sprintf("%s active_set_id %q does not match aggregate active_set_id %q", name, component.ActiveSetID, rep.ActiveSetID))
 		}
@@ -3688,26 +3714,24 @@ func summarizeFees(metrics []txMetric, model feeModel) ([]feeSummary, error) {
 	summaries := make([]feeSummary, 0, len(names))
 	for _, name := range names {
 		group := grouped[name]
-		if len(group.gasUsed) == 0 {
-			continue
+		summary := feeSummary{
+			TxType:        name,
+			Samples:       len(group.gasUsed),
+			FailedSamples: group.failedSamples,
+			GasAdjustment: model.GasAdjustment,
+			MinGasPrice:   model.MinGasPrice,
+			FeeDenom:      model.FeeDenom,
 		}
-		p50 := roundFloat(percentile(group.gasUsed, 50))
-		p95 := roundFloat(percentile(group.gasUsed, 95))
-		summaries = append(summaries, feeSummary{
-			TxType:          name,
-			Samples:         len(group.gasUsed),
-			FailedSamples:   group.failedSamples,
-			GasUsedMean:     roundFloat(mean(group.gasUsed)),
-			GasUsedP50:      p50,
-			GasUsedP95:      p95,
-			GasUsedMax:      roundFloat(max(group.gasUsed)),
-			GasWantedMax:    group.gasWantedMax,
-			GasAdjustment:   model.GasAdjustment,
-			MinGasPrice:     model.MinGasPrice,
-			FeeDenom:        model.FeeDenom,
-			EstimatedFeeP50: estimateFee(p50, gasAdjustment, minGasPrice, model.FeeDenom),
-			EstimatedFeeP95: estimateFee(p95, gasAdjustment, minGasPrice, model.FeeDenom),
-		})
+		if summary.Samples > 0 {
+			summary.GasUsedMean = roundFloat(mean(group.gasUsed))
+			summary.GasUsedP50 = roundFloat(percentile(group.gasUsed, 50))
+			summary.GasUsedP95 = roundFloat(percentile(group.gasUsed, 95))
+			summary.GasUsedMax = roundFloat(max(group.gasUsed))
+			summary.GasWantedMax = group.gasWantedMax
+			summary.EstimatedFeeP50 = estimateFee(summary.GasUsedP50, gasAdjustment, minGasPrice, model.FeeDenom)
+			summary.EstimatedFeeP95 = estimateFee(summary.GasUsedP95, gasAdjustment, minGasPrice, model.FeeDenom)
+		}
+		summaries = append(summaries, summary)
 	}
 	return summaries, nil
 }

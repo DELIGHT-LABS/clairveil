@@ -79,6 +79,17 @@ func TestPrivacyLatencyTraceFailurePropagation(t *testing.T) {
 		_, err := newPrivacyLatencyFlow("transfer")
 		require.ErrorContains(t, err, "preflight")
 	})
+	t.Run("preflight rejects a directory path", func(t *testing.T) {
+		dir := filepath.Join(t.TempDir(), "logs")
+		require.NoError(t, os.Mkdir(dir, 0o700))
+		require.NoError(t, os.Chmod(dir, 0o700))
+		t.Setenv(privacyLatencyTraceFileEnv, dir+string(os.PathSeparator))
+		flow, err := newPrivacyLatencyFlow("transfer")
+		require.ErrorContains(t, err, "preflight")
+		require.ErrorContains(t, err, "directory separator")
+		require.Nil(t, flow)
+		require.NoFileExists(t, filepath.Join(dir, "logs"))
+	})
 	t.Run("first append error persists", func(t *testing.T) {
 		dir := t.TempDir()
 		require.NoError(t, os.Chmod(dir, 0o700))
