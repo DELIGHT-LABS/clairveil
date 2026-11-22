@@ -70,11 +70,15 @@ func TestAuditFieldDepositSDKToProverdRoundTripWithP3Artifacts(t *testing.T) {
 	require.NoError(t, err)
 
 	handler := NewAuditFieldHandler(registry, identity, time.Now, io.Discard, DefaultMaxRequestBz, "")
-	server := httptest.NewServer(handler)
+	config := DefaultServerConfig()
+	config.BearerToken = "audit-v2-integration-token"
+	httpServer, err := config.HTTPServer(handler)
+	require.NoError(t, err)
+	server := httptest.NewServer(httpServer.Handler)
 	defer server.Close()
 	message, err := privacyprovertransport.ProvePreparedAuditField(
 		context.Background(),
-		privacyprovertransport.HTTPProverClient{BaseURL: server.URL, Client: server.Client()},
+		privacyprovertransport.HTTPProverClient{BaseURL: server.URL, Client: server.Client(), BearerToken: config.BearerToken},
 		prepared,
 		full,
 		func(context.Context) (privacyaudit.Snapshot, error) { return snapshot, nil },

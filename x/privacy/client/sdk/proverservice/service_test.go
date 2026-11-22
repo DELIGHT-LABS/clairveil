@@ -368,6 +368,47 @@ func TestDefaultServerConfigBuildsHTTPServer(t *testing.T) {
 	require.Equal(t, DefaultListenAddress, server.Addr)
 }
 
+func TestServerConfigAppliesRequestAuthentication(t *testing.T) {
+	for name, handler := range map[string]http.Handler{
+		"built-in": NewHandler(stubTransferProver{}, nil, nil, nil, RuntimeInfo{}, "", DefaultMaxRequestBz),
+		"custom":   http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusMethodNotAllowed) }),
+	} {
+		for _, token := range []string{"", "server-token"} {
+			t.Run(name+"/"+token, func(t *testing.T) {
+				config := DefaultServerConfig()
+				config.BearerToken = token
+				if token != "" {
+					config.ListenAddress = "0.0.0.0:8080"
+				}
+				server, err := config.HTTPServer(handler)
+				require.NoError(t, err)
+				request := newServiceRequest(http.MethodGet, privacyprovertransport.TransferProofPath, nil)
+				recorder := httptest.NewRecorder()
+				server.Handler.ServeHTTP(recorder, request)
+				if token == "" {
+					require.Equal(t, http.StatusMethodNotAllowed, recorder.Code)
+					return
+				}
+				require.Equal(t, http.StatusUnauthorized, recorder.Code)
+				require.Equal(t, "no-store", recorder.Header().Get("Cache-Control"))
+				response, err := privacyprovertransport.DecodeErrorResponseJSON(recorder.Body.Bytes())
+				require.NoError(t, err)
+				require.Equal(t, privacyprovertransport.ErrorCodeUnauthorized, response.Code)
+				request.Header.Set("Authorization", "Bearer "+token)
+				recorder = httptest.NewRecorder()
+				server.Handler.ServeHTTP(recorder, request)
+				require.Equal(t, http.StatusMethodNotAllowed, recorder.Code)
+				if name == "built-in" {
+					require.Equal(t, "POST", recorder.Header().Get("Allow"))
+					require.Equal(t, "no-store", recorder.Header().Get("Cache-Control"))
+					require.True(t, server.Handler.(*Handler).info.AuthEnabled)
+					require.Empty(t, handler.(*Handler).bearerToken)
+				}
+			})
+		}
+	}
+}
+
 func TestServerConfigRequiresHardBodyLimit(t *testing.T) {
 	config := DefaultServerConfig()
 	config.MaxRequestBytes = 0

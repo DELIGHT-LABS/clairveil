@@ -151,6 +151,25 @@ func (c ServerConfig) HTTPServer(handler http.Handler) (*http.Server, error) {
 	if handler == nil {
 		return nil, fmt.Errorf("handler is required")
 	}
+	if token := strings.TrimSpace(c.BearerToken); token != "" {
+		// The server token is authoritative. Copy built-in handlers so their
+		// authentication and status agree without changing a shared handler.
+		if h, ok := handler.(*Handler); ok && h != nil {
+			configured := *h
+			configured.bearerToken = token
+			configured.info.AuthEnabled = true
+			handler = &configured
+		} else {
+			next := handler
+			handler = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if !authorized(r, token) {
+					writeUnauthorizedResponse(w, r)
+					return
+				}
+				next.ServeHTTP(w, r)
+			})
+		}
+	}
 
 	return &http.Server{
 		Addr:              c.ListenAddress,
@@ -345,10 +364,7 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 
 	if h.bearerToken != "" && !authorized(r, h.bearerToken) {
-		if isProofRoute(r.URL.Path) {
-			privacyprovertransport.SetProofResponseHeaders(w)
-		}
-		writeErrorResponse(w, http.StatusUnauthorized, privacyprovertransport.ErrorCodeUnauthorized, "missing or invalid bearer token")
+		writeUnauthorizedResponse(w, r)
 		return
 	}
 	switch r.URL.Path {
@@ -660,6 +676,13 @@ func authorized(r *http.Request, bearerToken string) bool {
 	}
 
 	return subtle.ConstantTimeCompare([]byte(strings.TrimSpace(strings.TrimPrefix(authHeader, prefix))), []byte(bearerToken)) == 1
+}
+
+func writeUnauthorizedResponse(w http.ResponseWriter, r *http.Request) {
+	if isProofRoute(r.URL.Path) {
+		privacyprovertransport.SetProofResponseHeaders(w)
+	}
+	writeErrorResponse(w, http.StatusUnauthorized, privacyprovertransport.ErrorCodeUnauthorized, "missing or invalid bearer token")
 }
 
 func writeStatusJSON(w http.ResponseWriter, statusCode int, payload StatusResponse) {

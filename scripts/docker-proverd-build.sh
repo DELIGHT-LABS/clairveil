@@ -17,7 +17,9 @@ if ! docker info >/dev/null 2>&1; then
 	exit 1
 fi
 
-docker compose -f "$compose_file" config >/dev/null
+# Compose requires a runtime token; this value is scoped to build-time validation.
+CLAIRVEIL_PRIVACY_PROVER_BEARER_TOKEN=build-config-check \
+	docker compose -f "$compose_file" config >/dev/null
 docker build \
 	--build-arg "TARGETARCH=$targetarch" \
 	-f "$dockerfile" \
