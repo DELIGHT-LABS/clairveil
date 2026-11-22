@@ -4,8 +4,11 @@ import (
 	"errors"
 	"flag"
 	"fmt"
+	"net"
 	"net/http"
+	"net/url"
 	"os"
+	"strconv"
 	"strings"
 	"time"
 
@@ -18,8 +21,54 @@ func configureSDK() {
 	clairveiltypes.SetConfig()
 }
 
+func localHealthAddress(address string) (*net.TCPAddr, error) {
+	addr, err := net.ResolveTCPAddr("tcp", address)
+	if err != nil {
+		return nil, err
+	}
+	switch {
+	case addr.IP == nil || (addr.IP.IsUnspecified() && addr.IP.To4() != nil):
+		addr.IP = net.IPv4(127, 0, 0, 1)
+	case addr.IP.IsUnspecified():
+		addr.IP = net.IPv6loopback
+	}
+	if addr.IP.IsLoopback() {
+		addr.Zone = ""
+		return addr, nil
+	}
+
+	// Pin the resolved IP to a local interface before sending credentials.
+	ifaces, err := net.Interfaces()
+	if err != nil {
+		return nil, err
+	}
+	for _, iface := range ifaces {
+		if addr.Zone != "" && addr.Zone != iface.Name && addr.Zone != strconv.Itoa(iface.Index) {
+			continue
+		}
+		addrs, err := iface.Addrs()
+		if err != nil {
+			return nil, err
+		}
+		for _, local := range addrs {
+			if ip, ok := local.(*net.IPNet); ok && ip.IP.Equal(addr.IP) {
+				if addr.IP.To4() == nil && addr.IP.IsLinkLocalUnicast() {
+					addr.Zone = iface.Name
+				}
+				return addr, nil
+			}
+		}
+	}
+	return nil, fmt.Errorf("healthcheck requires a local listen address")
+}
+
 func checkHealth(address, token string) error {
-	req, err := http.NewRequest(http.MethodGet, "http://"+address+privacyproverservice.HealthPath, nil)
+	addr, err := localHealthAddress(address)
+	if err != nil {
+		return err
+	}
+	endpoint := url.URL{Scheme: "http", Host: addr.String(), Path: privacyproverservice.HealthPath}
+	req, err := http.NewRequest(http.MethodGet, endpoint.String(), nil)
 	if err != nil {
 		return err
 	}
@@ -27,6 +76,7 @@ func checkHealth(address, token string) error {
 		req.Header.Set("Authorization", "Bearer "+token)
 	}
 	client := http.Client{
+		Transport:     &http.Transport{DisableKeepAlives: true}, // Direct connection, including for non-loopback interfaces.
 		Timeout:       4 * time.Second,
 		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
 	}
@@ -62,7 +112,7 @@ func main() {
 
 	bearerToken := strings.TrimSpace(config.BearerToken)
 	if *healthcheck {
-		if err := checkHealth(privacyproverservice.DefaultListenAddress, bearerToken); err != nil {
+		if err := checkHealth(config.ListenAddress, bearerToken); err != nil {
 			fmt.Fprintln(os.Stderr, err)
 			os.Exit(1)
 		}
