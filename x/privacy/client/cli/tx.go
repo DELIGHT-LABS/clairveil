@@ -438,7 +438,7 @@ func buildListNotesJSONOutput(foundNotes []FoundNote, diagnostics *scanNotesDiag
 	return output
 }
 
-func autoPrepareDummyNote(cmd *cobra.Command, clientCtx client.Context, denom string) error {
+func autoPrepareDummyNote(cmd *cobra.Command, clientCtx client.Context, denom string, latencyFlow *privacyLatencyFlow) error {
 	_, pubKey, seed, err := getExplicitKeys(clientCtx)
 	if err != nil {
 		return err
@@ -468,6 +468,7 @@ func autoPrepareDummyNote(cmd *cobra.Command, clientCtx client.Context, denom st
 		return fmt.Errorf("audit prover returned %T, expected v2 dummy deposit", msg)
 	}
 	printAutoDummyPreparationSummary(cmd, denom)
+	startedAt := time.Now()
 	response, err := (privacyprovider.CosmosTxBroadcaster{ClientContext: clientCtx, Flags: cmd.Flags(), FromName: clientCtx.GetFromName()}).BroadcastSDKMessage(cmd.Context(), deposit)
 	if err != nil {
 		return err
@@ -478,6 +479,8 @@ func autoPrepareDummyNote(cmd *cobra.Command, clientCtx client.Context, denom st
 	if response.Code != 0 {
 		return fmt.Errorf("dummy deposit tx failed with code %d: %s", response.Code, response.RawLog)
 	}
+	latencyFlow.markSubmitted()
+	latencyFlow.recordSubmit(startedAt, response.TxHash, nil)
 	printAutoDummySubmitted(cmd, response.TxHash)
 	if err := waitForTransactionConfirmation(cmd.Context(), clientCtx, response.TxHash); err != nil {
 		return fmt.Errorf("waiting to rescan dummy deposit: %w", err)

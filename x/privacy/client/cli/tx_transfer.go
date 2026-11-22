@@ -302,8 +302,9 @@ func executeTransferFlowWithIdentity(
 			forceRescan: forceRescan,
 		},
 		transferRecursiveDummyPreparer{
-			cmd:       cmd,
-			clientCtx: clientCtx,
+			cmd:         cmd,
+			clientCtx:   clientCtx,
+			latencyFlow: latencyFlow,
 		},
 		executor,
 		transferRecursiveBlockWaiter{clientCtx: clientCtx, executor: executor},
@@ -414,12 +415,13 @@ func (s *transferRecursiveNoteSource) LoadFoundNotes(_ context.Context) ([]Found
 }
 
 type transferRecursiveDummyPreparer struct {
-	cmd       *cobra.Command
-	clientCtx client.Context
+	cmd         *cobra.Command
+	clientCtx   client.Context
+	latencyFlow *privacyLatencyFlow
 }
 
 func (p transferRecursiveDummyPreparer) PrepareDummyNote(_ context.Context, denom string) error {
-	return autoPrepareDummyNote(p.cmd, p.clientCtx, denom)
+	return autoPrepareDummyNote(p.cmd, p.clientCtx, denom, p.latencyFlow)
 }
 
 type transferRecursiveBlockWaiter struct {
