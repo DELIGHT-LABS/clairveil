@@ -43,6 +43,9 @@ func (k Keeper) freshEntries(ctx sdk.Context, g types.GenesisStateV4, anchor [32
 	binary.BigEndian.PutUint64(active[2:], key.Epoch)
 	binary.BigEndian.PutUint64(active[10:], height)
 	entries[string([]byte{auditActivePrefix})] = active
+	if g.PrivacyHalted {
+		entries[string([]byte{auditHaltPrefix})] = []byte{1}
+	}
 	// The initial epoch is already active. Prefix 0x17 is the pending activation
 	// queue consumed by BeginAuditBlock, not immutable activation history.
 	for _, e := range g.AssetRegistry {

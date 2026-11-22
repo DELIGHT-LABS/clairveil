@@ -117,6 +117,10 @@ func TestAuditAppExportRestoreRealProofIntegration(t *testing.T) {
 	genesis[authtypes.ModuleName] = a.appCodec.MustMarshalJSON(authtypes.NewGenesisState(authtypes.DefaultParams(), authtypes.GenesisAccounts{authtypes.NewBaseAccountWithAddress(actor)}))
 	bank := banktypes.DefaultGenesisState()
 	bank.Balances = []banktypes.Balance{{Address: actor.String(), Coins: sdk.NewCoins(sdk.NewInt64Coin("uclair", 100))}, {Address: authtypes.NewModuleAddress(stakingtypes.BondedPoolName).String(), Coins: sdk.NewCoins(sdk.NewCoin("uclair", validator.Tokens))}}
+	bank.Balances = append(bank.Balances, banktypes.Balance{
+		Address: authtypes.NewModuleAddress(privacytypes.ModuleName).String(),
+		Coins:   sdk.NewCoins(sdk.NewInt64Coin("uclair", 1), sdk.NewInt64Coin("uother", 10)),
+	})
 	genesis[banktypes.ModuleName] = a.appCodec.MustMarshalJSON(bank)
 	fresh := privacytypes.GenesisStateV4{FormatVersion: 4, Mode: "FRESH", NetworkNonce: nonce[:], InitialHeight: 1, InitialAuditKey: initial, CircuitSetIdentity: identity, AssetRegistry: privacytypes.DefaultGenesis(identity).AssetRegistry, TreeCapacity: 1 << 32}
 	genesis[privacytypes.ModuleName], err = json.Marshal(fresh)
@@ -204,6 +208,18 @@ func TestAuditAppExportRestoreRealProofIntegration(t *testing.T) {
 	deliver(1, deposit)
 	_, err = a.Commit()
 	require.NoError(t, err)
+	t.Run("restore a collateralized outstanding deposit", func(t *testing.T) {
+		exported, err := a.ExportAppStateAndValidators(false, nil, nil)
+		require.NoError(t, err)
+		restored := newApp(dbm.NewMemDB(), false)
+		defer restored.Close()
+		_, err = restored.InitChain(&abci.RequestInitChain{ChainId: chainID, InitialHeight: exported.Height, AppStateBytes: exported.AppState, Time: now.Add(2 * time.Second), ConsensusParams: &exported.ConsensusParams})
+		require.NoError(t, err)
+		reserve, err := restored.PrivacyKeeper.GetReserveSnapshot(restored.GetContextForFinalizeBlock(nil), "uclair")
+		require.NoError(t, err)
+		require.Equal(t, "7", reserve.Liability.String())
+		require.Equal(t, "1", reserve.Surplus.String())
+	})
 	ctx := a.NewContextLegacy(true, tmproto.Header{ChainID: chainID, Height: 1})
 	path, helper, root, err := a.PrivacyKeeper.GetPath(ctx, cm[:])
 	require.NoError(t, err)
@@ -243,6 +259,27 @@ func TestAuditAppExportRestoreRealProofIntegration(t *testing.T) {
 	restored := newApp(dbm.NewMemDB(), false)
 	defer restored.Close()
 	restoreReq := &abci.RequestInitChain{ChainId: chainID, InitialHeight: exported.Height, AppStateBytes: exported.AppState, Time: now.Add(3 * time.Second), ConsensusParams: &exported.ConsensusParams}
+	t.Run("restore requires collateral in the liability denom", func(t *testing.T) {
+		short, err := privacytypes.ParseFreshGenesisV4(exportedModules[privacytypes.ModuleName])
+		require.NoError(t, err)
+		short.State.ReserveBalances[0].TotalWithdrawn = "5" // liability 2, uclair balance 1
+		var modules GenesisState
+		require.NoError(t, json.Unmarshal(exported.AppState, &modules))
+		modules[privacytypes.ModuleName], err = json.Marshal(short)
+		require.NoError(t, err)
+		request := *restoreReq
+		request.AppStateBytes, err = json.Marshal(modules)
+		require.NoError(t, err)
+		rejected := newApp(dbm.NewMemDB(), false)
+		defer rejected.Close()
+		_, err = rejected.InitChain(&request)
+		require.ErrorIs(t, err, privacykeeper.ErrReserveUnderCollateralized)
+		ctx := rejected.GetContextForFinalizeBlock(nil)
+		require.Nil(t, rejected.AccountKeeper.GetAccount(ctx, actor))
+		it := ctx.KVStore(rejected.keys[privacytypes.StoreKey]).Iterator(nil, nil)
+		require.False(t, it.Valid())
+		require.NoError(t, it.Close())
+	})
 	// Changing only public network metadata and its matching provenance anchor
 	// must not import a snapshot whose key PoP still belongs to this runtime.
 	changedNetwork, err := privacytypes.ParseFreshGenesisV4(exportedModules[privacytypes.ModuleName])

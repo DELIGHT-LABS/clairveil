@@ -79,6 +79,24 @@ func TestAuditGenesisExportImportRetainsKeyManagementAndPrivacyState(t *testing.
 
 	metadata, err := k.ExportAuditGenesisMetadata(ctx)
 	require.NoError(t, err)
+	t.Run("fresh halt flag", func(t *testing.T) {
+		fresh := types.GenesisStateV4{
+			FormatVersion: 4, Mode: "FRESH", TreeCapacity: 1 << 32,
+			NetworkNonce: metadata.NetworkNonce, InitialHeight: metadata.InitialHeight,
+			InitialAuditKey: metadata.InitialAuditKey, CircuitSetIdentity: identity, AssetRegistry: metadata.AssetRegistry,
+		}
+		for _, halted := range []bool{false, true} {
+			fresh.PrivacyHalted = halted
+			r, c, _ := setupMsgServerKeeper()
+			c = c.WithChainID(ctx.ChainID()).WithBlockHeight(1)
+			r.audit = &auditRuntime{identity: identity, initialHeight: 1, initialKey: metadata.InitialAuditKey}
+			require.NoError(t, auditinit.Run(c, func(init sdk.Context) error { return r.InitializeFreshAudit(init, fresh, anchor) }))
+			require.NoError(t, r.ValidateFreshAudit(c, fresh, anchor))
+			exported, err := r.ExportAuditGenesisMetadata(c)
+			require.NoError(t, err)
+			require.Equal(t, halted, exported.PrivacyHalted)
+		}
+	})
 	state := types.DefaultGenesis(identity)
 	state.Nullifiers, err = k.ExportGenesisNullifiers(ctx)
 	require.NoError(t, err)

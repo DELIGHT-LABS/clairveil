@@ -59,6 +59,10 @@ func TestAuditV4ProjectionValidationKeepsLegacyStrict(t *testing.T) {
 		identity.Circuits[i].CircuitId = id
 	}
 	gs := DefaultGenesis(identity)
+	require.NoError(t, gs.ValidateAuditV4())
+	gs.PrivacyGlobalSequence = 1
+	require.ErrorContains(t, gs.ValidateAuditV4(), "privacy_global_sequence")
+	require.NoError(t, gs.Validate())
 	commitment := make([]byte, 32)
 	commitment[31] = 1
 	gs.Commitments = [][]byte{commitment}
@@ -77,6 +81,31 @@ func TestAuditV4ProjectionValidationKeepsLegacyStrict(t *testing.T) {
 	gs.PrivacyScanSummaries = append(gs.PrivacyScanSummaries, withdraw)
 	gs.PrivacyGlobalSequence = 2
 	require.NoError(t, gs.ValidateAuditV4())
+	t.Run("snapshot heights follow leaf order", func(t *testing.T) {
+		var candidate GenesisState
+		require.NoError(t, candidate.Unmarshal(mustGenesisBytes(t, gs)))
+		second := *candidate.PrivacyScanOutputs[0]
+		second.Height, second.GlobalSequence, second.LeafIndex = 5, 3, 1
+		second.Commitment = auditfield.Field32FromUint64(3).Bytes()
+		summary := *candidate.PrivacyScanSummaries[0]
+		summary.Height, summary.GlobalSequence = second.Height, second.GlobalSequence
+		candidate.PrivacyGlobalSequence = summary.GlobalSequence
+		candidate.PrivacyScanSummaries = append(candidate.PrivacyScanSummaries, &summary)
+		candidate.PrivacyScanOutputs = append(candidate.PrivacyScanOutputs, &second)
+		candidate.Commitments = append(candidate.Commitments, second.Commitment)
+		// Root sort order is the reverse of insertion order for this fixture.
+		candidate.MerkleRootSnapshots = []*MerkleRootSnapshotV1{
+			{Root: commitment, LeafCount: 2, Height: second.Height},
+			{Root: second.Commitment, LeafCount: 1, Height: gs.PrivacyScanOutputs[0].Height},
+		}
+		require.NoError(t, candidate.ValidateAuditV4())
+		candidate.MerkleRootSnapshots[0].Height--
+		require.ErrorContains(t, candidate.ValidateAuditV4(), "height differs from scan output")
+		candidate.MerkleRootSnapshots[0].Height++
+		candidate.Commitments[0], candidate.Commitments[1] = candidate.Commitments[1], candidate.Commitments[0]
+		candidate.PrivacyScanOutputs[0].LeafIndex, second.LeafIndex = 1, 0
+		require.ErrorContains(t, candidate.ValidateAuditV4(), "append order")
+	})
 	for _, mutate := range []func(*GenesisState){
 		func(g *GenesisState) {
 			g.PrivacyScanSummaries = g.PrivacyScanSummaries[1:]
@@ -97,6 +126,11 @@ func TestAuditV4ProjectionValidationKeepsLegacyStrict(t *testing.T) {
 			g.PrivacyGlobalSequence = 3
 		},
 		func(g *GenesisState) { g.PrivacyGlobalSequence = 0 },
+		func(g *GenesisState) { g.PrivacyGlobalSequence++ },
+		func(g *GenesisState) {
+			g.PrivacyScanSummaries[1].GlobalSequence++
+			g.PrivacyGlobalSequence++
+		},
 		func(g *GenesisState) { g.PrivacyScanOutputs[0].LeafIndex = 1 },
 		func(g *GenesisState) { g.PrivacyScanOutputs[0].OutputIndex = 1 },
 		func(g *GenesisState) { g.PrivacyScanOutputs[0].EventType = EventTypeWithdraw },

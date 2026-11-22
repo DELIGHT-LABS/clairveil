@@ -5,6 +5,7 @@ import (
 
 	"github.com/DELIGHT-LABS/clairveil/internal/strictjson"
 	privacymodule "github.com/DELIGHT-LABS/clairveil/x/privacy"
+	privacykeeper "github.com/DELIGHT-LABS/clairveil/x/privacy/keeper"
 	privacytypes "github.com/DELIGHT-LABS/clairveil/x/privacy/types"
 	abci "github.com/cometbft/cometbft/abci/types"
 	tmproto "github.com/cometbft/cometbft/proto/tendermint/types"
@@ -89,6 +90,16 @@ func (app *ClairveilApp) initPrivacyChain(ctx sdk.Context, req *abci.RequestInit
 		if privacy.State == nil {
 			if err := app.PrivacyKeeper.ValidateFreshAudit(init, privacy, anchor); err != nil {
 				return err
+			}
+		} else {
+			for _, balance := range privacy.State.ReserveBalances {
+				reserve, err := app.PrivacyKeeper.GetReserveSnapshot(init, balance.CanonicalDenom)
+				if err != nil {
+					return err
+				}
+				if !reserve.Collateralized {
+					return fmt.Errorf("%w: %s balance %s, liability %s", privacykeeper.ErrReserveUnderCollateralized, reserve.Denom, reserve.ModuleBalance, reserve.Liability)
+				}
 			}
 		}
 		return app.PrivacyKeeper.ValidateLoadedAuditIdentity(init)

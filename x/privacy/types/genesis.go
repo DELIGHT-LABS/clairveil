@@ -133,6 +133,14 @@ func (gs GenesisState) validate(auditV4 bool) error {
 	if err := validateGenesisRootSnapshotsV1(gs.MerkleRootSnapshots, uint64(len(gs.Commitments))); err != nil {
 		return fmt.Errorf("merkle_root_snapshots: %w", err)
 	}
+	if auditV4 {
+		// The validated scan outputs are in leaf append order; snapshots are root-sorted.
+		for i, snapshot := range gs.MerkleRootSnapshots {
+			if snapshot.Height != gs.PrivacyScanOutputs[snapshot.LeafCount-1].Height {
+				return fmt.Errorf("merkle_root_snapshots[%d]: height differs from scan output for leaf %d", i, snapshot.LeafCount-1)
+			}
+		}
+	}
 	if err := validateGenesisReserveBalancesV1(gs.ReserveBalances, gs.AssetRegistry); err != nil {
 		return fmt.Errorf("reserve_balances: %w", err)
 	}
@@ -270,6 +278,9 @@ func validateGenesisPrivacyIndexV2(gs GenesisState, auditV4 bool) error {
 		if auditV4 && summary.CircuitSetId != AuditFieldCircuitSetID {
 			return fmt.Errorf("privacy_scan_summaries[%d]: audit V4 circuit set is required", i)
 		}
+		if auditV4 && summary.GlobalSequence != uint64(i)+1 {
+			return fmt.Errorf("privacy_scan_summaries[%d]: expected global sequence %d", i, i+1)
+		}
 		if len(summary.TxHash) != 0 && len(summary.TxHash) != 32 {
 			return fmt.Errorf("privacy_scan_summaries[%d]: tx_hash must be empty or 32 bytes", i)
 		}
@@ -362,6 +373,9 @@ func validateGenesisPrivacyIndexV2(gs GenesisState, auditV4 bool) error {
 			return fmt.Errorf("privacy_scan_outputs[%d]: leaf index does not match commitments", i)
 		}
 		if auditV4 {
+			if leafIndex != uint64(i) {
+				return fmt.Errorf("privacy_scan_outputs[%d]: leaf index differs from append order", i)
+			}
 			delete(commitmentIndices, string(output.Commitment))
 		}
 		if len(output.ViewTag) != 0 && len(output.ViewTag) != 2 {
@@ -378,6 +392,9 @@ func validateGenesisPrivacyIndexV2(gs GenesisState, auditV4 bool) error {
 	}
 	if gs.PrivacyGlobalSequence < maxSequence {
 		return fmt.Errorf("privacy_global_sequence is behind indexed records")
+	}
+	if auditV4 && gs.PrivacyGlobalSequence != maxSequence {
+		return fmt.Errorf("privacy_global_sequence differs from last indexed sequence %d", maxSequence)
 	}
 	return nil
 }
