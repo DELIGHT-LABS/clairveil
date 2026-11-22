@@ -1,3 +1,5 @@
+//go:build unix
+
 package privatefile
 
 import (
@@ -5,7 +7,6 @@ import (
 	"io"
 	"os"
 	"path/filepath"
-	"runtime"
 	"testing"
 
 	"github.com/stretchr/testify/require"
@@ -29,9 +30,6 @@ func TestWriteReplacesPermissiveFileWithOwnerOnlyMode(t *testing.T) {
 }
 
 func TestWriteReplacesSymlinkWithoutChangingTarget(t *testing.T) {
-	if runtime.GOOS == "windows" {
-		t.Skip("symlink creation requires additional privileges on Windows")
-	}
 	dir := t.TempDir()
 	targetPath := filepath.Join(dir, "target.json")
 	linkPath := filepath.Join(dir, "private.json")

@@ -6,9 +6,6 @@ import (
 	"fmt"
 	"io"
 	"math"
-	"os"
-
-	"golang.org/x/sys/unix"
 )
 
 // RequestBytes and ResponseBytes also define the default prover HTTP limits.
@@ -18,12 +15,12 @@ const (
 )
 
 // ReadFile accepts only regular files and rejects size changes during the read.
-// O_NONBLOCK ensures that a FIFO cannot stall before the descriptor is checked.
+// On Unix, O_NONBLOCK prevents a FIFO from stalling before its type is checked.
 func ReadFile(path string, limit int64) (contents []byte, err error) {
 	if limit < 0 || limit == math.MaxInt64 {
 		return nil, fmt.Errorf("invalid file size limit")
 	}
-	file, err := os.OpenFile(path, os.O_RDONLY|unix.O_NONBLOCK, 0)
+	file, err := openFile(path)
 	if err != nil {
 		return nil, err
 	}

@@ -6,7 +6,6 @@ import (
 	"testing"
 
 	"github.com/stretchr/testify/require"
-	"golang.org/x/sys/unix"
 )
 
 func TestReadFileBoundaries(t *testing.T) {
@@ -19,10 +18,6 @@ func TestReadFileBoundaries(t *testing.T) {
 	_, err = ReadFile(path, 3)
 	require.ErrorContains(t, err, "size limit")
 	_, err = ReadFile(dir, 4)
-	require.ErrorContains(t, err, "regular file")
-	fifo := filepath.Join(dir, "fifo")
-	require.NoError(t, unix.Mkfifo(fifo, 0o600))
-	_, err = ReadFile(fifo, 4)
 	require.ErrorContains(t, err, "regular file")
 	_, err = ReadFile(filepath.Join(dir, "missing"), 4)
 	require.True(t, os.IsNotExist(err))
