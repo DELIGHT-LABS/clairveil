@@ -10,6 +10,7 @@ import (
 	"path/filepath"
 
 	"github.com/DELIGHT-LABS/clairveil/internal/inputlimit"
+	"github.com/DELIGHT-LABS/clairveil/internal/privatefile"
 	"github.com/DELIGHT-LABS/clairveil/internal/strictjson"
 	abci "github.com/cometbft/cometbft/abci/types"
 	"github.com/cosmos/gogoproto/proto"
@@ -128,37 +129,7 @@ func (c *CosmosFileCache) Store(state CosmosCacheState) error {
 	if err := os.MkdirAll(dir, 0o700); err != nil {
 		return err
 	}
-	temp, err := os.CreateTemp(dir, "."+filepath.Base(c.Path)+"-*")
-	if err != nil {
-		return err
-	}
-	tempName := temp.Name()
-	defer os.Remove(tempName)
-	if err := temp.Chmod(0o600); err != nil {
-		temp.Close()
-		return err
-	}
-	if _, err := temp.Write(append(wire, '\n')); err != nil {
-		temp.Close()
-		return err
-	}
-	if err := temp.Sync(); err != nil {
-		temp.Close()
-		return err
-	}
-	if err := temp.Close(); err != nil {
-		return err
-	}
-	if err := os.Rename(tempName, c.Path); err != nil {
-		return err
-	}
-	if directory, err := os.Open(dir); err == nil {
-		defer directory.Close()
-		if err := directory.Sync(); err != nil {
-			return err
-		}
-	}
-	return nil
+	return privatefile.Write(c.Path, append(wire, '\n'))
 }
 
 func newCosmosCacheState(identity CosmosCacheIdentity) CosmosCacheState {

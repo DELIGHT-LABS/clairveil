@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"math/big"
 	"os"
+	"path/filepath"
 	"testing"
 	"time"
 
@@ -41,6 +42,11 @@ func TestAuditV2WitnessFromV2PayloadDoesNotRequireLegacyStoredSignature(t *testi
 		Creator: "clair1batchaudit", ChainID: legacy.ChainID, ExpiresAtUnix: time.Now().Add(time.Hour).Unix(), DisableSelfViewDisclosure: true,
 	})
 	require.NoError(t, err)
+	payloadPath := filepath.Join(t.TempDir(), "prepared.json")
+	require.NoError(t, WritePreparedAuditV2BatchTransferPayload(payloadPath, payload))
+	payload, err = ReadPreparedAuditV2BatchTransferPayload(payloadPath)
+	require.NoError(t, err)
+
 	prepared, err := PrepareAuditV2FromPreparedAuditV2Payload(batchAuditSnapshot(t), payload)
 	require.NoError(t, err)
 	defer prepared.Clear()
@@ -52,6 +58,24 @@ func TestAuditV2WitnessFromV2PayloadDoesNotRequireLegacyStoredSignature(t *testi
 	public, err := full.Public()
 	require.NoError(t, err)
 	require.Len(t, public.Vector().(fr.Vector), 23)
+
+	t.Run("cross-slot reuse prevents signing", func(t *testing.T) {
+		payload.Outputs[0].FullDisclosureBlinding = payload.Inputs[0].Note.Randomness
+		payload.PayloadHash, err = computeAuditV2BatchPayloadHash(payload)
+		require.NoError(t, err)
+		require.NoError(t, WritePreparedAuditV2BatchTransferPayload(payloadPath, payload))
+		restored, err := ReadPreparedAuditV2BatchTransferPayload(payloadPath)
+		require.NoError(t, err)
+		_, err = PrepareAuditV2FromPreparedAuditV2Payload(batchAuditSnapshot(t), restored)
+		require.ErrorContains(t, err, "reuses a previous secret")
+		signed := false
+		_, err = BuildAuditV2WitnessFromPayload(prepared, restored, func(_ *big.Int) ([]byte, error) {
+			signed = true
+			return legacy.OwnerSignature, nil
+		})
+		require.ErrorContains(t, err, "reuses a previous secret")
+		require.False(t, signed)
+	})
 }
 
 func TestAuditV2BatchWitnessSatisfiesP3R1CS(t *testing.T) {

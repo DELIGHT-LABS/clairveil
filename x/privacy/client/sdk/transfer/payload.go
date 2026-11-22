@@ -9,7 +9,6 @@ import (
 	"encoding/json"
 	"fmt"
 	"math/big"
-	"os"
 	"strconv"
 	"strings"
 	"time"
@@ -17,7 +16,9 @@ import (
 	privacyamount "github.com/DELIGHT-LABS/clairveil/x/privacy/amount"
 	crypto_tedwards "github.com/consensys/gnark-crypto/ecc/bn254/twistededwards"
 
+	"github.com/DELIGHT-LABS/clairveil/internal/inputlimit"
 	privatefile "github.com/DELIGHT-LABS/clairveil/internal/privatefile"
+	"github.com/DELIGHT-LABS/clairveil/internal/strictjson"
 	"github.com/DELIGHT-LABS/clairveil/x/privacy/circuit"
 	privacyfield "github.com/DELIGHT-LABS/clairveil/x/privacy/client/sdk/field"
 	privacycrypto "github.com/DELIGHT-LABS/clairveil/x/privacy/crypto"
@@ -101,6 +102,14 @@ func BuildPreparedTransferPayload(
 	if input.ExpiresAtUnix <= 0 {
 		return nil, fmt.Errorf("expires_at_unix must be positive to prepare a transfer")
 	}
+	userKey, userTarget, err := resolveDisclosureTarget(input.UserDisclosureTargetPubKey, input.UserDisclosureTargetPubKeyBz)
+	if err != nil {
+		return nil, fmt.Errorf("user disclosure: %w", err)
+	}
+	auditKey, auditTarget, err := resolveDisclosureTarget(input.AuditDisclosureTargetPubKey, input.AuditDisclosureTargetPubKeyBz)
+	if err != nil {
+		return nil, fmt.Errorf("audit disclosure: %w", err)
+	}
 	prepared, err := PrepareJoinSplitTransfer(
 		ctx,
 		merklePaths,
@@ -134,12 +143,12 @@ func BuildPreparedTransferPayload(
 		disclosureInput,
 		input.UserPrivacyPolicy,
 		input.UserDisclosureMode,
-		input.UserDisclosureTargetPubKey,
+		userKey,
 	)
 	if err != nil {
 		return nil, err
 	}
-	auditDisclosureData, err := BuildAuditDisclosureData(disclosureInput, input.AuditDisclosureTargetPubKey)
+	auditDisclosureData, err := BuildAuditDisclosureData(disclosureInput, auditKey)
 	if err != nil {
 		return nil, err
 	}
@@ -181,14 +190,14 @@ func BuildPreparedTransferPayload(
 		UserPrivacyPolicy:              input.UserPrivacyPolicy,
 		UserDisclosureMode:             int32(input.UserDisclosureMode),
 		AuditDisclosureDigestHex:       hex.EncodeToString(auditDisclosureData.Digest),
-		AuditDisclosureTargetPubKeyHex: hex.EncodeToString(encodedDisclosureTargetBytes(input.AuditDisclosureTargetPubKey, input.AuditDisclosureTargetPubKeyBz)),
+		AuditDisclosureTargetPubKeyHex: hex.EncodeToString(auditTarget),
 		AuditDisclosurePayloadHex:      hex.EncodeToString(auditDisclosureData.CipherText),
 		FullDisclosureBlindingHex:      fullDisclosureBlindingHex,
 	}
 
 	if userDisclosureData != nil {
 		payload.UserDisclosureDigestHex = hex.EncodeToString(userDisclosureData.Digest)
-		payload.UserDisclosureTargetPubKeyHex = hex.EncodeToString(encodedDisclosureTargetBytes(input.UserDisclosureTargetPubKey, input.UserDisclosureTargetPubKeyBz))
+		payload.UserDisclosureTargetPubKeyHex = hex.EncodeToString(userTarget)
 		payload.UserDisclosurePayloadHex = hex.EncodeToString(userDisclosureData.CipherText)
 		payload.UserDisclosureBlindingHex = userDisclosureBlindingHex
 	}
@@ -258,10 +267,10 @@ func BuildPreparedTransferPayload(
 		input.UserPrivacyPolicy,
 		digestBytes(userDisclosureData),
 		input.UserDisclosureMode,
-		encodedDisclosureTargetBytes(input.UserDisclosureTargetPubKey, input.UserDisclosureTargetPubKeyBz),
+		userTarget,
 		cipherTextBytes(userDisclosureData),
 		auditDisclosureData.Digest,
-		encodedDisclosureTargetBytes(input.AuditDisclosureTargetPubKey, input.AuditDisclosureTargetPubKeyBz),
+		auditTarget,
 		auditDisclosureData.CipherText,
 		digestBytes(selfViewDisclosureData),
 		cipherTextBytes(selfViewDisclosureData),
@@ -592,14 +601,14 @@ func validatePreparedTransferPayloadVersion(payload PreparedTransferPayload) err
 
 func DecodePreparedTransferPayloadJSON(payloadBytes []byte) (*PreparedTransferPayload, error) {
 	var payload PreparedTransferPayload
-	if err := json.Unmarshal(payloadBytes, &payload); err != nil {
+	if err := strictjson.Decode(payloadBytes, &payload); err != nil {
 		return nil, fmt.Errorf("invalid transfer payload JSON: %w", err)
 	}
 	return &payload, nil
 }
 
 func ReadPreparedTransferPayloadFile(path string) (*PreparedTransferPayload, error) {
-	payloadBytes, err := os.ReadFile(path)
+	payloadBytes, err := inputlimit.ReadFile(path, inputlimit.RequestBytes)
 	if err != nil {
 		return nil, err
 	}
@@ -688,14 +697,14 @@ func ValidatePreparedTransferProofAt(payload PreparedTransferPayload, proof Prep
 
 func DecodePreparedTransferProofJSON(payloadBytes []byte) (*PreparedTransferProof, error) {
 	var proof PreparedTransferProof
-	if err := json.Unmarshal(payloadBytes, &proof); err != nil {
+	if err := strictjson.Decode(payloadBytes, &proof); err != nil {
 		return nil, fmt.Errorf("invalid transfer proof JSON: %w", err)
 	}
 	return &proof, nil
 }
 
 func ReadPreparedTransferProofFile(path string) (*PreparedTransferProof, error) {
-	proofBytes, err := os.ReadFile(path)
+	proofBytes, err := inputlimit.ReadFile(path, inputlimit.ResponseBytes)
 	if err != nil {
 		return nil, err
 	}

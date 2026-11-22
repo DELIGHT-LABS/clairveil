@@ -58,27 +58,37 @@ func IncompleteProvenanceReport(state CosmosCacheState, collectionComplete bool,
 	return report
 }
 
-func BuildProvenanceReport(ctx context.Context, state CosmosCacheState, network [32]byte, rows []CollectedAuditTx, verifier CollectedProofVerifier, secrets AuditSecretHistory) (ProvenanceReport, error) {
-	report := ProvenanceReport{RequestedFrom: state.FromHeight, RequestedTo: state.ToHeight, CollectedCount: uint64(len(rows))}
-	if state.LastProcessedHeight >= state.FromHeight {
-		report.ProcessedFrom, report.ProcessedTo = state.FromHeight, state.LastProcessedHeight
+// IncompleteReport reports the collection checkpoint when later processing fails.
+func (c *CosmosAuditCollection) IncompleteReport(reason error) ProvenanceReport {
+	if c == nil {
+		return IncompleteProvenanceReport(CosmosCacheState{}, false, reason)
 	}
-	report.CollectionComplete = state.LastProcessedHeight == state.ToHeight && state.ToHeight >= state.FromHeight
-	report.LastProcessedBlock = state.LastProcessedHeight
+	state := CosmosCacheState{
+		FromHeight: c.identity.FromHeight, ToHeight: c.identity.ToHeight,
+		LastProcessedHeight: c.lastProcessedHeight,
+	}
+	return IncompleteProvenanceReport(state, state.FromHeight > 0, reason)
+}
+
+// BuildProvenanceReport consumes a full-range result from Collector.CollectCosmos.
+func BuildProvenanceReport(ctx context.Context, collection *CosmosAuditCollection, verifier CollectedProofVerifier, secrets AuditSecretHistory) (ProvenanceReport, error) {
+	report := collection.IncompleteReport(nil)
+	if !report.CollectionComplete {
+		report.IncompleteReason = "AUDIT_INCOMPLETE: requested block range was not completely collected"
+		return report, fmt.Errorf("%s", report.IncompleteReason)
+	}
+	rows := collection.rows
+	report.CollectedCount = uint64(len(rows))
 	if len(rows) > 0 {
 		last := rows[len(rows)-1]
 		position := LastProcessedPosition{Height: last.Height, TxIndex: last.TxIndex, MessageIndex: last.MessageIndex, GlobalSequence: last.GlobalSequence}
 		report.LastExecution = &position
 	}
-	if !report.CollectionComplete {
-		report.IncompleteReason = "AUDIT_INCOMPLETE: requested block range was not completely collected"
-		return report, fmt.Errorf("%s", report.IncompleteReason)
-	}
 	if verifier == nil || secrets == nil {
 		report.IncompleteReason = "AUDIT_INCOMPLETE: proof verifier and audit keyring are required"
 		return report, fmt.Errorf("%s", report.IncompleteReason)
 	}
-	verified, err := VerifyCollectedTransactions(ctx, network, rows, verifier)
+	verified, err := VerifyCollectedTransactions(ctx, collection.identity.Network, rows, verifier)
 	if err != nil {
 		report.IncompleteReason = "AUDIT_INCOMPLETE: " + err.Error()
 		return report, fmt.Errorf("%s", report.IncompleteReason)

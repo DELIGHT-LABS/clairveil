@@ -387,16 +387,7 @@ func ValidatePreparedBatchTransferPayloadMetadataAt(p *PreparedBatchTransferPayl
 		}
 		inputRandomness[i] = in.Note.Randomness
 	}
-	outputSecrets := make([]batchTransferOutputSecrets, len(p.Outputs))
-	for i := range p.Outputs {
-		outputSecrets[i] = batchTransferOutputSecrets{
-			Randomness:             p.Outputs[i].Note.Randomness,
-			UserDisclosureBlinding: p.Outputs[i].UserDisclosureBlinding,
-			FullDisclosureBlinding: p.Outputs[i].FullDisclosureBlinding,
-			PrivacyPolicy:          p.Outputs[i].PrivacyPolicy,
-		}
-	}
-	if err := validateBatchTransferGlobalSecretReuse(inputRandomness, outputSecrets); err != nil {
+	if err := validatePreparedBatchTransferSecretReuse(inputRandomness, p.Outputs); err != nil {
 		return err
 	}
 	var outputTotal privacyamount.Amount128
@@ -483,6 +474,19 @@ func ValidatePreparedBatchTransferPayloadMetadataAt(p *PreparedBatchTransferPayl
 		return fmt.Errorf("prepared batch payload hash mismatch")
 	}
 	return nil
+}
+
+func validatePreparedBatchTransferSecretReuse(inputRandomness []privacycrypto.FieldValue, outputs []PreparedBatchTransferOutput) error {
+	outputSecrets := make([]batchTransferOutputSecrets, len(outputs))
+	for i := range outputs {
+		outputSecrets[i] = batchTransferOutputSecrets{
+			Randomness:             outputs[i].Note.Randomness,
+			UserDisclosureBlinding: outputs[i].UserDisclosureBlinding,
+			FullDisclosureBlinding: outputs[i].FullDisclosureBlinding,
+			PrivacyPolicy:          outputs[i].PrivacyPolicy,
+		}
+	}
+	return validateBatchTransferGlobalSecretReuse(inputRandomness, outputSecrets)
 }
 
 type batchTransferOutputSecrets struct {

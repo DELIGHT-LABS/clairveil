@@ -27,9 +27,12 @@ func (s *stubPrivacyRootSigner) SignPrivacyRoot(message []byte) ([]byte, error) 
 }
 
 type stubPrivacyRootVerifier struct {
+	pubKey  []byte
 	lastMsg []byte
 	lastSig []byte
 }
+
+func (s *stubPrivacyRootVerifier) PubKeyBytes() ([]byte, error) { return s.pubKey, nil }
 
 func (s *stubPrivacyRootVerifier) VerifyPrivacyRoot(message, signature []byte) error {
 	s.lastMsg = append([]byte(nil), message...)
@@ -74,11 +77,11 @@ func TestDeriveRootSeedFromSignerMatchesMaterial(t *testing.T) {
 }
 
 func TestVerifyRootSeedMaterialDelegatesToVerifier(t *testing.T) {
-	verifier := &stubPrivacyRootVerifier{}
+	verifier := &stubPrivacyRootVerifier{pubKey: []byte{0xAA, 0xBB}}
 	material := &RootSeedMaterial{
 		Address:           "clair1signercontract",
 		TransparentPubKey: []byte{0xAA, 0xBB},
-		SigningMessage:    []byte("privacy-root-message"),
+		SigningMessage:    BuildRootSigningMessage("clair1signercontract", verifier.pubKey),
 		Signature:         []byte("privacy-root-signature"),
 	}
 
@@ -86,4 +89,29 @@ func TestVerifyRootSeedMaterialDelegatesToVerifier(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, material.SigningMessage, verifier.lastMsg)
 	require.Equal(t, material.Signature, verifier.lastSig)
+}
+
+func TestVerifyRootSeedMaterialRejectsUnboundMetadata(t *testing.T) {
+	signer := &stubPrivacyRootSigner{address: "clair1signercontract", pubKey: []byte{1}, signature: []byte{2}}
+	for _, test := range []struct {
+		name   string
+		mutate func(*RootSeedMaterial)
+		want   string
+	}{
+		{"address changed in storage", func(m *RootSeedMaterial) { m.Address += "2" }, "signing message"},
+		{"public key changed in storage", func(m *RootSeedMaterial) { m.TransparentPubKey = []byte{3} }, "signing message"},
+		{"public key and message changed", func(m *RootSeedMaterial) {
+			m.TransparentPubKey = []byte{3}
+			m.SigningMessage = BuildRootSigningMessage(m.Address, m.TransparentPubKey)
+		}, "verifier pubkey"},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			material, err := ResolveRootSeedMaterial(signer)
+			require.NoError(t, err)
+			test.mutate(material)
+			verifier := &stubPrivacyRootVerifier{pubKey: signer.pubKey}
+			require.ErrorContains(t, VerifyRootSeedMaterial(verifier, material), test.want)
+			require.Nil(t, verifier.lastMsg)
+		})
+	}
 }

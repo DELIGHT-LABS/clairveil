@@ -6,9 +6,11 @@ import (
 	"crypto/rand"
 	"crypto/sha256"
 	"crypto/subtle"
-	"github.com/DELIGHT-LABS/clairveil/x/privacy/crypto/internal/ctbn254/secretprofile"
+	"errors"
 	"io"
 	"math/big"
+
+	"github.com/DELIGHT-LABS/clairveil/x/privacy/crypto/internal/ctbn254/secretprofile"
 
 	"github.com/consensys/gnark-crypto/ecc/bn254/fr"
 	"github.com/consensys/gnark-crypto/ecc/bn254/fr/mimc"
@@ -37,8 +39,11 @@ func MimcHash(data ...*big.Int) *big.Int {
 // LegacyMiMCHash(FieldValue...) instead.
 func HashToField(data ...*big.Int) *big.Int { return MimcHash(data...) }
 
-// Encrypt derives an AES-GCM key from the shared secret seed.
+// Encrypt derives an AES-GCM key from a non-empty shared secret seed.
 func Encrypt(plaintext []byte, secret []byte) (out []byte, err error) {
+	if len(secret) == 0 {
+		return nil, errors.New("encryption secret seed is empty")
+	}
 	if err = secretprofile.Check(); err != nil {
 		return nil, err
 	}

@@ -113,6 +113,38 @@ func TestCosmosTxSourceCollectsSuccessfulTopLevelMessagesAndResumes(t *testing.T
 	require.EqualValues(t, 11, state.LastProcessedHeight, "empty blocks advance the checkpoint")
 	require.Len(t, state.Transactions, 1, "cache retains only successful privacy execution tx/results")
 	require.Equal(t, []byte(rawMulti), state.Transactions[0].Raw)
+
+	collector := Collector{Network: network, Keys: collectorKeys{record: KeyRecord{Epoch: 1, Key: key}}}
+	collection, err := collector.CollectCosmos(t.Context(), source)
+	require.NoError(t, err)
+	require.Len(t, collection.rows, 2, "full-range collection retains the row preceding the paged cursor")
+	require.Equal(t, []uint64{5, 6}, []uint64{collection.rows[0].GlobalSequence, collection.rows[1].GlobalSequence})
+	require.Empty(t, rpc.calls)
+	report := collection.IncompleteReport(nil)
+	require.True(t, report.CollectionComplete)
+	require.EqualValues(t, 11, report.RequestedTo)
+
+	source.FromHeight = 11
+	_, err = collector.CollectCosmos(t.Context(), source)
+	require.ErrorContains(t, err, "cache identity mismatch")
+	source.Cache = &CosmosFileCache{Path: filepath.Join(t.TempDir(), "empty.json")}
+	empty, err := collector.CollectCosmos(t.Context(), source)
+	require.NoError(t, err)
+	verifier := &acceptingCollectedVerifier{}
+	report, err = BuildProvenanceReport(t.Context(), empty, verifier, reportSecrets{})
+	require.NoError(t, err)
+	require.EqualValues(t, 11, report.RequestedFrom)
+	require.True(t, report.CollectionComplete)
+	require.True(t, report.ProvenanceComplete)
+	require.Zero(t, report.CollectedCount)
+	require.Zero(t, verifier.calls)
+
+	for _, incomplete := range []*CosmosAuditCollection{nil, {}} {
+		report, err := BuildProvenanceReport(t.Context(), incomplete, verifier, reportSecrets{})
+		require.Error(t, err)
+		require.False(t, report.CollectionComplete)
+		require.False(t, report.ProvenanceComplete)
+	}
 }
 
 func TestCosmosTxSourceRejectsSuccessfulPrivacyMessageWithoutExecutionEvent(t *testing.T) {

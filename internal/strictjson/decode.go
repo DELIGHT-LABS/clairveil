@@ -9,6 +9,8 @@ import (
 	"strings"
 )
 
+var unmarshalerType = reflect.TypeFor[json.Unmarshaler]()
+
 // Decode rejects duplicate keys, unknown/case-folded fields, and trailing input.
 func Decode(data []byte, out any) error {
 	t := reflect.TypeOf(out)
@@ -21,7 +23,10 @@ func Decode(data []byte, out any) error {
 		return err
 	}
 	if _, err := d.Token(); err != io.EOF {
-		return fmt.Errorf("trailing JSON input")
+		if err == nil {
+			return fmt.Errorf("multiple JSON values are not allowed")
+		}
+		return err
 	}
 	d = json.NewDecoder(bytes.NewReader(data))
 	d.DisallowUnknownFields()
@@ -31,7 +36,9 @@ func scan(d *json.Decoder, depth int, target reflect.Type) error {
 	for target != nil && target.Kind() == reflect.Pointer {
 		target = target.Elem()
 	}
-	if target == reflect.TypeOf(json.RawMessage{}) {
+	// Custom object codecs must enforce their own wire field names. Still
+	// check the entire value here for depth and duplicate keys.
+	if target != nil && reflect.PointerTo(target).Implements(unmarshalerType) {
 		target = nil
 	}
 	if depth > 64 {
@@ -77,8 +84,11 @@ func scan(d *json.Decoder, depth int, target reflect.Type) error {
 				return err
 			}
 			name, ok := key.(string)
-			if !ok || seen[name] {
-				return fmt.Errorf("duplicate/invalid JSON key")
+			if !ok {
+				return fmt.Errorf("JSON object key must be a string")
+			}
+			if seen[name] {
+				return fmt.Errorf("duplicate JSON object key %q", name)
 			}
 			seen[name] = true
 			var child reflect.Type
@@ -89,7 +99,7 @@ func scan(d *json.Decoder, depth int, target reflect.Type) error {
 					var ok bool
 					child, ok = fields[name]
 					if !ok {
-						return fmt.Errorf("unknown JSON field %q", name)
+						return fmt.Errorf("json: unknown field %q", name)
 					}
 				}
 			}

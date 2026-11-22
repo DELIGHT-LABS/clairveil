@@ -25,7 +25,7 @@ func (m *moments) add(x float64) {
 }
 func welch(a, b moments) float64 {
 	variance := a.m2/float64(a.n-1)/float64(a.n) + b.m2/float64(b.n-1)/float64(b.n)
-	if variance == 0 {
+	if variance == 0 && a.mean == b.mean {
 		return 0
 	}
 	return (a.mean - b.mean) / math.Sqrt(variance)

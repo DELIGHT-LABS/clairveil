@@ -31,10 +31,10 @@ func TestBuildTransferMessageAssemblesLatestTransfer(t *testing.T) {
 	require.Len(t, msg.CipherTexts, 2)
 	require.Len(t, msg.ViewTags, 2)
 	require.NotEmpty(t, msg.UserDisclosureDigest)
-	require.NotEmpty(t, msg.UserDisclosureTargetPubkey)
+	require.Equal(t, input.UserDisclosureTargetPubKeyBz, msg.UserDisclosureTargetPubkey)
 	require.NotEmpty(t, msg.UserDisclosurePayload)
 	require.NotEmpty(t, msg.AuditDisclosureDigest)
-	require.NotEmpty(t, msg.AuditDisclosureTargetPubkey)
+	require.Equal(t, input.AuditDisclosureTargetPubKeyBz, msg.AuditDisclosureTargetPubkey)
 	require.NotEmpty(t, msg.AuditDisclosurePayload)
 	require.NotEmpty(t, msg.SelfViewDisclosureDigest)
 	require.NotEmpty(t, msg.SelfViewDisclosurePayload)
@@ -62,6 +62,23 @@ func TestBuildTransferMessageAllPrivateLeavesUserDisclosureEmpty(t *testing.T) {
 	require.NotEmpty(t, msg.AuditDisclosureDigest)
 	require.NotEmpty(t, msg.SelfViewDisclosureDigest)
 	require.NotEmpty(t, msg.SelfViewDisclosurePayload)
+}
+
+func TestBuildPreparedTransferRejectsMismatchedDisclosureTargetsBeforeSigning(t *testing.T) {
+	t.Run("recipient", func(t *testing.T) {
+		input, paths, signer, _, _ := testBuildTransferMessageDeps(t)
+		input.UserDisclosureTargetPubKeyBz = input.AuditDisclosureTargetPubKeyBz
+		_, err := BuildPreparedTransferPayload(context.Background(), paths, signer, input)
+		require.ErrorContains(t, err, "user disclosure: encoded disclosure target does not match")
+		require.Empty(t, signer.hashes)
+	})
+	t.Run("legacy audit", func(t *testing.T) {
+		input, paths, signer, _, _ := testBuildTransferMessageDeps(t)
+		input.AuditDisclosureTargetPubKeyBz = input.UserDisclosureTargetPubKeyBz
+		_, err := BuildPreparedTransferPayload(context.Background(), paths, signer, input)
+		require.ErrorContains(t, err, "audit disclosure: encoded disclosure target does not match")
+		require.Empty(t, signer.hashes)
+	})
 }
 
 func testBuildTransferMessageDeps(

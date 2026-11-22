@@ -2,7 +2,6 @@ package zk
 
 import (
 	"fmt"
-	"reflect"
 	"strings"
 
 	"github.com/DELIGHT-LABS/clairveil/x/privacy/crypto/auditfield"
@@ -75,27 +74,32 @@ func ValidateAuditFieldArtifactManifest(m *RuntimeArtifactManifest) error {
 		}
 	}
 	identity := m.CircuitSetIdentity
-	if identity == nil || identity.SchemaVersion != privacytypes.CircuitSetIdentitySchemaVersion || identity.CircuitSetId != AuditFieldCircuitSetID || identity.Curve != CircuitCurve {
-		return fmt.Errorf("audit field circuit identity mismatch")
+	if err := ValidateAuditFieldIdentity(identity); err != nil {
+		return err
 	}
-	if len(identity.Circuits) != 4 {
-		return fmt.Errorf("audit field identity requires exactly four circuits")
-	}
-	for i, id := range AuditFieldCircuitIDs() {
-		hash, err := PublicInputSchemaSHA256(string(id))
-		if err != nil {
-			return err
-		}
-		want := &privacytypes.CircuitIdentity{CircuitId: string(id), VerifyingKeySha256: m.Artifacts[3*i+2].SHA256, PublicInputSchemaSha256: hash}
-		if !reflect.DeepEqual(identity.Circuits[i], want) {
-			return fmt.Errorf("audit field circuit identity %d does not match schema and VK", i)
+	for i, circuit := range identity.Circuits {
+		if circuit.VerifyingKeySha256 != m.Artifacts[3*i+2].SHA256 {
+			return fmt.Errorf("audit field circuit identity %d does not match manifest VK", i)
 		}
 	}
 	return nil
 }
 
-// ValidateAuditFieldIdentity reuses the registry's exact audit-field public
-// schema validation for runtime configuration before local artifacts are opened.
+// ValidateAuditFieldIdentity checks the audit-field schema before local
+// artifacts are opened. Readiness checks the declared VK digests against
+// the installed manifest.
 func ValidateAuditFieldIdentity(identity *privacytypes.CircuitSetIdentity) error {
-	return (&ArtifactRegistry{circuitSetID: AuditFieldCircuitSetID}).validateExpectedIdentity(identity)
+	if err := privacytypes.ValidateAuditCircuitSetIdentity(identity); err != nil {
+		return fmt.Errorf("invalid audit field circuit identity: %w", err)
+	}
+	for i, circuit := range identity.Circuits {
+		hash, err := PublicInputSchemaSHA256(circuit.CircuitId)
+		if err != nil {
+			return err
+		}
+		if circuit.PublicInputSchemaSha256 != hash {
+			return fmt.Errorf("audit field circuit identity %d does not match public input schema", i)
+		}
+	}
+	return nil
 }

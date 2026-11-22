@@ -257,6 +257,15 @@ func TestSyncNotesForceRescanIgnoresMismatchedViewTag(t *testing.T) {
 	require.Equal(t, ^uint64(0), result.Wallet.LastSequence)
 }
 
+func TestProcessTxIgnoresMissingAndFailedResults(t *testing.T) {
+	rootSeed := []byte("scan-tx-result-status")
+	_, result := newScanServiceDepositTx(t, rootSeed, big.NewInt(15), "uclair", 18)
+	require.Len(t, ProcessTx(result, rootSeed, nil, nil), 1)
+	result.TxResult.Code = 7
+	require.Empty(t, ProcessTx(result, rootSeed, nil, nil))
+	require.Empty(t, ProcessTx(nil, rootSeed, nil, nil))
+}
+
 func TestSyncNotesFallsBackToTxSearchWhenScanEventsUnavailable(t *testing.T) {
 	rootSeed := []byte("scan-service-unavailable-seed")
 	txNote, txRes := newScanServiceDepositTx(t, rootSeed, big.NewInt(15), "uclair", 18)

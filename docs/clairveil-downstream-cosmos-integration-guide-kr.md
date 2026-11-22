@@ -31,6 +31,14 @@ go mod tidy
 
 Cosmos SDK 버전, CometBFT 버전, gogoproto/grpc-gateway 버전은 downstream app과 Clairveil의 `go.mod`가 충돌하지 않는지 먼저 확인해야 합니다. 충돌이 크면 module import보다 먼저 dependency alignment commit을 따로 만드는 편이 안전합니다.
 
+### Go SDK 호출 이관
+
+- 저장한 루트 재료를 가져올 때는 `PrivacyRootVerifier`에 `PubKeyBytes() ([]byte, error)`를 구현해 서명 검증에 실제 사용하는 공개키를 반환하세요. `identity.VerifyRootSeedMaterial`이 성공한 뒤 `identity.DeriveRootSeedFromMaterial`을 호출하세요.
+- 커스텀 V2 prover의 `AuditFieldArtifactProvider`에 `AuditFieldManifestHash() ([32]byte, error)`를 구현하세요. R1CS와 PK를 제공하는 동일 registry에서 검증하고 고정한 manifest 원본의 SHA-256을 사용하세요. 클라이언트는 같은 번들을 로드한 로컬 registry에서 `AuditFieldManifestHash()`를 호출해 준비 snapshot의 `ArtifactHash`를 채우세요. 응답을 직접 만들 때는 `provertransport.NewAuditFieldProofResponse(request, localHash, proof)`에 prover의 로컬 해시를 전달하세요.
+- 전체 범위의 감사 보고서는 `collector.CollectCosmos(ctx, source)`로 수집하고, 성공한 결과를 `audit.BuildProvenanceReport(ctx, collection, verifier, secrets)`에 넘기세요. 범위, 체크포인트, 실행 목록은 한 수집 결과에 들어 있습니다.
+- `PreparedCache`에는 동일한 `*Prepared`를 한 항목에만 등록하세요. `Take`로 빌린 객체는 캐시에서 무효화될 수 있으므로 이후 준비 객체 연산의 실패를 처리하세요.
+- `identity.ComputeRootSeed`가 주소·공개키·서명 중 하나가 빠져 `nil`을 반환하거나 `identity.DeriveDomainSeed`가 빈 루트에서 `nil`을 반환하면 키 파생을 중단하세요. 새 복구 암호문에는 비어 있지 않은 secret으로 `crypto.Encrypt`를 호출하세요. `crypto.Decrypt`에 빈 secret을 전달하는 것은 이미 저장된 구형 암호문에서 노트를 복구하는 용도로만 허용됩니다.
+
 ## 3. Proto 계약
 
 현재 transaction과 audit-query proto package는 아래입니다.

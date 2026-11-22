@@ -1,10 +1,10 @@
 package batchtransfer
 
 import (
-	"bytes"
 	"encoding/json"
 	"fmt"
 
+	"github.com/DELIGHT-LABS/clairveil/internal/strictjson"
 	privacyamount "github.com/DELIGHT-LABS/clairveil/x/privacy/amount"
 	privacycrypto "github.com/DELIGHT-LABS/clairveil/x/privacy/crypto"
 	privacytypes "github.com/DELIGHT-LABS/clairveil/x/privacy/types"
@@ -84,72 +84,64 @@ func (w preparedNoteWire) note() (privacytypes.SecretNoteV1, error) {
 	}
 	return *n, nil
 }
-func (p PreparedBatchTransferInput) MarshalJSON() ([]byte, error) {
-	type alias PreparedBatchTransferInput
-	return json.Marshal(struct {
-		Note preparedNoteWire `json:"note"`
-		*alias
-	}{noteWire(p.Note), (*alias)(&p)})
+
+type preparedBatchTransferInputWire struct {
+	Note             preparedNoteWire `json:"note"`
+	MerklePath       []string         `json:"merkle_path"`
+	MerklePathHelper []uint32         `json:"merkle_path_helper"`
+	Nullifier        []byte           `json:"nullifier"`
 }
+
+func (p PreparedBatchTransferInput) MarshalJSON() ([]byte, error) {
+	return json.Marshal(preparedBatchTransferInputWire{noteWire(p.Note), p.MerklePath, p.MerklePathHelper, p.Nullifier})
+}
+
 func (p *PreparedBatchTransferInput) UnmarshalJSON(raw []byte) error {
-	type alias PreparedBatchTransferInput
-	var candidate PreparedBatchTransferInput
-	w := struct {
-		Note preparedNoteWire `json:"note"`
-		*alias
-	}{alias: (*alias)(&candidate)}
-	decoder := json.NewDecoder(bytes.NewReader(raw))
-	decoder.DisallowUnknownFields()
-	if e := decoder.Decode(&w); e != nil {
-		return e
+	var w preparedBatchTransferInputWire
+	if err := strictjson.Decode(raw, &w); err != nil {
+		return err
 	}
-	n, e := w.Note.note()
-	if e != nil {
-		return e
+	note, err := w.Note.note()
+	if err != nil {
+		return err
 	}
-	candidate.Note = n
-	*p = candidate
+	*p = PreparedBatchTransferInput{Note: note, MerklePath: w.MerklePath, MerklePathHelper: w.MerklePathHelper, Nullifier: w.Nullifier}
 	return nil
 }
-func (p PreparedBatchTransferOutput) MarshalJSON() ([]byte, error) {
-	// Field order is part of the existing prepared-payload JSON hash.
-	return json.Marshal(struct {
-		Kind           OutputKind                      `json:"kind"`
-		Note           preparedNoteWire                `json:"note"`
-		PrivacyPolicy  uint32                          `json:"privacy_policy"`
-		DisclosureMode privacytypes.UserDisclosureMode `json:"disclosure_mode"`
-		Target         []byte                          `json:"disclosure_target_pubkey,omitempty"`
-		User           json.Number                     `json:"user_disclosure_blinding"`
-		Full           json.Number                     `json:"full_disclosure_blinding"`
-	}{p.Kind, noteWire(p.Note), p.PrivacyPolicy, p.DisclosureMode, p.DisclosureTargetPubKey, decimalField(p.UserDisclosureBlinding), decimalField(p.FullDisclosureBlinding)})
+
+// Field order is part of the existing prepared-payload JSON hash.
+type preparedBatchTransferOutputWire struct {
+	Kind           OutputKind                      `json:"kind"`
+	Note           preparedNoteWire                `json:"note"`
+	PrivacyPolicy  uint32                          `json:"privacy_policy"`
+	DisclosureMode privacytypes.UserDisclosureMode `json:"disclosure_mode"`
+	Target         []byte                          `json:"disclosure_target_pubkey,omitempty"`
+	User           json.Number                     `json:"user_disclosure_blinding"`
+	Full           json.Number                     `json:"full_disclosure_blinding"`
 }
+
+func (p PreparedBatchTransferOutput) MarshalJSON() ([]byte, error) {
+	return json.Marshal(preparedBatchTransferOutputWire{p.Kind, noteWire(p.Note), p.PrivacyPolicy, p.DisclosureMode, p.DisclosureTargetPubKey, decimalField(p.UserDisclosureBlinding), decimalField(p.FullDisclosureBlinding)})
+}
+
 func (p *PreparedBatchTransferOutput) UnmarshalJSON(raw []byte) error {
-	type alias PreparedBatchTransferOutput
-	var candidate PreparedBatchTransferOutput
-	w := struct {
-		Note preparedNoteWire `json:"note"`
-		User json.Number      `json:"user_disclosure_blinding"`
-		Full json.Number      `json:"full_disclosure_blinding"`
-		*alias
-	}{alias: (*alias)(&candidate)}
-	decoder := json.NewDecoder(bytes.NewReader(raw))
-	decoder.DisallowUnknownFields()
-	if e := decoder.Decode(&w); e != nil {
-		return e
+	var w preparedBatchTransferOutputWire
+	if err := strictjson.Decode(raw, &w); err != nil {
+		return err
 	}
-	n, e := w.Note.note()
-	if e != nil {
-		return e
+	note, err := w.Note.note()
+	if err != nil {
+		return err
 	}
-	u, e := parseDecimalField(w.User)
-	if e != nil {
-		return e
+	user, err := parseDecimalField(w.User)
+	if err != nil {
+		return err
 	}
-	f, e := parseDecimalField(w.Full)
-	if e != nil {
-		return e
+	full, err := parseDecimalField(w.Full)
+	if err != nil {
+		return err
 	}
-	candidate.Note, candidate.UserDisclosureBlinding, candidate.FullDisclosureBlinding = n, u, f
-	*p = candidate
+	*p = PreparedBatchTransferOutput{Kind: w.Kind, Note: note, PrivacyPolicy: w.PrivacyPolicy,
+		DisclosureMode: w.DisclosureMode, DisclosureTargetPubKey: w.Target, UserDisclosureBlinding: user, FullDisclosureBlinding: full}
 	return nil
 }

@@ -1,6 +1,7 @@
 package crypto
 
 import (
+	"encoding/hex"
 	"testing"
 
 	"github.com/stretchr/testify/require"
@@ -35,4 +36,21 @@ func TestSecretFacadesRejectDisabledAcceleration(t *testing.T) {
 	out, err = Decrypt(seedCiphertext, make([]byte, 32))
 	require.Error(t, err)
 	require.Nil(t, out)
+}
+
+func TestEncryptRejectsEmptySecret(t *testing.T) {
+	for _, secret := range [][]byte{nil, {}} {
+		ciphertext, err := Encrypt([]byte("recovery note"), secret)
+		require.ErrorContains(t, err, "secret seed is empty")
+		require.Nil(t, ciphertext)
+	}
+}
+
+func TestDecryptLegacyRecoveryWithEmptySeed(t *testing.T) {
+	// Compatibility frame for a fixed recovery note under the legacy empty-seed derivation.
+	wire, err := hex.DecodeString("00000000000000000000000065561654169c3b63afc83cefddff31e60d8fe765c1a6eef239ecdb97262d180e329656d6")
+	require.NoError(t, err)
+	note, err := Decrypt(wire, nil)
+	require.NoError(t, err)
+	require.Equal(t, []byte("legacy recovery note"), note)
 }

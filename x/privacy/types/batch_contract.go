@@ -282,6 +282,8 @@ func ComputeBatchUserDisclosureDigestV1(input BatchUserDisclosureV1Input) (*big.
 		if input.SelectedAmount.Sign() != 0 {
 			return nil, fmt.Errorf("undisclosed amount must use zero sentinel")
 		}
+	} else if err := ValidateShieldedAmount("selected amount", input.SelectedAmount); err != nil {
+		return nil, err
 	}
 	if input.Policy&TransferPrivacyPolicyDiscloseFrom == 0 {
 		if !allZeroBigInts(

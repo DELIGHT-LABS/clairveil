@@ -1,7 +1,9 @@
 package transfer
 
 import (
+	"bytes"
 	"context"
+	"fmt"
 	"math/big"
 
 	crypto_tedwards "github.com/consensys/gnark-crypto/ecc/bn254/twistededwards"
@@ -50,14 +52,19 @@ func BuildTransferMessage(
 	return preparedPayload.ToMsg(*proof)
 }
 
-func encodedDisclosureTargetBytes(point *crypto_tedwards.PointAffine, provided []byte) []byte {
-	if len(provided) != 0 {
-		return append([]byte(nil), provided...)
-	}
+// resolveDisclosureTarget snapshots the point for encryption and derives its
+// wire encoding. The optional encoding must match that point exactly.
+func resolveDisclosureTarget(point *crypto_tedwards.PointAffine, provided []byte) (*crypto_tedwards.PointAffine, []byte, error) {
 	if point == nil {
-		return nil
+		if len(provided) != 0 {
+			return nil, nil, fmt.Errorf("encoded disclosure target has no matching public key")
+		}
+		return nil, nil, nil
 	}
-
-	pointBytes := point.Bytes()
-	return append([]byte(nil), pointBytes[:]...)
+	key := *point
+	pointBytes := key.Bytes()
+	if len(provided) != 0 && !bytes.Equal(provided, pointBytes[:]) {
+		return nil, nil, fmt.Errorf("encoded disclosure target does not match the public key")
+	}
+	return &key, pointBytes[:], nil
 }

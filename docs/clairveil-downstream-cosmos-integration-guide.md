@@ -33,6 +33,14 @@ go mod tidy
 
 Before integration, check that the downstream app and Clairveil `go.mod` do not conflict on Cosmos SDK, CometBFT, gogoproto, and grpc-gateway versions. If the conflict is large, make a separate dependency-alignment commit before importing the module.
 
+### Go SDK Call Migration
+
+- When importing stored root material, implement `PubKeyBytes() ([]byte, error)` on your `PrivacyRootVerifier` and return the public key it uses for signature verification. Call `identity.DeriveRootSeedFromMaterial` after `identity.VerifyRootSeedMaterial` succeeds.
+- Implement `AuditFieldManifestHash() ([32]byte, error)` on custom V2 prover implementations of `AuditFieldArtifactProvider`. Use the SHA-256 of the original manifest bytes validated and pinned by the registry supplying the R1CS and PK. On the client, call `AuditFieldManifestHash()` on a local registry loaded from the same bundle to populate the prepared snapshot's `ArtifactHash`. When building a response directly, pass the prover's local hash to `provertransport.NewAuditFieldProofResponse(request, localHash, proof)`.
+- For a full-range audit report, call `collector.CollectCosmos(ctx, source)` and pass its successful result to `audit.BuildProvenanceReport(ctx, collection, verifier, secrets)`. The collection owns the range, checkpoint, and execution list together.
+- Register each `*Prepared` with only one `PreparedCache` entry. Handle errors from operations on objects borrowed via `Take`, since the cache can invalidate them.
+- Stop key derivation if `identity.ComputeRootSeed` returns `nil` because the address, public key, or signature is missing or `identity.DeriveDomainSeed` returns `nil` for an empty root. Use a non-empty secret with `crypto.Encrypt` for new recovery ciphertext. Pass an empty secret to `crypto.Decrypt` only to recover notes from previously stored legacy ciphertext.
+
 ## 3. Proto Contract
 
 The current transaction and audit-query proto package is:

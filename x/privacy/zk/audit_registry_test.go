@@ -288,3 +288,20 @@ func TestAuditRegistryRejectsChecksumEnvironmentOverride(t *testing.T) {
 	r.lookupEnv = func(string) (string, bool) { return strings.Repeat("00", 32), true }
 	require.ErrorContains(t, r.CheckReadiness(ArtifactRoleProver, AuditFieldCircuitIDs()[:1], nil), "cannot override")
 }
+
+func TestAuditRegistryPinsManifestHashWithoutOpeningArtifacts(t *testing.T) {
+	manifest := auditManifestFixture(t)
+	manifest.DevelopmentOnly = true
+	raw, err := json.MarshalIndent(manifest, "", "  ")
+	require.NoError(t, err)
+	raw = append(raw, '\n')
+	want := sha256.Sum256(raw)
+	registry, reads := auditTestRegistryRaw(t, nil, raw)
+	_, err = registry.LocalCircuitSetIdentity()
+	require.NoError(t, err)
+	raw[len(raw)-1] = ' '
+	got, err := registry.AuditFieldManifestHash()
+	require.NoError(t, err)
+	require.Equal(t, want, got)
+	require.Equal(t, map[string]int{ArtifactManifestFile: 1}, reads)
+}

@@ -394,6 +394,8 @@ DBS-03: enabled[i]      => full_disclosure_blinding[i] != user_disclosure_blindi
 
 enabled non-all-private slot은 두 blinding이 canonical non-zero여야 한다. enabled all-private slot은 `privacy_policy=0`, `user_disclosure_blinding=0`으로 canonicalize한다. 이때 `DBS-01`만 gate off하고 full blinding은 non-zero이며 `DBS-02`/`DBS-03`은 계속 적용한다. disabled capacity slot은 policy, output randomness, user blinding, full blinding을 모두 zero로 canonicalize하고 세 inequality를 모두 gate off한다. Active output randomness 자체는 canonical field value이며 zero일 수 있다.
 
+V2 준비 파일로 증명을 재개할 때 지갑은 소유자 서명 전에 배치 전체의 입력·출력 노트 난수와 활성 공개 블라인딩의 재사용을 검사합니다. 증명 회로는 출력 슬롯별 분리 조건을 강제합니다. 배치 전체의 유일성은 지갑의 서명 정책이며, 난수의 엔트로피는 생성기에 의존합니다.
+
 BatchJoinSplit16x32는 32개 capacity slot 각각에 이 exact 계약을 이미 적용한다. 즉 gated inequality site 96개와 sentinel/non-zero check가 있다. JoinSplit2x2에는 disabled output capacity slot이 없다. Disclosure witness는 recipient output `0`만 대상으로 하므로 `i=0`이고 비교하는 note secret도 정확히 `OutputRandomness[0]`이다. Output `1`은 disclosure witness가 없는 active change note이며 disabled disclosure slot이 아니다. Input randomness, `OutputRandomness[1]`, cross-output reuse, cross-transaction reuse는 `DBS-01..03` 범위가 아니다. 더 강한 SDK-wide `SECRET-FRESHNESS` 정책은 별개다. `BATCH-SIGNER-SECRET-FRESHNESS`은 signature release 전에 이 정책을 강제해 structured batch signer boundary를 닫았고, client-integration 구현은 같은 boundary에 non-canonical BN254 alias 거부를 추가했다. 독립 공개 검증은 이 동작을 확인했다.
 
 Shared native/prepared/structured-signer error contract는 아래 stable secret-free code를 사용한다. Go caller는 wrapping해도 `*DisclosureBlindingErrorV1`을 보존한다. External adapter는 secret 값을 반향하지 않고 기존 non-retryable invalid-request response로 mapping한다.

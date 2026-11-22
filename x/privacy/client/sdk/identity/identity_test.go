@@ -27,6 +27,18 @@ func TestComputeRootSeedBindsTransparentMaterial(t *testing.T) {
 	require.NotEqual(t, base, ComputeRootSeed(address, pubKey, []byte("other-signature")))
 }
 
+func TestComputeRootSeedRejectsMissingSigningMaterial(t *testing.T) {
+	address := "clair1rootseedtest"
+	pubKey := []byte("transparent-pubkey")
+	signature := []byte("deterministic-signature")
+
+	require.Nil(t, ComputeRootSeed("", pubKey, signature))
+	for _, missing := range [][]byte{nil, {}} {
+		require.Nil(t, ComputeRootSeed(address, missing, signature))
+		require.Nil(t, ComputeRootSeed(address, pubKey, missing))
+	}
+}
+
 func TestDeriveDomainSeedSeparated(t *testing.T) {
 	rootSeed := []byte("root-seed-material")
 
@@ -56,4 +68,21 @@ func TestDeriveShieldedAddress(t *testing.T) {
 	address, err := DeriveShieldedAddress([]byte("root-seed-material"))
 	require.NoError(t, err)
 	require.True(t, strings.HasPrefix(address, privacytypes.ShieldedBech32Prefix))
+}
+
+func TestDeriveWalletIdentityRejectsEmptyRoot(t *testing.T) {
+	for _, seed := range [][]byte{nil, {}} {
+		domain := DeriveDomainSeed(seed, SpendDomain)
+		require.Nil(t, domain)
+		_, err := DeriveScalarFromSeed(domain)
+		require.Error(t, err)
+		_, _, _, err = DeriveSpendKeys(seed)
+		require.Error(t, err)
+		_, _, _, err = DeriveViewKeys(seed)
+		require.Error(t, err)
+		_, _, _, err = DeriveDisclosureKeys(seed)
+		require.Error(t, err)
+		_, err = DeriveShieldedAddress(seed)
+		require.Error(t, err)
+	}
 }

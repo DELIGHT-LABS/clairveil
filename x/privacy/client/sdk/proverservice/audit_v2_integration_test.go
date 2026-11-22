@@ -3,12 +3,10 @@ package proverservice
 import (
 	"bytes"
 	"context"
-	"crypto/sha256"
 	"io"
 	"math/big"
 	"net/http/httptest"
 	"os"
-	"path/filepath"
 	"testing"
 	"time"
 
@@ -44,11 +42,12 @@ func TestAuditFieldDepositSDKToProverdRoundTripWithP3Artifacts(t *testing.T) {
 	require.NoError(t, err)
 	identity, err := registry.LocalCircuitSetIdentity()
 	require.NoError(t, err)
-	manifest, err := os.ReadFile(filepath.Join(dir, privacyzk.ArtifactManifestFile))
+	artifactHash, err := registry.AuditFieldManifestHash()
 	require.NoError(t, err)
-	artifactHash := sha256.Sum256(manifest)
 
 	snapshot := auditV2IntegrationSnapshot(t, artifactHash)
+	expiry := time.Unix(100, 0)
+	now := func() time.Time { return expiry.Add(-time.Nanosecond) }
 	note := auditV2IntegrationDepositNote(t)
 	commitment, err := note.CommitmentV1()
 	require.NoError(t, err)
@@ -63,20 +62,20 @@ func TestAuditFieldDepositSDKToProverdRoundTripWithP3Artifacts(t *testing.T) {
 		note.Amount.String()+"uclair",
 		note,
 		&privacyv2.OutputEffect{Commitment: commitmentRaw[:], Ciphertext: ciphertext},
-		time.Now().Add(time.Hour).Unix(),
+		expiry.Unix(),
 	)
 	require.NoError(t, err)
 	full, err := privacydeposit.BuildAuditV2Witness(prepared, note)
 	require.NoError(t, err)
 
-	handler := NewAuditFieldHandler(registry, identity, time.Now, io.Discard, DefaultMaxRequestBz, "")
+	handler := NewAuditFieldHandler(registry, identity, now, io.Discard, DefaultMaxRequestBz, "")
 	config := DefaultServerConfig()
 	config.BearerToken = "audit-v2-integration-token"
 	httpServer, err := config.HTTPServer(handler)
 	require.NoError(t, err)
 	server := httptest.NewServer(httpServer.Handler)
 	defer server.Close()
-	message, err := privacyprovertransport.ProvePreparedAuditField(
+	message, err := privacyprovertransport.ProvePreparedAuditFieldAt(
 		context.Background(),
 		privacyprovertransport.HTTPProverClient{BaseURL: server.URL, Client: server.Client(), BearerToken: config.BearerToken},
 		prepared,
@@ -84,6 +83,7 @@ func TestAuditFieldDepositSDKToProverdRoundTripWithP3Artifacts(t *testing.T) {
 		func(context.Context) (privacyaudit.Snapshot, error) { return snapshot, nil },
 		registry,
 		identity,
+		now,
 	)
 	require.NoError(t, err)
 	deposit, ok := message.(*privacyv2.MsgDeposit)

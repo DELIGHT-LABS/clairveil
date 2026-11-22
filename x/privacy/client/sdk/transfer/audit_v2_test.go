@@ -60,6 +60,36 @@ func TestPrepareAuditV2TransferAllowsThirdPartySecondOutput(t *testing.T) {
 	require.Len(t, prepared.OutputEffects(), 2)
 }
 
+func TestPrepareAuditV2TransferValidatesDisclosureTargetBeforeSigning(t *testing.T) {
+	input, paths, _, _, _ := testBuildTransferMessageDeps(t)
+	config := AuditV2DisclosureConfig{
+		UserPrivacyPolicy: input.UserPrivacyPolicy, UserDisclosureMode: input.UserDisclosureMode,
+		UserDisclosureTargetPubKey: input.UserDisclosureTargetPubKey, UserDisclosureTargetPubKeyBz: input.AuditDisclosureTargetPubKeyBz,
+		DisableSelfViewDisclosure: true,
+	}
+	normalInput := PrepareJoinSplitInput{
+		Inputs: input.Inputs, RecipientSpendPubKey: input.RecipientSpendPubKey, RecipientViewPubKey: input.RecipientViewPubKey,
+		TransferAmount: input.TransferAmount, SenderSpendPubKey: input.SenderSpendPubKey, SenderViewPubKey: input.SenderViewPubKey,
+	}
+	signed := false
+	sign := func(intent *big.Int) ([]byte, error) {
+		signed = true
+		return signAuditTransferIntent(t, intent)
+	}
+	snapshot := transferAuditSnapshot(t)
+	_, _, err := PrepareAuditV2Transfer(context.Background(), paths, snapshot, input.Creator, 1800, normalInput, "uclair", config, sign)
+	require.ErrorContains(t, err, "user disclosure: encoded disclosure target does not match")
+	require.False(t, signed)
+	require.Empty(t, paths.requests)
+
+	config.UserDisclosureTargetPubKeyBz = nil
+	prepared, _, err := PrepareAuditV2Transfer(context.Background(), paths, snapshot, input.Creator, 1800, normalInput, "uclair", config, sign)
+	require.NoError(t, err)
+	defer prepared.Clear()
+	require.True(t, signed)
+	require.Equal(t, input.UserDisclosureTargetPubKeyBz, prepared.OutputEffects()[0].UserDisclosureTargetPubkey)
+}
+
 func TestAuditV2TransferWitnessSatisfiesP3R1CS(t *testing.T) {
 	dir := os.Getenv("CLAIRVEIL_P3_ARTIFACT_DIR")
 	if dir == "" {

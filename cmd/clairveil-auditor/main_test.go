@@ -66,3 +66,20 @@ func TestReadKeyringRequiresOwnerOnlyFileAndMatchesKeyID(t *testing.T) {
 	_, err = readKeyring(path)
 	require.ErrorContains(t, err, "0600")
 }
+
+func TestReadKeyringRejectsSymlinksAndOutOfBoundsFiles(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "keys.json")
+	require.NoError(t, os.WriteFile(path, []byte("{}"), 0o600))
+	link := filepath.Join(dir, "keys-link.json")
+	require.NoError(t, os.Symlink(path, link))
+	_, err := readKeyring(link)
+	require.ErrorContains(t, err, "open audit keyring")
+
+	require.NoError(t, os.Truncate(path, maxAuditKeyringBytes+1))
+	_, err = readKeyring(path)
+	require.ErrorContains(t, err, "bounded")
+	require.NoError(t, os.Truncate(path, 0))
+	_, err = readKeyring(path)
+	require.ErrorContains(t, err, "non-empty")
+}

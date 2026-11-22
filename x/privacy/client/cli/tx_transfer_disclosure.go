@@ -1,26 +1,34 @@
 package cli
 
 import (
+	"bufio"
+	"bytes"
 	"context"
 	"encoding/hex"
 	"fmt"
+	"io"
 	"math/big"
+	"os"
+	"strconv"
 	"strings"
 
 	"github.com/spf13/cobra"
 
 	cmtabci "github.com/cometbft/cometbft/abci/types"
+	"github.com/cometbft/cometbft/crypto/tmhash"
 	cmttypes "github.com/cometbft/cometbft/rpc/core/types"
 
 	"github.com/cosmos/cosmos-sdk/client"
 	"github.com/cosmos/cosmos-sdk/client/flags"
 
 	privacydisclosure "github.com/DELIGHT-LABS/clairveil/x/privacy/client/sdk/disclosure"
+	privacyfield "github.com/DELIGHT-LABS/clairveil/x/privacy/client/sdk/field"
+	privacycrypto "github.com/DELIGHT-LABS/clairveil/x/privacy/crypto"
 	"github.com/DELIGHT-LABS/clairveil/x/privacy/types"
 	privacyv2 "github.com/DELIGHT-LABS/clairveil/x/privacy/types/v2"
 )
 
-const flagTransferDisclosurePrivKey = "disclosure-privkey"
+const flagTransferDisclosurePrivKeyStdin = "disclosure-privkey-stdin"
 const flagTransferDisclosureTxHash = "tx-hash"
 const flagTransferDisclosureReport = "report"
 const flagTransferDisclosurePlane = "disclosure-plane"
@@ -35,11 +43,11 @@ const (
 
 type transferDisclosureDecodeInput struct {
 	PayloadHex         string
-	OnChainDigestHex   string
 	TxHash             string
 	IsPlaintextPayload bool
-	SelectedPlane      string
 	Candidates         []transferDisclosureEventData
+	MessageIndex       *uint32
+	EventIndex         *int
 }
 
 type transferDisclosureEventData struct {
@@ -47,6 +55,10 @@ type transferDisclosureEventData struct {
 	DisclosureDigestHex string
 	IsPlaintextPayload  bool
 	SelectedPlane       string
+	MessageIndex        *uint32
+	EventIndex          *int
+	OutputIndex         uint32
+	CommitmentHex       string
 }
 
 type transferDisclosureEventAttrs struct {
@@ -57,6 +69,8 @@ type transferDisclosureEventAttrs struct {
 	AuditPayloadHex    string
 	SelfViewDigestHex  string
 	SelfViewPayloadHex string
+	CommitmentHex      string
+	MessageIndex       *uint32
 }
 
 type transferDisclosureVerificationReport = privacydisclosure.VerificationReport
@@ -75,6 +89,8 @@ type transferDisclosureSummaryReport struct {
 type transferDisclosureReport struct {
 	Source       string                               `json:"source"`
 	TxHash       string                               `json:"tx_hash,omitempty"`
+	MessageIndex *uint32                              `json:"message_index,omitempty"`
+	EventIndex   *int                                 `json:"event_index,omitempty"`
 	Verification transferDisclosureVerificationReport `json:"verification"`
 	Summary      transferDisclosureSummaryReport      `json:"summary"`
 	Payload      *transferDisclosurePayload           `json:"payload"`
@@ -91,7 +107,7 @@ Decode a disclosure payload and verify that it matches the latest transfer discl
 	- Use --tx-hash when you want the CLI to look up the disclosure event for you.
 	- Choose the disclosure plane with --disclosure-plane=auto|public|recipient|self-view|audit.
 	- Public disclosure does not require a disclosure private key.
-	- For recipient/self-view/audit disclosure, either pass --disclosure-privkey or let the CLI derive it from --from.
+	- For recipient/self-view/audit disclosure, derive the key from --from or use --disclosure-privkey-stdin with a private input stream.
 	- --report renders source, verification, summary, and payload in one JSON object.
 		`),
 		Args: cobra.RangeArgs(0, 1),
@@ -124,37 +140,62 @@ Decode a disclosure payload and verify that it matches the latest transfer discl
 		},
 	}
 
-	cmd.Flags().String(flagTransferDisclosurePrivKey, "", "Disclosure private key scalar in hex")
+	cmd.Flags().Bool(flagTransferDisclosurePrivKeyStdin, false, "Read one hex-encoded disclosure private key from a pipe or redirected stdin")
 	cmd.Flags().String(flagTransferDisclosureTxHash, "", "Transaction hash containing a transfer disclosure event")
 	cmd.Flags().String(flagTransferDisclosurePlane, transferDisclosurePlaneAuto, "Disclosure plane to decode from a transfer tx: auto|public|recipient|self-view|audit")
 	cmd.Flags().Bool(flagTransferDisclosureReport, false, "Render a verification report instead of the raw disclosure payload JSON")
-	cmd.Flags().String(flags.FlagFrom, "", "Name or address of private key used to derive the disclosure key when --disclosure-privkey is omitted")
+	cmd.Flags().String(flags.FlagFrom, "", "Name or address of the keyring account used to derive the disclosure key")
 	flags.AddKeyringFlags(cmd.Flags())
 	flags.AddQueryFlagsToCmd(cmd)
 
+	cmd.MarkFlagsMutuallyExclusive(flags.FlagFrom, flagTransferDisclosurePrivKeyStdin)
 	return cmd
 }
 
-func resolveDisclosurePrivateKeyHexFromCmd(cmd *cobra.Command, explicitHex string) (string, error) {
-	if strings.TrimSpace(explicitHex) != "" {
-		return strings.TrimSpace(explicitHex), nil
+func resolveDisclosurePrivateKeyFromCmd(cmd *cobra.Command) (privacycrypto.SecretScalar, error) {
+	fromStdin, err := cmd.Flags().GetBool(flagTransferDisclosurePrivKeyStdin)
+	if err != nil {
+		return privacycrypto.SecretScalar{}, err
+	}
+	if fromStdin {
+		return readDisclosurePrivateKey(cmd.InOrStdin())
 	}
 
 	clientCtx, err := client.GetClientTxContext(cmd)
 	if err != nil {
-		return "", err
+		return privacycrypto.SecretScalar{}, err
 	}
-
 	rootSeed, _, err := derivePrivacyRootSeed(clientCtx)
 	if err != nil {
-		return "", err
+		return privacycrypto.SecretScalar{}, err
 	}
-
+	defer clear(rootSeed)
 	disclosureScalar, _, _, err := deriveDisclosureKeys(rootSeed)
-	if err != nil {
-		return "", err
+	return disclosureScalar, err
+}
+
+func readDisclosurePrivateKey(input io.Reader) (privacycrypto.SecretScalar, error) {
+	if file, ok := input.(*os.File); ok {
+		if info, err := file.Stat(); err == nil && info.Mode()&os.ModeCharDevice != 0 {
+			return privacycrypto.SecretScalar{}, fmt.Errorf("pipe or redirect the disclosure private key into stdin")
+		}
 	}
-	return scalarToFixedHex(disclosureScalar), nil
+	reader := bufio.NewReaderSize(input, 128)
+	line, err := reader.ReadSlice('\n')
+	defer clear(line)
+	if err != nil && err != io.EOF {
+		return privacycrypto.SecretScalar{}, fmt.Errorf("could not read disclosure private key from stdin")
+	}
+	encoded := bytes.TrimSpace(line)
+	var raw [32]byte
+	defer clear(raw[:])
+	if len(encoded) != hex.EncodedLen(len(raw)) {
+		return privacycrypto.SecretScalar{}, fmt.Errorf("disclosure private key must be 64 hexadecimal characters")
+	}
+	if _, err := hex.Decode(raw[:], encoded); err != nil {
+		return privacycrypto.SecretScalar{}, fmt.Errorf("disclosure private key must be 64 hexadecimal characters")
+	}
+	return privacycrypto.ImportNonzeroScalarBE32(raw[:])
 }
 
 func resolveTransferDisclosureCipherTextInput(cmd *cobra.Command, args []string) (*transferDisclosureDecodeInput, error) {
@@ -196,8 +237,8 @@ func lookupTransferDisclosureCipherTextByTxHash(ctx context.Context, clientCtx c
 	}
 
 	hashBytes, err := hex.DecodeString(strings.TrimSpace(txHash))
-	if err != nil {
-		return nil, fmt.Errorf("invalid --%s value: %w", flagTransferDisclosureTxHash, err)
+	if err != nil || len(hashBytes) != tmhash.Size {
+		return nil, fmt.Errorf("invalid --%s value: expected a %d-byte hexadecimal hash", flagTransferDisclosureTxHash, tmhash.Size)
 	}
 
 	txRes, err := clientCtx.Client.Tx(ctx, hashBytes, false)
@@ -205,41 +246,37 @@ func lookupTransferDisclosureCipherTextByTxHash(ctx context.Context, clientCtx c
 		return nil, fmt.Errorf("failed to query the tx for --%s %q: %w", flagTransferDisclosureTxHash, txHash, err)
 	}
 
+	if err := validateTransferDisclosureTxResult(txRes); err != nil {
+		return nil, err
+	}
+	if txRes.Height <= 0 || !bytes.Equal(txRes.Hash, hashBytes) || len(txRes.Tx) == 0 || !bytes.Equal(txRes.Tx.Hash(), hashBytes) {
+		return nil, fmt.Errorf("transaction query returned an invalid hash, transaction body, or height")
+	}
+
 	eventCandidates, eventErr := extractTransferDisclosureEventCandidatesFromTx(txRes, plane)
-	if eventErr == nil {
-		return newTransferDisclosureDecodeInput(txHash, eventCandidates), nil
-	}
-
-	// Audit V2 emits only a compact event summary. Its disclosure payloads are
-	// committed in the signed MsgTransfer outputs, so recover those from the
-	// transaction bytes when the legacy event attributes are absent.
+	// Audit V2 emits a compact summary; recover its disclosure candidates
+	// from the signed MsgTransfer outputs, including in mixed transactions.
 	v2Candidates, v2Err := extractAuditV2TransferDisclosureCandidatesFromTx(clientCtx, txRes, plane)
-	if v2Err == nil {
-		return newTransferDisclosureDecodeInput(txHash, v2Candidates), nil
+	candidates := append(eventCandidates, v2Candidates...)
+	if len(candidates) != 0 {
+		return &transferDisclosureDecodeInput{TxHash: strings.ToUpper(strings.TrimSpace(txHash)), Candidates: candidates}, nil
 	}
-
 	return nil, fmt.Errorf("failed to find a transfer disclosure payload in tx %q: event lookup: %v; audit v2 transaction lookup: %w", txHash, eventErr, v2Err)
 }
 
-func newTransferDisclosureDecodeInput(txHash string, candidates []transferDisclosureEventData) *transferDisclosureDecodeInput {
-	first := candidates[0]
-
-	return &transferDisclosureDecodeInput{
-		PayloadHex:         first.PayloadHex,
-		OnChainDigestHex:   first.DisclosureDigestHex,
-		TxHash:             strings.ToUpper(strings.TrimSpace(txHash)),
-		IsPlaintextPayload: first.IsPlaintextPayload,
-		SelectedPlane:      first.SelectedPlane,
-		Candidates:         candidates,
+func validateTransferDisclosureTxResult(txRes *cmttypes.ResultTx) error {
+	if txRes == nil {
+		return fmt.Errorf("transaction query returned no result")
 	}
+	if txRes.TxResult.Code != 0 {
+		return fmt.Errorf("transaction failed on chain with code %d; disclosure payload is not committed", txRes.TxResult.Code)
+	}
+	return nil
 }
 
 func extractAuditV2TransferDisclosureCandidatesFromTx(clientCtx client.Context, txRes *cmttypes.ResultTx, plane string) ([]transferDisclosureEventData, error) {
-	if txRes == nil {
-		return nil, fmt.Errorf("transaction query returned no result")
-	}
-	if txRes.TxResult.Code != 0 {
-		return nil, fmt.Errorf("transaction failed on chain with code %d; disclosure payload is not committed", txRes.TxResult.Code)
+	if err := validateTransferDisclosureTxResult(txRes); err != nil {
+		return nil, err
 	}
 	if clientCtx.TxConfig == nil {
 		return nil, fmt.Errorf("a transaction decoder is required for audit v2 disclosure lookup")
@@ -249,62 +286,44 @@ func extractAuditV2TransferDisclosureCandidatesFromTx(clientCtx client.Context, 
 	if err != nil {
 		return nil, fmt.Errorf("failed to decode transaction bytes: %w", err)
 	}
+	if decodedTx == nil {
+		return nil, fmt.Errorf("transaction decoder returned no transaction")
+	}
 
-	var outputs []*privacyv2.OutputEffect
-	for _, msg := range decodedTx.GetMsgs() {
+	var candidates []transferDisclosureEventData
+	for i, msg := range decodedTx.GetMsgs() {
 		transfer, ok := msg.(*privacyv2.MsgTransfer)
-		if !ok {
+		if !ok || transfer == nil {
 			continue
 		}
-		outputs = append(outputs, transfer.Outputs...)
-	}
-
-	return extractAuditV2TransferDisclosureCandidatesFromOutputs(outputs, plane)
-}
-
-func extractAuditV2TransferDisclosureCandidatesFromOutputs(outputs []*privacyv2.OutputEffect, plane string) ([]transferDisclosureEventData, error) {
-	candidates := make([]transferDisclosureEventData, 0, len(outputs)*2)
-	for _, output := range outputs {
-		if output == nil {
-			continue
-		}
-
-		userMode := types.UserDisclosureMode(output.UserDisclosureMode)
-		if len(output.UserDisclosurePayload) != 0 {
-			switch userMode {
-			case types.UserDisclosureMode_USER_DISCLOSURE_MODE_PUBLIC:
-				if plane == transferDisclosurePlaneAuto || plane == transferDisclosurePlanePublic {
-					candidates = append(candidates, transferDisclosureEventData{
-						PayloadHex:          hex.EncodeToString(output.UserDisclosurePayload),
-						DisclosureDigestHex: hex.EncodeToString(output.UserDisclosureDigest),
-						IsPlaintextPayload:  true,
-						SelectedPlane:       transferDisclosurePlanePublic,
-					})
-				}
-			case types.UserDisclosureMode_USER_DISCLOSURE_MODE_RECIPIENT_ENCRYPTED:
-				if plane == transferDisclosurePlaneAuto || plane == transferDisclosurePlaneRecipient {
-					candidates = append(candidates, transferDisclosureEventData{
-						PayloadHex:          hex.EncodeToString(output.UserDisclosurePayload),
-						DisclosureDigestHex: hex.EncodeToString(output.UserDisclosureDigest),
-						SelectedPlane:       transferDisclosurePlaneRecipient,
-					})
-				}
-			}
-		}
-
-		if len(output.SelfViewDisclosurePayload) != 0 && (plane == transferDisclosurePlaneAuto || plane == transferDisclosurePlaneSelfView) {
-			candidates = append(candidates, transferDisclosureEventData{
-				PayloadHex:          hex.EncodeToString(output.SelfViewDisclosurePayload),
-				DisclosureDigestHex: hex.EncodeToString(output.SelfFullDisclosureDigest),
-				SelectedPlane:       transferDisclosurePlaneSelfView,
-			})
+		messageIndex := uint32(i)
+		for _, candidate := range auditV2TransferDisclosureCandidatesFromOutputs(transfer.Outputs, plane) {
+			candidate.MessageIndex = &messageIndex
+			candidates = append(candidates, candidate)
 		}
 	}
-
 	if len(candidates) == 0 {
 		return nil, fmt.Errorf("no audit v2 transfer disclosure payload for plane %q was found", plane)
 	}
 	return candidates, nil
+}
+
+func auditV2TransferDisclosureCandidatesFromOutputs(outputs []*privacyv2.OutputEffect, plane string) []transferDisclosureEventData {
+	var candidates []transferDisclosureEventData
+	for i, output := range outputs {
+		if output == nil {
+			continue
+		}
+		candidate := transferDisclosureEventData{OutputIndex: uint32(i), CommitmentHex: hex.EncodeToString(output.Commitment)}
+		candidates = appendTransferDisclosureCandidates(candidates, candidate, plane, transferDisclosureEventAttrs{
+			UserMode:           types.UserDisclosureMode(output.UserDisclosureMode).String(),
+			UserPayloadHex:     hex.EncodeToString(output.UserDisclosurePayload),
+			UserDigestHex:      hex.EncodeToString(output.UserDisclosureDigest),
+			SelfViewPayloadHex: hex.EncodeToString(output.SelfViewDisclosurePayload),
+			SelfViewDigestHex:  hex.EncodeToString(output.SelfFullDisclosureDigest),
+		})
+	}
+	return candidates
 }
 
 func normalizeTransferDisclosurePlane(raw string) (string, error) {
@@ -324,91 +343,50 @@ func normalizeTransferDisclosurePlane(raw string) (string, error) {
 	}
 }
 
-func extractTransferDisclosureEventDataFromTx(txRes *cmttypes.ResultTx, plane string) (*transferDisclosureEventData, error) {
-	eventCandidates, err := extractTransferDisclosureEventCandidatesFromTx(txRes, plane)
-	if err != nil {
+func extractTransferDisclosureEventCandidatesFromTx(txRes *cmttypes.ResultTx, plane string) ([]transferDisclosureEventData, error) {
+	if err := validateTransferDisclosureTxResult(txRes); err != nil {
 		return nil, err
 	}
-	return &eventCandidates[0], nil
+	var candidates []transferDisclosureEventData
+	for i, event := range txRes.TxResult.Events {
+		if event.Type != types.EventTypeShieldedTransfer {
+			continue
+		}
+		attrs := extractTransferDisclosureEventAttrs(event)
+		eventIndex := i
+		candidate := transferDisclosureEventData{
+			MessageIndex: attrs.MessageIndex, EventIndex: &eventIndex,
+			OutputIndex: types.TransferDisclosureRecipientOutputIndex, CommitmentHex: attrs.CommitmentHex,
+		}
+		candidates = appendTransferDisclosureCandidates(candidates, candidate, plane, attrs)
+	}
+	if len(candidates) == 0 {
+		return nil, fmt.Errorf("no disclosure payload for plane %q was found in tx %X", plane, txRes.Hash)
+	}
+	return candidates, nil
 }
 
-func extractTransferDisclosureEventCandidatesFromTx(txRes *cmttypes.ResultTx, plane string) ([]transferDisclosureEventData, error) {
-	attrs, err := extractTransferDisclosureEventAttrs(txRes.TxResult.Events)
-	if err != nil {
-		return nil, err
+func appendTransferDisclosureCandidates(candidates []transferDisclosureEventData, base transferDisclosureEventData, plane string, attrs transferDisclosureEventAttrs) []transferDisclosureEventData {
+	add := func(candidatePlane, payloadHex, digestHex string) {
+		if payloadHex == "" || (plane != transferDisclosurePlaneAuto && plane != candidatePlane) {
+			return
+		}
+		candidate := base
+		candidate.PayloadHex = payloadHex
+		candidate.DisclosureDigestHex = digestHex
+		candidate.SelectedPlane = candidatePlane
+		candidate.IsPlaintextPayload = candidatePlane == transferDisclosurePlanePublic
+		candidates = append(candidates, candidate)
 	}
-
-	switch plane {
-	case transferDisclosurePlaneAuto:
-		candidates := make([]transferDisclosureEventData, 0, 4)
-		if attrs.UserMode == types.UserDisclosureMode_USER_DISCLOSURE_MODE_RECIPIENT_ENCRYPTED.String() && attrs.UserPayloadHex != "" {
-			candidates = append(candidates, transferDisclosureEventData{
-				PayloadHex:          attrs.UserPayloadHex,
-				DisclosureDigestHex: attrs.UserDigestHex,
-				SelectedPlane:       transferDisclosurePlaneRecipient,
-			})
-		}
-		if attrs.UserMode == types.UserDisclosureMode_USER_DISCLOSURE_MODE_PUBLIC.String() && attrs.UserPayloadHex != "" {
-			candidates = append(candidates, transferDisclosureEventData{
-				PayloadHex:          attrs.UserPayloadHex,
-				DisclosureDigestHex: attrs.UserDigestHex,
-				IsPlaintextPayload:  true,
-				SelectedPlane:       transferDisclosurePlanePublic,
-			})
-		}
-		if attrs.SelfViewPayloadHex != "" {
-			candidates = append(candidates, transferDisclosureEventData{
-				PayloadHex:          attrs.SelfViewPayloadHex,
-				DisclosureDigestHex: attrs.SelfViewDigestHex,
-				SelectedPlane:       transferDisclosurePlaneSelfView,
-			})
-		}
-		if attrs.AuditPayloadHex != "" {
-			candidates = append(candidates, transferDisclosureEventData{
-				PayloadHex:          attrs.AuditPayloadHex,
-				DisclosureDigestHex: attrs.AuditDigestHex,
-				SelectedPlane:       transferDisclosurePlaneAudit,
-			})
-		}
-		if len(candidates) > 0 {
-			return candidates, nil
-		}
-	case transferDisclosurePlanePublic:
-		if attrs.UserMode == types.UserDisclosureMode_USER_DISCLOSURE_MODE_PUBLIC.String() && attrs.UserPayloadHex != "" {
-			return []transferDisclosureEventData{{
-				PayloadHex:          attrs.UserPayloadHex,
-				DisclosureDigestHex: attrs.UserDigestHex,
-				IsPlaintextPayload:  true,
-				SelectedPlane:       transferDisclosurePlanePublic,
-			}}, nil
-		}
-	case transferDisclosurePlaneRecipient:
-		if attrs.UserMode == types.UserDisclosureMode_USER_DISCLOSURE_MODE_RECIPIENT_ENCRYPTED.String() && attrs.UserPayloadHex != "" {
-			return []transferDisclosureEventData{{
-				PayloadHex:          attrs.UserPayloadHex,
-				DisclosureDigestHex: attrs.UserDigestHex,
-				SelectedPlane:       transferDisclosurePlaneRecipient,
-			}}, nil
-		}
-	case transferDisclosurePlaneSelfView:
-		if attrs.SelfViewPayloadHex != "" {
-			return []transferDisclosureEventData{{
-				PayloadHex:          attrs.SelfViewPayloadHex,
-				DisclosureDigestHex: attrs.SelfViewDigestHex,
-				SelectedPlane:       transferDisclosurePlaneSelfView,
-			}}, nil
-		}
-	case transferDisclosurePlaneAudit:
-		if attrs.AuditPayloadHex != "" {
-			return []transferDisclosureEventData{{
-				PayloadHex:          attrs.AuditPayloadHex,
-				DisclosureDigestHex: attrs.AuditDigestHex,
-				SelectedPlane:       transferDisclosurePlaneAudit,
-			}}, nil
-		}
+	switch attrs.UserMode {
+	case types.UserDisclosureMode_USER_DISCLOSURE_MODE_RECIPIENT_ENCRYPTED.String():
+		add(transferDisclosurePlaneRecipient, attrs.UserPayloadHex, attrs.UserDigestHex)
+	case types.UserDisclosureMode_USER_DISCLOSURE_MODE_PUBLIC.String():
+		add(transferDisclosurePlanePublic, attrs.UserPayloadHex, attrs.UserDigestHex)
 	}
-
-	return nil, fmt.Errorf("no disclosure payload for plane %q was found in tx %X", plane, txRes.Hash)
+	add(transferDisclosurePlaneSelfView, attrs.SelfViewPayloadHex, attrs.SelfViewDigestHex)
+	add(transferDisclosurePlaneAudit, attrs.AuditPayloadHex, attrs.AuditDigestHex)
+	return candidates
 }
 
 func decodeAndVerifyTransferDisclosureInput(
@@ -418,48 +396,56 @@ func decodeAndVerifyTransferDisclosureInput(
 	candidates := input.Candidates
 	if len(candidates) == 0 {
 		candidates = []transferDisclosureEventData{{
-			PayloadHex:          input.PayloadHex,
-			DisclosureDigestHex: input.OnChainDigestHex,
-			IsPlaintextPayload:  input.IsPlaintextPayload,
-			SelectedPlane:       input.SelectedPlane,
+			PayloadHex:         input.PayloadHex,
+			IsPlaintextPayload: input.IsPlaintextPayload,
 		}}
 	}
 
-	var resolvedDisclosurePrivKeyHex string
-	var resolvedDisclosurePrivKey bool
+	var disclosureKey privacycrypto.SecretScalar
+	var disclosureKeyErr error
+	var triedDisclosureKey bool
 	var lastErr error
 	for _, candidate := range candidates {
 		candidateInput := *input
 		candidateInput.PayloadHex = candidate.PayloadHex
-		candidateInput.OnChainDigestHex = candidate.DisclosureDigestHex
 		candidateInput.IsPlaintextPayload = candidate.IsPlaintextPayload
-		candidateInput.SelectedPlane = candidate.SelectedPlane
 		candidateInput.Candidates = nil
+		candidateInput.MessageIndex = candidate.MessageIndex
+		candidateInput.EventIndex = candidate.EventIndex
+
+		if input.TxHash != "" {
+			digest, err := hex.DecodeString(candidate.DisclosureDigestHex)
+			if err != nil || privacyfield.ValidateCanonicalBytes32(digest) != nil {
+				lastErr = fmt.Errorf("a canonical on-chain disclosure digest is required")
+				continue
+			}
+		}
 
 		var payload *transferDisclosurePayload
 		var err error
 		if candidateInput.IsPlaintextPayload {
 			payload, err = decodePublicTransferDisclosurePayload(candidateInput.PayloadHex)
 		} else {
-			if !resolvedDisclosurePrivKey {
-				disclosurePrivKeyHex, err := cmd.Flags().GetString(flagTransferDisclosurePrivKey)
-				if err != nil {
-					return nil, nil, nil, err
-				}
-				resolvedDisclosurePrivKeyHex, err = resolveDisclosurePrivateKeyHexFromCmd(cmd, disclosurePrivKeyHex)
-				if err != nil {
-					return nil, nil, nil, err
-				}
-				resolvedDisclosurePrivKey = true
+			if !triedDisclosureKey {
+				disclosureKey, disclosureKeyErr = resolveDisclosurePrivateKeyFromCmd(cmd)
+				triedDisclosureKey = true
 			}
-			payload, err = decryptTransferDisclosureCipherText(candidateInput.PayloadHex, resolvedDisclosurePrivKeyHex)
+			if disclosureKeyErr != nil {
+				lastErr = disclosureKeyErr
+				continue
+			}
+			payload, err = privacydisclosure.DecryptPayloadHex(candidateInput.PayloadHex, disclosureKey)
 		}
 		if err != nil {
 			lastErr = err
 			continue
 		}
 
-		verification, err := verifyTransferDisclosurePayload(payload, candidateInput.OnChainDigestHex)
+		if input.TxHash != "" && !candidate.matchesOutput(payload) {
+			lastErr = fmt.Errorf("disclosure payload does not match the on-chain plane, output index, or commitment")
+			continue
+		}
+		verification, err := verifyTransferDisclosurePayload(payload, candidate.DisclosureDigestHex)
 		if err != nil {
 			lastErr = err
 			continue
@@ -477,54 +463,55 @@ func decodeAndVerifyTransferDisclosureInput(
 	return nil, nil, nil, fmt.Errorf("no disclosure payload candidates were available")
 }
 
-func extractTransferDisclosureEventAttrs(events []cmtabci.Event) (*transferDisclosureEventAttrs, error) {
-	for _, event := range events {
-		if event.Type != types.EventTypeShieldedTransfer {
-			continue
-		}
+func (candidate transferDisclosureEventData) matchesOutput(payload *transferDisclosurePayload) bool {
+	if payload.OutputIndex != candidate.OutputIndex || !strings.EqualFold(payload.CommitmentHex, candidate.CommitmentHex) {
+		return false
+	}
+	switch candidate.SelectedPlane {
+	case transferDisclosurePlanePublic, transferDisclosurePlaneRecipient:
+		return payload.Plane == transferDisclosurePayloadPlaneUser
+	case transferDisclosurePlaneSelfView:
+		return payload.Plane == transferDisclosurePayloadPlaneSelfView
+	case transferDisclosurePlaneAudit:
+		return payload.Plane == transferDisclosurePayloadPlaneAudit
+	default:
+		return false
+	}
+}
 
-		var attrs transferDisclosureEventAttrs
-		for _, attr := range event.Attributes {
-			key := string(attr.Key)
-			value := removeQuotes(string(attr.Value))
-
-			switch key {
-			case types.AttributeKeyUserDisclosureMode:
-				attrs.UserMode = value
-			case types.AttributeKeyUserDisclosureDigest:
-				attrs.UserDigestHex = value
-			case types.AttributeKeyUserDisclosurePayload:
-				attrs.UserPayloadHex = value
-			case types.AttributeKeyAuditDisclosureDigest:
-				attrs.AuditDigestHex = value
-			case types.AttributeKeyAuditDisclosurePayload:
-				attrs.AuditPayloadHex = value
-			case types.AttributeKeySelfViewDisclosureDigest:
-				attrs.SelfViewDigestHex = value
-			case types.AttributeKeySelfViewDisclosurePayload:
-				attrs.SelfViewPayloadHex = value
+func extractTransferDisclosureEventAttrs(event cmtabci.Event) transferDisclosureEventAttrs {
+	var attrs transferDisclosureEventAttrs
+	for _, attr := range event.Attributes {
+		value := removeQuotes(attr.Value)
+		switch attr.Key {
+		case types.AttributeKeyUserDisclosureMode:
+			attrs.UserMode = value
+		case types.AttributeKeyUserDisclosureDigest:
+			attrs.UserDigestHex = value
+		case types.AttributeKeyUserDisclosurePayload:
+			attrs.UserPayloadHex = value
+		case types.AttributeKeyAuditDisclosureDigest:
+			attrs.AuditDigestHex = value
+		case types.AttributeKeyAuditDisclosurePayload:
+			attrs.AuditPayloadHex = value
+		case types.AttributeKeySelfViewDisclosureDigest:
+			attrs.SelfViewDigestHex = value
+		case types.AttributeKeySelfViewDisclosurePayload:
+			attrs.SelfViewPayloadHex = value
+		case types.AttributeKeyCommitment1:
+			attrs.CommitmentHex = value
+		case "msg_index":
+			if index, err := strconv.ParseUint(value, 10, 32); err == nil {
+				messageIndex := uint32(index)
+				attrs.MessageIndex = &messageIndex
 			}
 		}
-
-		if attrs.UserPayloadHex != "" || attrs.AuditPayloadHex != "" || attrs.SelfViewPayloadHex != "" {
-			return &attrs, nil
-		}
 	}
-
-	return nil, fmt.Errorf("no shielded_transfer event with a disclosure payload was found")
+	return attrs
 }
 
 func decodePublicTransferDisclosurePayload(payloadHex string) (*transferDisclosurePayload, error) {
 	return privacydisclosure.DecodePublicPayloadHex(payloadHex)
-}
-
-func decryptTransferDisclosureCipherText(cipherTextHex string, disclosurePrivKeyHex string) (*transferDisclosurePayload, error) {
-	disclosureScalar, err := decodeDisclosurePrivateKeyHex(disclosurePrivKeyHex)
-	if err != nil {
-		return nil, err
-	}
-
-	return privacydisclosure.DecryptPayloadHex(cipherTextHex, disclosureScalar)
 }
 
 func verifyTransferDisclosurePayload(payload *transferDisclosurePayload, onChainDigestHex string) (*transferDisclosureVerificationReport, error) {
@@ -547,6 +534,8 @@ func buildTransferDisclosureReport(
 	return &transferDisclosureReport{
 		Source:       disclosureReportSource(payload, input),
 		TxHash:       input.TxHash,
+		MessageIndex: input.MessageIndex,
+		EventIndex:   input.EventIndex,
 		Verification: *verification,
 		Summary: transferDisclosureSummaryReport{
 			Plane:               disclosureReportPlane(payload),

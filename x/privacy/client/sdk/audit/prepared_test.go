@@ -2,6 +2,7 @@ package audit
 
 import (
 	"bytes"
+	"sync"
 	"testing"
 	"time"
 
@@ -9,6 +10,8 @@ import (
 	"github.com/DELIGHT-LABS/clairveil/x/privacy/crypto/auditfield"
 	privacytypes "github.com/DELIGHT-LABS/clairveil/x/privacy/types"
 	privacyv2 "github.com/DELIGHT-LABS/clairveil/x/privacy/types/v2"
+	"github.com/consensys/gnark-crypto/ecc"
+	"github.com/consensys/gnark/backend/groth16"
 	"github.com/stretchr/testify/require"
 )
 
@@ -39,13 +42,43 @@ func TestPreparedDepositBindsSnapshotAndClearsOnArtifactChange(t *testing.T) {
 	require.NotEqual(t, [32]byte{}, r)
 	clear(r[:])
 
-	cache := NewPreparedCache()
+	var cache PreparedCache
 	require.NoError(t, cache.Put("deposit", prepared))
-	_, ok := cache.Take("deposit", prepared.Snapshot(), time.Now())
+	require.NoError(t, cache.Put("deposit", prepared))
+	require.ErrorContains(t, cache.Put("other", prepared), "already belongs")
+	require.ErrorContains(t, NewPreparedCache().Put("other", prepared), "already belongs")
+	borrowed, ok := cache.Take("deposit", prepared.Snapshot(), time.Now())
 	require.True(t, ok)
+	require.Same(t, prepared, borrowed)
+	var proof bytes.Buffer
+	_, err = groth16.NewProof(ecc.BN254).WriteTo(&proof)
+	require.NoError(t, err)
+	_, err = borrowed.BuildMessage(proof.Bytes())
+	require.NoError(t, err)
+	_, _, err = borrowed.CircuitBinding()
+	require.NoError(t, err)
+
 	changed := prepared.Snapshot()
 	changed.ArtifactHash[0] ^= 1
+	start := make(chan struct{})
+	var readers sync.WaitGroup
+	readers.Go(func() {
+		<-start
+		for range 8 {
+			borrowed.PublicInputs()
+			borrowed.CipherRoot()
+			borrowed.OutputEffects()
+			_, _, _ = borrowed.CircuitBinding()
+			_, _ = borrowed.BuildMessage(proof.Bytes())
+		}
+	})
+	close(start)
 	cache.Invalidate(changed)
+	readers.Wait()
+	_, err = borrowed.BuildMessage(proof.Bytes())
+	require.ErrorContains(t, err, "cleared")
+	_, _, err = borrowed.CircuitBinding()
+	require.ErrorContains(t, err, "cleared")
 	_, ok = cache.Take("deposit", changed, time.Now())
 	require.False(t, ok)
 	_, err = prepared.EnvelopeBytes()
@@ -93,4 +126,11 @@ func TestAuditCoinAllowsZeroOnlyForDeposit(t *testing.T) {
 		_, err := parseAuditCoin(value, auditfield.KindDeposit)
 		require.Error(t, err, value)
 	}
+}
+
+func TestPreparedVerifyProofRejectsNilReceiver(t *testing.T) {
+	var prepared *Prepared
+	err := prepared.VerifyProof(nil, nil, nil)
+	require.Error(t, err)
+	require.Equal(t, prepared.VerifyProofForArtifact(nil, nil, [32]byte{}, nil), err)
 }

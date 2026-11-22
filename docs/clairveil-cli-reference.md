@@ -315,12 +315,12 @@ Main flags:
 | `--tx-hash` | Find disclosure payload from tx events |
 | `--disclosure-plane` | `auto`, `public`, `recipient`, `self-view`, `audit` |
 | `--from` | Account used to derive a disclosure private key from keyring |
-| `--disclosure-privkey` | Explicit disclosure private key scalar hex |
+| `--disclosure-privkey-stdin` | Read a 64-character hex disclosure private key from a private input stream |
 | `--report` | Print source, verification, summary, and payload as one JSON document |
 
-`auto` tries candidate disclosure payloads from the tx event and selects the plane that decrypts and verifies with the current disclosure key.
+`auto` tries disclosure candidates from transfers in the transaction and returns the first one that decrypts and verifies. Derive the key from the keyring with `--from` or supply it through stdin using a protected file or pipe.
 
-If `verification.verified=true` is not present, the payload must not be shown to users as factual.
+A `--tx-hash` lookup requires a matching disclosure digest in a successful transaction. Direct ciphertext input performs local verification and reports `verification.on_chain_disclosure_digest_used=false`. Transaction reports include the message and event indices when available. A successful verification report has `verification.verified=true`.
 
 ## 7. Withdraw
 

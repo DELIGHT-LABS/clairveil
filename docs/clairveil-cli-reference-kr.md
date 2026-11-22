@@ -313,12 +313,12 @@ clairveild tx privacy decode-transfer-disclosure \
 | `--tx-hash`            | event에서 disclosure payload를 찾아옴               |
 | `--disclosure-plane`   | `auto`, `public`, `recipient`, `self-view`, `audit` |
 | `--from`               | disclosure private key를 keyring에서 파생할 account |
-| `--disclosure-privkey` | explicit disclosure private key scalar hex          |
+| `--disclosure-privkey-stdin` | 보호된 stdin으로 64자리 hex 공개용 개인키를 전달함 |
 | `--report`             | verification, summary, payload를 한 JSON으로 출력   |
 
-`auto`는 tx event에 있는 후보 disclosure payload를 순서대로 시도하고, 현재 disclosure key로 복호화와 검증에 성공한 plane을 선택합니다.
+`auto`는 거래 내 전송의 공개자료 후보를 순서대로 시도하고 복호화와 검증에 처음 성공한 자료를 반환합니다. 키는 `--from`의 키링 계정에서 파생하거나 보호된 파일 또는 파이프로 stdin에 전달합니다.
 
-`verification.verified=true`가 아니면 payload를 사용자에게 사실처럼 보여주면 안 됩니다.
+`--tx-hash` 조회는 성공한 거래의 공개 다이제스트와 일치해야 합니다. 암호문을 직접 전달하면 로컬 검증 결과가 출력되며 보고서의 `verification.on_chain_disclosure_digest_used`는 `false`입니다. 거래 보고서는 확인할 수 있는 메시지와 이벤트 인덱스를 포함합니다. 검증에 성공한 보고서는 `verification.verified=true`를 표시합니다.
 
 ## 7. Withdraw
 

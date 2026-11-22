@@ -50,6 +50,10 @@ func PrepareAuditV2Transfer(
 	if sign == nil {
 		return nil, nil, fmt.Errorf("audit transfer owner signer is required")
 	}
+	userKey, userTarget, err := resolveDisclosureTarget(disclosure.UserDisclosureTargetPubKey, disclosure.UserDisclosureTargetPubKeyBz)
+	if err != nil {
+		return nil, nil, fmt.Errorf("user disclosure: %w", err)
+	}
 	normal, err := PrepareJoinSplitTransfer(ctx, merklePaths, input)
 	if err != nil {
 		return nil, nil, err
@@ -62,7 +66,7 @@ func PrepareAuditV2Transfer(
 		OutputCommitment: normal.OutputCommitments[0], TransferDenom: denom, FromNote: normal.FromNote, RecipientNote: normal.RecipientNote,
 		UserDisclosureBlinding: userBlinding, FullDisclosureBlinding: fullBlinding,
 	}
-	user, err := BuildUserDisclosureData(disclosureInput, disclosure.UserPrivacyPolicy, disclosure.UserDisclosureMode, disclosure.UserDisclosureTargetPubKey)
+	user, err := BuildUserDisclosureData(disclosureInput, disclosure.UserPrivacyPolicy, disclosure.UserDisclosureMode, userKey)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -84,7 +88,7 @@ func PrepareAuditV2Transfer(
 	outputs := []*privacyv2.OutputEffect{
 		{Commitment: bytes.Clone(normal.OutputCommitments[0]), Ciphertext: bytes.Clone(ciphertexts[0]), ViewTag: bytes.Clone(viewTags[0]),
 			UserPrivacyPolicy: disclosure.UserPrivacyPolicy, UserDisclosureMode: uint32(disclosure.UserDisclosureMode),
-			UserDisclosureDigest: digestBytes(user), UserDisclosureTargetPubkey: encodedDisclosureTargetBytes(disclosure.UserDisclosureTargetPubKey, disclosure.UserDisclosureTargetPubKeyBz),
+			UserDisclosureDigest: digestBytes(user), UserDisclosureTargetPubkey: userTarget,
 			UserDisclosurePayload: cipherTextBytes(user), SelfFullDisclosureDigest: bytes.Clone(fullDigest), SelfViewDisclosurePayload: cipherTextBytes(selfView)},
 		{Commitment: bytes.Clone(normal.OutputCommitments[1]), Ciphertext: bytes.Clone(ciphertexts[1]), ViewTag: bytes.Clone(viewTags[1])},
 	}

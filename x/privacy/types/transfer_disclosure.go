@@ -67,8 +67,8 @@ func ComputeTransferDisclosureDigestBytes(
 	selectedToViewY := big.NewInt(0)
 
 	if policy&TransferPrivacyPolicyDiscloseAmount != 0 {
-		if amount == nil {
-			return nil, fmt.Errorf("amount is required for amount disclosure")
+		if err := ValidateShieldedAmount("disclosed amount", amount); err != nil {
+			return nil, err
 		}
 		selectedAmount = new(big.Int).Set(amount)
 	}
@@ -164,8 +164,11 @@ func ComputeFullTransferDisclosureDigestBytes(
 	if err := validateFieldElementBytesStrict("audit disclosure commitment", commitment); err != nil {
 		return nil, err
 	}
-	if amount == nil || assetID == nil {
-		return nil, fmt.Errorf("audit disclosure requires amount and asset id")
+	if err := ValidateShieldedAmount("full disclosure amount", amount); err != nil {
+		return nil, err
+	}
+	if assetID == nil {
+		return nil, fmt.Errorf("audit disclosure requires asset id")
 	}
 	if fromSpendPubKeyX == nil || fromSpendPubKeyY == nil || fromViewPubKeyX == nil || fromViewPubKeyY == nil {
 		return nil, fmt.Errorf("audit disclosure requires the full sender shielded address")

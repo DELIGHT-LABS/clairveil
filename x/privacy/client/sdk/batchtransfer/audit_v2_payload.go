@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/DELIGHT-LABS/clairveil/internal/inputlimit"
+	"github.com/DELIGHT-LABS/clairveil/internal/strictjson"
 	privacyfield "github.com/DELIGHT-LABS/clairveil/x/privacy/client/sdk/field"
 	privacycrypto "github.com/DELIGHT-LABS/clairveil/x/privacy/crypto"
 	privacytypes "github.com/DELIGHT-LABS/clairveil/x/privacy/types"
@@ -185,6 +186,7 @@ func ValidatePreparedAuditV2BatchTransferPayloadAt(p *PreparedAuditV2BatchTransf
 	if len(p.Effects) != len(p.Outputs) || privacyfield.ValidateCanonicalBytes32(p.Root) != nil || p.AssetID == nil || p.AssetID.Sign() <= 0 {
 		return fmt.Errorf("invalid prepared v2 batch payload shape")
 	}
+	inputRandomness := make([]privacycrypto.FieldValue, len(p.Inputs))
 	for i, in := range p.Inputs {
 		if err := in.Note.ValidateV1(); err != nil {
 			return fmt.Errorf("input %d: %w", i, err)
@@ -192,6 +194,10 @@ func ValidatePreparedAuditV2BatchTransferPayloadAt(p *PreparedAuditV2BatchTransf
 		if len(in.MerklePath) != 32 || len(in.MerklePathHelper) != 32 || len(in.Nullifier) != 32 {
 			return fmt.Errorf("input %d path or nullifier malformed", i)
 		}
+		inputRandomness[i] = in.Note.Randomness
+	}
+	if err := validatePreparedBatchTransferSecretReuse(inputRandomness, p.Outputs); err != nil {
+		return err
 	}
 	for i, out := range p.Outputs {
 		if err := out.Note.ValidateV1(); err != nil {
@@ -230,17 +236,15 @@ func ReadPreparedAuditV2BatchTransferPayload(path string) (*PreparedAuditV2Batch
 	if err != nil {
 		return nil, err
 	}
-	var header struct {
-		Version string `json:"version"`
-	}
-	if err := json.Unmarshal(bz, &header); err != nil {
+	version, err := readAuditV2BatchFileVersion(bz)
+	if err != nil {
 		return nil, fmt.Errorf("invalid prepared v2 batch payload JSON: %w", err)
 	}
-	if header.Version != PreparedAuditV2BatchTransferPayloadVersion {
-		return nil, fmt.Errorf("unsupported prepared batch payload version %q; regenerate with prepare-batch-transfer", header.Version)
+	if version != PreparedAuditV2BatchTransferPayloadVersion {
+		return nil, fmt.Errorf("unsupported prepared batch payload version %q; regenerate with prepare-batch-transfer", version)
 	}
 	var p PreparedAuditV2BatchTransferPayload
-	if err := decodeStrictBatchJSON(bz, &p); err != nil {
+	if err := strictjson.Decode(bz, &p); err != nil {
 		return nil, err
 	}
 	return &p, nil
@@ -257,18 +261,31 @@ func ReadPreparedAuditV2BatchTransferProof(path string) (*PreparedAuditV2BatchTr
 	if err != nil {
 		return nil, err
 	}
-	var header struct {
-		Version string `json:"version"`
-	}
-	if err := json.Unmarshal(bz, &header); err != nil {
+	version, err := readAuditV2BatchFileVersion(bz)
+	if err != nil {
 		return nil, fmt.Errorf("invalid prepared v2 batch proof JSON: %w", err)
 	}
-	if header.Version != PreparedAuditV2BatchTransferProofVersion {
-		return nil, fmt.Errorf("unsupported prepared batch proof version %q; prove again", header.Version)
+	if version != PreparedAuditV2BatchTransferProofVersion {
+		return nil, fmt.Errorf("unsupported prepared batch proof version %q; prove again", version)
 	}
 	var p PreparedAuditV2BatchTransferProof
-	if err := decodeStrictBatchJSON(bz, &p); err != nil {
+	if err := strictjson.Decode(bz, &p); err != nil {
 		return nil, err
 	}
 	return &p, nil
+}
+
+// Probe the version under the same framing limits so retired files still
+// receive a version diagnostic before checking the current field layout.
+func readAuditV2BatchFileVersion(data []byte) (string, error) {
+	var fields map[string]json.RawMessage
+	if err := strictjson.Decode(data, &fields); err != nil {
+		return "", err
+	}
+	if raw, ok := fields["version"]; ok {
+		var version string
+		err := json.Unmarshal(raw, &version)
+		return version, err
+	}
+	return "", nil
 }

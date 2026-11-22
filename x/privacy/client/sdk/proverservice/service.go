@@ -483,6 +483,10 @@ type referenceAuditFieldArtifactProvider struct {
 	registry *privacyzk.ArtifactRegistry
 }
 
+func (p referenceAuditFieldArtifactProvider) AuditFieldManifestHash() ([32]byte, error) {
+	return p.registry.AuditFieldManifestHash()
+}
+
 func (p referenceAuditFieldArtifactProvider) AuditFieldR1CS(circuitID privacyzk.CircuitID) (constraint.ConstraintSystem, error) {
 	if p.registry == nil {
 		return nil, fmt.Errorf("zk artifact registry is unavailable")

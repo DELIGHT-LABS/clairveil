@@ -2,6 +2,7 @@ package provertransport
 
 import (
 	"bytes"
+	"context"
 	"encoding/binary"
 	"encoding/json"
 	"fmt"
@@ -10,8 +11,13 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"testing"
+	"time"
 
+	privacyaudit "github.com/DELIGHT-LABS/clairveil/x/privacy/client/sdk/audit"
+	privacycrypto "github.com/DELIGHT-LABS/clairveil/x/privacy/crypto"
 	"github.com/DELIGHT-LABS/clairveil/x/privacy/crypto/auditfield"
+	privacytypes "github.com/DELIGHT-LABS/clairveil/x/privacy/types"
+	privacyv2 "github.com/DELIGHT-LABS/clairveil/x/privacy/types/v2"
 	privacyzk "github.com/DELIGHT-LABS/clairveil/x/privacy/zk"
 	"github.com/consensys/gnark-crypto/ecc"
 	bn254fr "github.com/consensys/gnark-crypto/ecc/bn254/fr"
@@ -212,11 +218,17 @@ func (c *auditCountCircuit) Define(api frontend.API) error {
 }
 
 type auditCountArtifacts struct {
-	ccs       constraint.ConstraintSystem
-	keyCalled bool
+	ccs        constraint.ConstraintSystem
+	r1csCalled bool
+	keyCalled  bool
+}
+
+func (a *auditCountArtifacts) AuditFieldManifestHash() ([32]byte, error) {
+	return [32]byte(bytes.Repeat([]byte{1}, 32)), nil
 }
 
 func (a *auditCountArtifacts) AuditFieldR1CS(privacyzk.CircuitID) (constraint.ConstraintSystem, error) {
+	a.r1csCalled = true
 	return a.ccs, nil
 }
 func (a *auditCountArtifacts) AuditFieldProvingKey(privacyzk.CircuitID) (groth16.ProvingKey, error) {
@@ -285,4 +297,149 @@ func TestAuditFieldProofRequestJSONIsStrict(t *testing.T) {
 	require.Error(t, err)
 	_, err = DecodeAuditFieldProofResponseJSON([]byte(`{"version":"v1","unexpected":true}`))
 	require.Error(t, err)
+}
+
+func TestReferenceAuditFieldProverRejectsArtifactMismatchBeforeLoadingKeys(t *testing.T) {
+	request := auditWitnessRequestForTest(t, privacyzk.CircuitDepositAuditField)
+	request.ArtifactHash[0] ^= 1
+	artifacts := &auditCountArtifacts{}
+	runner := &auditCountRunner{}
+	response, err := (ReferenceAuditFieldProver{Artifacts: artifacts, Runner: runner}).ProveAuditField(request)
+	require.ErrorContains(t, err, "artifact identity mismatch")
+	require.Nil(t, response)
+	require.False(t, artifacts.r1csCalled)
+	require.False(t, artifacts.keyCalled)
+	require.False(t, runner.called)
+}
+
+func TestAuditFieldHTTPReportsArtifactMismatch(t *testing.T) {
+	request := auditWitnessRequestForTest(t, privacyzk.CircuitDepositAuditField)
+	request.ArtifactHash[0] ^= 1
+	payload, err := json.Marshal(request)
+	require.NoError(t, err)
+	artifacts := &auditCountArtifacts{}
+	runner := &auditCountRunner{}
+	handler := &HTTPHandler{AuditFieldProver: ReferenceAuditFieldProver{Artifacts: artifacts, Runner: runner}}
+	req := httptest.NewRequest(http.MethodPost, AuditFieldProofPath, bytes.NewReader(payload))
+	req.Header.Set("Content-Type", "application/json")
+	recorder := httptest.NewRecorder()
+	handler.ServeHTTP(recorder, req)
+	require.Equal(t, http.StatusBadRequest, recorder.Code)
+	require.Contains(t, recorder.Body.String(), "artifact identity mismatch")
+	require.False(t, artifacts.r1csCalled)
+	require.False(t, runner.called)
+}
+
+func TestProvePreparedAuditFieldClearsOnMissingInputs(t *testing.T) {
+	t.Run("missing prepared", func(t *testing.T) {
+		request := auditWitnessRequestForTest(t, privacyzk.CircuitDepositAuditField)
+		full, err := DecodeAuditFieldProofWitness(request)
+		require.NoError(t, err)
+		_, err = ProvePreparedAuditFieldAt(t.Context(), HTTPProverClient{}, nil, full, nil, nil, nil, nil)
+		require.ErrorContains(t, err, "prepared audit transaction is required")
+		for _, field := range full.Vector().(bn254fr.Vector) {
+			require.True(t, field.IsZero())
+		}
+	})
+	t.Run("missing witness", func(t *testing.T) {
+		prepared := auditPreparedForTest(t, time.Unix(100, 0))
+		_, err := ProvePreparedAuditFieldAt(t.Context(), HTTPProverClient{}, prepared, nil, nil, nil, nil, nil)
+		require.ErrorContains(t, err, "full witness")
+		_, err = prepared.ProverScalarBE32()
+		require.ErrorContains(t, err, "cleared")
+	})
+	t.Run("missing snapshot source", func(t *testing.T) {
+		prepared := auditPreparedForTest(t, time.Unix(100, 0))
+		request := auditWitnessRequestForTest(t, privacyzk.CircuitDepositAuditField)
+		full, err := DecodeAuditFieldProofWitness(request)
+		require.NoError(t, err)
+		_, err = ProvePreparedAuditFieldAt(t.Context(), HTTPProverClient{}, prepared, full, nil, nil, nil, nil)
+		require.ErrorContains(t, err, "snapshot source")
+		_, err = prepared.ProverScalarBE32()
+		require.ErrorContains(t, err, "cleared")
+		for _, field := range full.Vector().(bn254fr.Vector) {
+			require.True(t, field.IsZero())
+		}
+	})
+}
+
+type auditFieldProveFunc func(AuditFieldProofRequest) (*AuditFieldProofResponse, error)
+
+func (f auditFieldProveFunc) ProveAuditField(r AuditFieldProofRequest) (*AuditFieldProofResponse, error) {
+	return f(r)
+}
+
+func TestProvePreparedAuditFieldUsesInjectedExpiryClock(t *testing.T) {
+	expiry := time.Unix(100, 0)
+	for _, tc := range []struct {
+		name  string
+		after time.Time
+		want  string
+	}{
+		{"just before expiry reaches local proof verifier", expiry.Add(-time.Nanosecond), "requires registry and identity"},
+		{"at expiry stops before proof verification", expiry, "stale after proving"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			prepared := auditPreparedForTest(t, expiry)
+			snapshot := prepared.Snapshot()
+			wire := auditWitnessRequestForTest(t, privacyzk.CircuitDepositAuditField)
+			wire.ArtifactHash = snapshot.ArtifactHash[:]
+			wire.PublicInputs = fieldBytes(prepared.PublicInputs())
+			for i, field := range wire.PublicInputs {
+				copy(wire.Witness[12+i*32:], field)
+			}
+			full, err := DecodeAuditFieldProofWitness(wire)
+			require.NoError(t, err)
+			var proof bytes.Buffer
+			_, err = groth16.NewProof(ecc.BN254).WriteTo(&proof)
+			require.NoError(t, err)
+			handler := &HTTPHandler{AuditFieldProver: auditFieldProveFunc(func(r AuditFieldProofRequest) (*AuditFieldProofResponse, error) {
+				return NewAuditFieldProofResponse(r, snapshot.ArtifactHash, proof.Bytes())
+			})}
+			server := httptest.NewServer(handler)
+			defer server.Close()
+			snapshots := 0
+			_, err = ProvePreparedAuditFieldAt(t.Context(),
+				HTTPProverClient{BaseURL: server.URL, Client: server.Client()}, prepared, full,
+				func(context.Context) (privacyaudit.Snapshot, error) {
+					snapshots++
+					return snapshot, nil
+				}, nil, nil,
+				func() time.Time {
+					if snapshots == 1 {
+						return expiry.Add(-time.Nanosecond)
+					}
+					return tc.after
+				})
+			require.ErrorContains(t, err, tc.want)
+			require.Equal(t, 2, snapshots)
+		})
+	}
+}
+
+func auditPreparedForTest(t *testing.T, expiry time.Time) *privacyaudit.Prepared {
+	t.Helper()
+	seed := [32]byte{31: 7}
+	secret, err := privacycrypto.ImportAuditSecretKeyBE32(seed[:])
+	require.NoError(t, err)
+	key, err := privacycrypto.AuditKeyFromSecret(secret)
+	require.NoError(t, err)
+	assetBytes := privacytypes.ComputeAssetIDV1("uclair").FillBytes(make([]byte, 32))
+	asset, err := auditfield.ParseField32(assetBytes)
+	require.NoError(t, err)
+	size, err := privacytypes.EncryptedEnvelopeV1Size(privacytypes.EnvelopeDepositNoteV1)
+	require.NoError(t, err)
+	ciphertext, err := privacytypes.WrapEncryptedEnvelopeV1(privacytypes.EnvelopeDepositNoteV1, make([]byte, size-privacytypes.EncryptedEnvelopeV1HeaderSize))
+	require.NoError(t, err)
+	prepared, err := privacyaudit.Prepare(privacyaudit.PrepareInput{
+		Snapshot: privacyaudit.Snapshot{Network: [32]byte{1}, Epoch: 1, Key: key, ArtifactHash: [32]byte{2}},
+		Kind:     auditfield.KindDeposit, Creator: "clair1prepareddeposit", Amount: "7uclair",
+		ExpiresAtUnix: expiry.Unix(), Principal: bytes.Repeat([]byte{2}, 20), PublicAsset: assetBytes,
+		Outputs: []*privacyv2.OutputEffect{{Commitment: auditfield.Field32FromUint64(7).Bytes(), Ciphertext: ciphertext}},
+		Plaintext: []auditfield.Field32{asset, auditfield.Field32FromUint64(7), auditfield.Field32FromUint64(1),
+			auditfield.Field32FromUint64(2), auditfield.Field32FromUint64(3), auditfield.Field32FromUint64(4)},
+	})
+	require.NoError(t, err)
+	t.Cleanup(prepared.Clear)
+	return prepared
 }

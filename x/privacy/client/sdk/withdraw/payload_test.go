@@ -325,3 +325,11 @@ func TestPreparedWithdrawPayloadHashBindsUserIntentFields(t *testing.T) {
 		base.ExpiresAtUnix+60,
 	))
 }
+
+func TestPreparedWithdrawJSONRequiresCanonicalFieldNames(t *testing.T) {
+	_, err := DecodePreparedWithdrawPayloadJSON([]byte(`{"version":"v2","Amount":"7"}`))
+	require.ErrorContains(t, err, `unknown field "Amount"`)
+
+	_, err = DecodePreparedWithdrawProverPayloadJSON([]byte(`{"version":"v2","unknown":true}`))
+	require.ErrorContains(t, err, `unknown field "unknown"`)
+}

@@ -4,11 +4,9 @@ import (
 	"bytes"
 	"context"
 	"crypto/rand"
-	"crypto/sha256"
 	"fmt"
 	"net/http"
 	"os"
-	"path/filepath"
 	"strings"
 	"time"
 
@@ -103,11 +101,10 @@ func resolveAuditV2Runtime(cmd *cobra.Command, clientCtx client.Context) (*audit
 	if err != nil {
 		return nil, err
 	}
-	manifestBytes, err := os.ReadFile(filepath.Join(registry.ArtifactDir(), privacyzk.ArtifactManifestFile))
+	artifactHash, err := registry.AuditFieldManifestHash()
 	if err != nil {
 		return nil, err
 	}
-	artifactHash := sha256.Sum256(manifestBytes)
 	return &auditV2Runtime{
 		expiresAt: time.Now().Add(expiry).Unix(),
 		prover:    privacyprovertransport.HTTPProverClient{BaseURL: proverURL, Client: &http.Client{Timeout: timeout}, BearerToken: strings.TrimSpace(os.Getenv(privacyprovertransport.BearerTokenEnv))},

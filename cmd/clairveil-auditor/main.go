@@ -5,7 +5,6 @@
 package main
 
 import (
-	"bytes"
 	"context"
 	"encoding/hex"
 	"encoding/json"
@@ -28,6 +27,7 @@ import (
 	gnarklogger "github.com/consensys/gnark/logger"
 	"github.com/cosmos/cosmos-sdk/client"
 	"github.com/cosmos/gogoproto/proto"
+	"golang.org/x/sys/unix"
 )
 
 const maxAuditKeyringBytes = 1 << 20
@@ -153,7 +153,7 @@ func run(ctx context.Context, args []string) (*privacyaudit.ProvenanceReport, er
 	}
 	source := privacyaudit.CosmosTxSource{RPC: rpc, Decoder: codec.TxConfig.TxDecoder(), Cache: cache, Network: network, ChainID: *chainID, FromHeight: requestedFrom, ToHeight: requestedTo}
 	collector := privacyaudit.Collector{Network: network, Keys: queryKeyHistory{query: query, network: network, initialHeight: configuration.InitialHeight}}
-	rows, err := collector.Collect(ctx, source, 0)
+	collection, err := collector.CollectCosmos(ctx, source)
 	if err != nil {
 		state, loadErr := cache.Load(privacyaudit.CosmosCacheIdentity{Network: network, ChainID: *chainID, FromHeight: requestedFrom, ToHeight: requestedTo})
 		if loadErr != nil {
@@ -163,13 +163,9 @@ func run(ctx context.Context, args []string) (*privacyaudit.ProvenanceReport, er
 		report := privacyaudit.IncompleteProvenanceReport(state, errors.As(err, &provenanceFailure), err)
 		return &report, fmt.Errorf("collect original successful transactions: %w", err)
 	}
-	state, err := cache.Load(privacyaudit.CosmosCacheIdentity{Network: network, ChainID: *chainID, FromHeight: requestedFrom, ToHeight: requestedTo})
-	if err != nil {
-		return nil, err
-	}
 	secrets, err := readKeyring(*keyringPath)
 	if err != nil {
-		report := privacyaudit.IncompleteProvenanceReport(state, true, err)
+		report := collection.IncompleteReport(err)
 		return &report, fmt.Errorf("read audit keyring: %w", err)
 	}
 	verifier := privacyaudit.HistoricalRegistryVerifier{Resolve: func(_ context.Context, height uint64) (*privacyzk.ArtifactRegistry, *privacytypes.CircuitSetIdentity, error) {
@@ -178,7 +174,7 @@ func run(ctx context.Context, args []string) (*privacyaudit.ProvenanceReport, er
 		}
 		return registry, localIdentity, nil
 	}}
-	report, reportErr := privacyaudit.BuildProvenanceReport(ctx, state, network, rows, verifier, secrets)
+	report, reportErr := privacyaudit.BuildProvenanceReport(ctx, collection, verifier, secrets)
 	return &report, reportErr
 }
 
@@ -204,21 +200,30 @@ func resolveRequestedRange(cache *privacyaudit.CosmosFileCache, network [32]byte
 }
 
 func readKeyring(path string) (secretHistory, error) {
-	info, err := os.Lstat(path)
+	f, err := os.OpenFile(path, os.O_RDONLY|unix.O_NOFOLLOW|unix.O_NONBLOCK, 0)
 	if err != nil {
-		return nil, err
+		return nil, fmt.Errorf("open audit keyring: %w", err)
 	}
-	if !info.Mode().IsRegular() || info.Mode().Perm() != 0o600 || info.Size() <= 0 || info.Size() > maxAuditKeyringBytes {
-		return nil, fmt.Errorf("audit keyring must be a non-empty bounded 0600 regular file")
+	defer f.Close()
+
+	var info unix.Stat_t
+	if err := unix.Fstat(int(f.Fd()), &info); err != nil {
+		return nil, fmt.Errorf("stat audit keyring: %w", err)
 	}
-	raw, err := os.ReadFile(path)
-	if err != nil {
+	if info.Uid != uint32(os.Geteuid()) || info.Mode != unix.S_IFREG|0o600 || info.Size <= 0 || info.Size > maxAuditKeyringBytes {
+		return nil, fmt.Errorf("audit keyring must be a non-empty bounded owner-owned 0600 regular file")
+	}
+
+	raw := make([]byte, int(info.Size)+1)
+	defer clear(raw)
+	n, err := io.ReadFull(f, raw)
+	if err != nil && err != io.ErrUnexpectedEOF && err != io.EOF {
 		return nil, fmt.Errorf("read audit keyring: %w", err)
 	}
-	if len(raw) > maxAuditKeyringBytes {
-		return nil, fmt.Errorf("read audit keyring: file grew beyond size bound")
+	if n != int(info.Size) {
+		return nil, fmt.Errorf("read audit keyring: file size changed while reading")
 	}
-	defer clear(raw)
+	raw = raw[:n]
 	var file keyringFile
 	if err := strictjson.Decode(raw, &file); err != nil {
 		return nil, fmt.Errorf("decode audit keyring: %w", err)
@@ -258,9 +263,11 @@ func decodeHex32(raw string) ([32]byte, error) {
 	if len(raw) != 64 {
 		return value, fmt.Errorf("value must be exactly 32 lowercase hex bytes")
 	}
-	count, err := hex.Decode(value[:], []byte(raw))
-	if err != nil || count != len(value) || !bytes.Equal([]byte(hex.EncodeToString(value[:])), []byte(raw)) {
-		return [32]byte{}, fmt.Errorf("value must be exactly 32 lowercase hex bytes")
+	for _, digit := range raw {
+		if !('0' <= digit && digit <= '9' || 'a' <= digit && digit <= 'f') {
+			return value, fmt.Errorf("value must be exactly 32 lowercase hex bytes")
+		}
 	}
+	_, _ = hex.Decode(value[:], []byte(raw))
 	return value, nil
 }

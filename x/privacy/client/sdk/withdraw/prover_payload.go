@@ -7,7 +7,6 @@ import (
 	"encoding/json"
 	"fmt"
 	"math/big"
-	"os"
 	"strconv"
 	"strings"
 	"time"
@@ -15,7 +14,9 @@ import (
 	crypto_tedwards "github.com/consensys/gnark-crypto/ecc/bn254/twistededwards"
 	sdk "github.com/cosmos/cosmos-sdk/types"
 
+	"github.com/DELIGHT-LABS/clairveil/internal/inputlimit"
 	privatefile "github.com/DELIGHT-LABS/clairveil/internal/privatefile"
+	"github.com/DELIGHT-LABS/clairveil/internal/strictjson"
 	"github.com/DELIGHT-LABS/clairveil/x/privacy/circuit"
 	privacyfield "github.com/DELIGHT-LABS/clairveil/x/privacy/client/sdk/field"
 	privacyscan "github.com/DELIGHT-LABS/clairveil/x/privacy/client/sdk/scan"
@@ -256,14 +257,14 @@ func ValidatePreparedWithdrawProverPayloadMetadata(payload PreparedWithdrawProve
 
 func DecodePreparedWithdrawProverPayloadJSON(payloadBytes []byte) (*PreparedWithdrawProverPayload, error) {
 	var payload PreparedWithdrawProverPayload
-	if err := json.Unmarshal(payloadBytes, &payload); err != nil {
+	if err := strictjson.Decode(payloadBytes, &payload); err != nil {
 		return nil, fmt.Errorf("invalid withdraw prover payload JSON: %w", err)
 	}
 	return &payload, nil
 }
 
 func ReadPreparedWithdrawProverPayloadFile(path string) (*PreparedWithdrawProverPayload, error) {
-	payloadBytes, err := os.ReadFile(path)
+	payloadBytes, err := inputlimit.ReadFile(path, inputlimit.RequestBytes)
 	if err != nil {
 		return nil, err
 	}
@@ -321,14 +322,14 @@ func ValidatePreparedWithdrawProof(payload PreparedWithdrawProverPayload, proof 
 
 func DecodePreparedWithdrawProofJSON(payloadBytes []byte) (*PreparedWithdrawProof, error) {
 	var proof PreparedWithdrawProof
-	if err := json.Unmarshal(payloadBytes, &proof); err != nil {
+	if err := strictjson.Decode(payloadBytes, &proof); err != nil {
 		return nil, fmt.Errorf("invalid withdraw proof JSON: %w", err)
 	}
 	return &proof, nil
 }
 
 func ReadPreparedWithdrawProofFile(path string) (*PreparedWithdrawProof, error) {
-	proofBytes, err := os.ReadFile(path)
+	proofBytes, err := inputlimit.ReadFile(path, inputlimit.ResponseBytes)
 	if err != nil {
 		return nil, err
 	}

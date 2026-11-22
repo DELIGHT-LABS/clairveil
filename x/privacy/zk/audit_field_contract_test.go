@@ -107,3 +107,34 @@ func TestT13AuditFieldManifestContract(t *testing.T) {
 		t.Fatal("active registry accepts inactive set")
 	}
 }
+
+func TestValidateAuditFieldIdentity(t *testing.T) {
+	if err := ValidateAuditFieldIdentity(auditManifestFixture(t).CircuitSetIdentity); err != nil {
+		t.Fatal(err)
+	}
+	if ValidateAuditFieldIdentity(nil) == nil {
+		t.Fatal("nil identity accepted")
+	}
+	for name, mutate := range map[string]func(*privacytypes.CircuitSetIdentity){
+		"version": func(id *privacytypes.CircuitSetIdentity) { id.SchemaVersion = "invalid" },
+		"curve":   func(id *privacytypes.CircuitSetIdentity) { id.Curve = "invalid" },
+		"order": func(id *privacytypes.CircuitSetIdentity) {
+			id.Circuits[0], id.Circuits[1] = id.Circuits[1], id.Circuits[0]
+		},
+		"missing": func(id *privacytypes.CircuitSetIdentity) { id.Circuits = id.Circuits[:3] },
+		"VK digest": func(id *privacytypes.CircuitSetIdentity) {
+			id.Circuits[0].VerifyingKeySha256 = strings.Repeat("AB", 32)
+		},
+		"PI23 digest": func(id *privacytypes.CircuitSetIdentity) {
+			id.Circuits[0].PublicInputSchemaSha256 = id.Circuits[1].PublicInputSchemaSha256
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			id := auditManifestFixture(t).CircuitSetIdentity
+			mutate(id)
+			if ValidateAuditFieldIdentity(id) == nil {
+				t.Fatal("invalid identity accepted")
+			}
+		})
+	}
+}

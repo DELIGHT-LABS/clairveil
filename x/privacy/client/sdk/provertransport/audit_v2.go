@@ -4,10 +4,12 @@ import (
 	"bytes"
 	"context"
 	"encoding/binary"
+	"errors"
 	"fmt"
 	"io"
 	"time"
 
+	"github.com/DELIGHT-LABS/clairveil/internal/strictjson"
 	privacycircuit "github.com/DELIGHT-LABS/clairveil/x/privacy/circuit"
 	privacyaudit "github.com/DELIGHT-LABS/clairveil/x/privacy/client/sdk/audit"
 	"github.com/DELIGHT-LABS/clairveil/x/privacy/crypto/auditfield"
@@ -27,6 +29,8 @@ const (
 	AuditFieldProofRequestVersion  = "v1"
 	AuditFieldProofResponseVersion = "v1"
 )
+
+var errAuditFieldArtifactMismatch = errors.New("audit-field proof request artifact identity mismatch")
 
 // AuditFieldProofRequest is intentionally an explicit trusted-prover boundary.
 // Witness is a complete gnark witness and can contain r plus transaction
@@ -55,6 +59,8 @@ type AuditFieldProofResponse struct {
 }
 
 type AuditFieldArtifactProvider interface {
+	// AuditFieldManifestHash identifies the pinned manifest for the supplied R1CS and proving keys.
+	AuditFieldManifestHash() ([32]byte, error)
 	AuditFieldR1CS(privacyzk.CircuitID) (constraint.ConstraintSystem, error)
 	AuditFieldProvingKey(privacyzk.CircuitID) (groth16.ProvingKey, error)
 }
@@ -71,6 +77,13 @@ type ReferenceAuditFieldProver struct {
 func (p ReferenceAuditFieldProver) ProveAuditField(request AuditFieldProofRequest) (*AuditFieldProofResponse, error) {
 	if p.Artifacts == nil || p.Runner == nil {
 		return nil, fmt.Errorf("audit-field prover dependencies are required")
+	}
+	artifactHash, err := p.Artifacts.AuditFieldManifestHash()
+	if err != nil {
+		return nil, err
+	}
+	if artifactHash == ([32]byte{}) || !bytes.Equal(request.ArtifactHash, artifactHash[:]) {
+		return nil, errAuditFieldArtifactMismatch
 	}
 	full, err := DecodeAuditFieldProofWitness(request)
 	if err != nil {
@@ -102,7 +115,7 @@ func (p ReferenceAuditFieldProver) ProveAuditField(request AuditFieldProofReques
 	if _, err := proof.WriteTo(&encoded); err != nil {
 		return nil, err
 	}
-	return NewAuditFieldProofResponse(request, encoded.Bytes())
+	return newAuditFieldProofResponse(request, artifactHash, encoded.Bytes())
 }
 
 func NewAuditFieldProofRequest(prepared *privacyaudit.Prepared, full witness.Witness) (*AuditFieldProofRequest, error) {
@@ -197,10 +210,18 @@ func ValidateAuditFieldProofRequest(request AuditFieldProofRequest) error {
 	return err
 }
 
-func NewAuditFieldProofResponse(request AuditFieldProofRequest, proof []byte) (*AuditFieldProofResponse, error) {
+// NewAuditFieldProofResponse binds the proof to the prover's local manifest.
+func NewAuditFieldProofResponse(request AuditFieldProofRequest, artifactHash [32]byte, proof []byte) (*AuditFieldProofResponse, error) {
 	if err := ValidateAuditFieldProofRequest(request); err != nil {
 		return nil, err
 	}
+	if !bytes.Equal(request.ArtifactHash, artifactHash[:]) {
+		return nil, errAuditFieldArtifactMismatch
+	}
+	return newAuditFieldProofResponse(request, artifactHash, proof)
+}
+
+func newAuditFieldProofResponse(request AuditFieldProofRequest, artifactHash [32]byte, proof []byte) (*AuditFieldProofResponse, error) {
 	if err := privacyzk.ValidateCanonicalProofBN254(proof); err != nil {
 		return nil, err
 	}
@@ -208,7 +229,7 @@ func NewAuditFieldProofResponse(request AuditFieldProofRequest, proof []byte) (*
 		Version:      AuditFieldProofResponseVersion,
 		CircuitSetID: request.CircuitSetID,
 		CircuitID:    request.CircuitID,
-		ArtifactHash: bytes.Clone(request.ArtifactHash),
+		ArtifactHash: bytes.Clone(artifactHash[:]),
 		PublicInputs: cloneByteSlices(request.PublicInputs),
 		Proof:        bytes.Clone(proof),
 	}, nil
@@ -251,22 +272,26 @@ func ValidateAuditFieldProofResponse(prepared *privacyaudit.Prepared, registry *
 	return prepared.VerifyProofForArtifact(registry, identity, snapshot.ArtifactHash, response.Proof)
 }
 
-// ProvePreparedAuditField completes the only supported remote v2 flow:
-// immutable preparation -> explicitly trusted proverd -> local VK/PI23
-// verification -> v2 message. It always clears r and the witness boundary
-// after the attempt. A byte-identical retransmission uses the resulting
-// message bytes; it never reuses a prepared object for a second proving run.
 // AuditSnapshotSource obtains a fresh, independently authenticated v2
 // namespace. It is invoked immediately before prove and again after the
 // response, so activation, artifact replacement, and expiry cannot race a
 // prepared r/nonce into message construction.
 type AuditSnapshotSource func(context.Context) (privacyaudit.Snapshot, error)
 
+// ProvePreparedAuditField completes the only supported remote v2 flow:
+// immutable preparation -> explicitly trusted proverd -> local VK/PI23
+// verification -> v2 message. It always clears r and the witness boundary
+// after the attempt. A byte-identical retransmission uses the resulting
+// message bytes; it never reuses a prepared object for a second proving run.
 func ProvePreparedAuditField(ctx context.Context, client HTTPProverClient, prepared *privacyaudit.Prepared, full witness.Witness, snapshots AuditSnapshotSource, registry *privacyzk.ArtifactRegistry, identity *privacytypes.CircuitSetIdentity) (sdk.Msg, error) {
 	return ProvePreparedAuditFieldAt(ctx, client, prepared, full, snapshots, registry, identity, time.Now)
 }
 
+// ProvePreparedAuditFieldAt uses now for the pre- and post-prove expiry checks.
+// It clears each supplied prepared object and witness on every return.
 func ProvePreparedAuditFieldAt(ctx context.Context, client HTTPProverClient, prepared *privacyaudit.Prepared, full witness.Witness, snapshots AuditSnapshotSource, registry *privacyzk.ArtifactRegistry, identity *privacytypes.CircuitSetIdentity, now func() time.Time) (sdk.Msg, error) {
+	defer prepared.Clear()
+	defer clearAuditWitness(full)
 	if prepared == nil {
 		return nil, fmt.Errorf("prepared audit transaction is required")
 	}
@@ -276,8 +301,6 @@ func ProvePreparedAuditFieldAt(ctx context.Context, client HTTPProverClient, pre
 	if now == nil {
 		now = time.Now
 	}
-	defer prepared.Clear()
-	defer clearAuditWitness(full)
 	current, err := snapshots(ctx)
 	if err != nil {
 		return nil, err
@@ -301,7 +324,7 @@ func ProvePreparedAuditFieldAt(ctx context.Context, client HTTPProverClient, pre
 	if !prepared.ValidFor(current, now()) {
 		return nil, fmt.Errorf("prepared audit transaction is stale after proving")
 	}
-	if err := ValidateAuditFieldProofResponseForSnapshot(prepared, current, registry, identity, *response); err != nil {
+	if err := ValidateAuditFieldProofResponse(prepared, registry, identity, *response); err != nil {
 		return nil, err
 	}
 	return prepared.BuildMessage(response.Proof)
@@ -316,7 +339,7 @@ func ValidateAuditFieldProofResponseForSnapshot(prepared *privacyaudit.Prepared,
 
 func DecodeAuditFieldProofRequestJSON(payload []byte) (*AuditFieldProofRequest, error) {
 	var request AuditFieldProofRequest
-	if err := decodeStrictJSON(payload, &request); err != nil {
+	if err := strictjson.Decode(payload, &request); err != nil {
 		clear(request.Witness)
 		return nil, fmt.Errorf("invalid audit-field proof request JSON: %w", err)
 	}
@@ -325,7 +348,7 @@ func DecodeAuditFieldProofRequestJSON(payload []byte) (*AuditFieldProofRequest, 
 
 func DecodeAuditFieldProofResponseJSON(payload []byte) (*AuditFieldProofResponse, error) {
 	var response AuditFieldProofResponse
-	if err := decodeStrictJSON(payload, &response); err != nil {
+	if err := strictjson.Decode(payload, &response); err != nil {
 		return nil, fmt.Errorf("invalid audit-field proof response JSON: %w", err)
 	}
 	return &response, nil

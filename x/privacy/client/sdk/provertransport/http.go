@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"github.com/DELIGHT-LABS/clairveil/internal/inputlimit"
+	"github.com/DELIGHT-LABS/clairveil/internal/strictjson"
 	privacybatchtransfer "github.com/DELIGHT-LABS/clairveil/x/privacy/client/sdk/batchtransfer"
 	privacydeposit "github.com/DELIGHT-LABS/clairveil/x/privacy/client/sdk/deposit"
 	privacytransfer "github.com/DELIGHT-LABS/clairveil/x/privacy/client/sdk/transfer"
@@ -282,6 +283,10 @@ func (h *HTTPHandler) serveAuditFieldProof(w http.ResponseWriter, r *http.Reques
 	if permit != nil {
 		permit.Release()
 		permitReleased = true
+	}
+	if errors.Is(err, errAuditFieldArtifactMismatch) {
+		writeErrorResponse(w, http.StatusBadRequest, ErrorCodeInvalidRequest, errAuditFieldArtifactMismatch.Error())
+		return
 	}
 	if err != nil || response == nil {
 		writeErrorResponse(w, http.StatusInternalServerError, ErrorCodeProofFailed, "audit-field proof generation failed")
@@ -830,7 +835,7 @@ func proverHTTPDoerWithoutRedirects(doer HTTPDoer) (HTTPDoer, error) {
 
 func DecodeErrorResponseJSON(payloadBytes []byte) (*ErrorResponse, error) {
 	var response ErrorResponse
-	if err := decodeStrictJSON(payloadBytes, &response); err != nil {
+	if err := strictjson.Decode(payloadBytes, &response); err != nil {
 		return nil, fmt.Errorf("invalid prover transport error JSON: %w", err)
 	}
 	if err := ValidateErrorResponse(response); err != nil {

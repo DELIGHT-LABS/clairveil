@@ -62,17 +62,22 @@ type DelegatedExecutionEvidence struct {
 type DelegatedExecutionVerifier func(context.Context, DelegatedExecutionEvidence) error
 
 func (s CosmosTxSource) SuccessfulAuditTransactions(ctx context.Context, after uint64) ([]SuccessfulAuditTx, error) {
+	rows, _, err := s.collect(ctx, after)
+	return rows, err
+}
+
+func (s CosmosTxSource) collect(ctx context.Context, after uint64) ([]SuccessfulAuditTx, CosmosCacheState, error) {
 	if s.RPC == nil || s.Decoder == nil || s.Cache == nil || s.Network == ([32]byte{}) || s.ChainID == "" || s.FromHeight == 0 || s.ToHeight < s.FromHeight {
-		return nil, fmt.Errorf("cosmos audit source requires RPC, decoder, cache, network, chain ID, and a valid range")
+		return nil, CosmosCacheState{}, fmt.Errorf("cosmos audit source requires RPC, decoder, cache, network, chain ID, and a valid range")
 	}
 	identity := CosmosCacheIdentity{Network: s.Network, ChainID: s.ChainID, FromHeight: s.FromHeight, ToHeight: s.ToHeight}
 	state, err := s.Cache.Load(identity)
 	if err != nil {
-		return nil, err
+		return nil, CosmosCacheState{}, err
 	}
 	existing, err := s.extract(ctx, state, 0)
 	if err != nil {
-		return nil, err
+		return nil, CosmosCacheState{}, err
 	}
 	seenExecution, seenSequence, seenLocation := sourceRowIdentities(existing)
 	next := s.FromHeight
@@ -81,11 +86,11 @@ func (s CosmosTxSource) SuccessfulAuditTransactions(ctx context.Context, after u
 	}
 	for height := next; height <= s.ToHeight; height++ {
 		if err := ctx.Err(); err != nil {
-			return nil, err
+			return nil, CosmosCacheState{}, err
 		}
 		block, results, err := s.fetchBlock(ctx, height)
 		if err != nil {
-			return nil, err
+			return nil, CosmosCacheState{}, err
 		}
 		cached := make([]CachedCosmosTx, 0, len(block.Block.Data.Txs))
 		for index, raw := range block.Block.Data.Txs {
@@ -95,10 +100,10 @@ func (s CosmosTxSource) SuccessfulAuditTransactions(ctx context.Context, after u
 			}
 			decoded, err := s.Decoder(raw)
 			if err != nil {
-				return nil, fmt.Errorf("decode successful tx %x at height %d: %w", raw.Hash(), height, err)
+				return nil, CosmosCacheState{}, fmt.Errorf("decode successful tx %x at height %d: %w", raw.Hash(), height, err)
 			}
 			if decoded == nil {
-				return nil, fmt.Errorf("decode successful tx %x at height %d returned nil", raw.Hash(), height)
+				return nil, CosmosCacheState{}, fmt.Errorf("decode successful tx %x at height %d returned nil", raw.Hash(), height)
 			}
 			candidate := false
 			for _, message := range decoded.GetMsgs() {
@@ -137,34 +142,35 @@ func (s CosmosTxSource) SuccessfulAuditTransactions(ctx context.Context, after u
 		// entire block unprocessed and therefore retryable.
 		newRows, err := s.extract(ctx, CosmosCacheState{Transactions: cached}, 0)
 		if err != nil {
-			return nil, err
+			return nil, CosmosCacheState{}, err
 		}
 		for _, row := range newRows {
 			location := sourceRowLocation(row)
 			var executionID [32]byte
 			copy(executionID[:], row.Event.ExecutionID)
 			if _, duplicate := seenExecution[executionID]; duplicate {
-				return nil, fmt.Errorf("duplicate successful audit execution ID %x", executionID)
+				return nil, CosmosCacheState{}, fmt.Errorf("duplicate successful audit execution ID %x", executionID)
 			}
 			if _, duplicate := seenSequence[row.Event.GlobalSequence]; duplicate {
-				return nil, fmt.Errorf("duplicate successful audit global sequence %d", row.Event.GlobalSequence)
+				return nil, CosmosCacheState{}, fmt.Errorf("duplicate successful audit global sequence %d", row.Event.GlobalSequence)
 			}
 			if _, duplicate := seenLocation[location]; duplicate {
-				return nil, fmt.Errorf("duplicate successful audit message location %s", location)
+				return nil, CosmosCacheState{}, fmt.Errorf("duplicate successful audit message location %s", location)
 			}
 			seenExecution[executionID] = struct{}{}
 			seenSequence[row.Event.GlobalSequence] = struct{}{}
 			seenLocation[location] = struct{}{}
 		}
 		if err := s.Cache.Store(nextState); err != nil {
-			return nil, fmt.Errorf("store audit collector block %d: %w", height, err)
+			return nil, CosmosCacheState{}, fmt.Errorf("store audit collector block %d: %w", height, err)
 		}
 		state = nextState
 		if height == ^uint64(0) { // defensive overflow guard
 			break
 		}
 	}
-	return s.extract(ctx, state, after)
+	rows, err := s.extract(ctx, state, after)
+	return rows, state, err
 }
 
 func sourceRowLocation(row SuccessfulAuditTx) string {

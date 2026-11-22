@@ -56,6 +56,9 @@ func ProcessTx(txRes *cmttypes.ResultTx, rootSeed []byte, spendScalar *privacycr
 }
 
 func processTxWithOptions(txRes *cmttypes.ResultTx, rootSeed []byte, spendScalar *privacycrypto.SecretScalar, viewScalar *privacycrypto.SecretScalar, opts processOptions) []SecretFoundNote {
+	if txRes == nil || txRes.TxResult.Code != 0 {
+		return nil
+	}
 	var found []SecretFoundNote
 
 	for _, event := range txRes.TxResult.Events {

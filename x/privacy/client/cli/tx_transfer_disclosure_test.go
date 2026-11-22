@@ -3,14 +3,18 @@ package cli
 import (
 	"context"
 	"encoding/hex"
+	"strings"
 	"testing"
 
 	cmtabci "github.com/cometbft/cometbft/abci/types"
 	cmttypes "github.com/cometbft/cometbft/rpc/core/types"
+	cmtproto "github.com/cometbft/cometbft/types"
 	"github.com/cosmos/cosmos-sdk/client"
 	"github.com/spf13/cobra"
 	"github.com/stretchr/testify/require"
 
+	privacyamount "github.com/DELIGHT-LABS/clairveil/x/privacy/amount"
+	privacycrypto "github.com/DELIGHT-LABS/clairveil/x/privacy/crypto"
 	"github.com/DELIGHT-LABS/clairveil/x/privacy/types"
 	privacyv2 "github.com/DELIGHT-LABS/clairveil/x/privacy/types/v2"
 )
@@ -132,18 +136,17 @@ func TestExtractAuditV2TransferDisclosureCandidatesFromOutputs(t *testing.T) {
 		},
 	}
 
-	candidates, err := extractAuditV2TransferDisclosureCandidatesFromOutputs(outputs, transferDisclosurePlaneAuto)
-	require.NoError(t, err)
+	candidates := auditV2TransferDisclosureCandidatesFromOutputs(outputs, transferDisclosurePlaneAuto)
 	require.Len(t, candidates, 3)
 	require.Equal(t, transferDisclosurePlaneRecipient, candidates[0].SelectedPlane)
 	require.Equal(t, hex.EncodeToString([]byte{0x02}), candidates[0].PayloadHex)
 	require.Equal(t, transferDisclosurePlaneSelfView, candidates[1].SelectedPlane)
 	require.Equal(t, transferDisclosurePlanePublic, candidates[2].SelectedPlane)
 
-	publicOnly, err := extractAuditV2TransferDisclosureCandidatesFromOutputs(outputs, transferDisclosurePlanePublic)
-	require.NoError(t, err)
+	publicOnly := auditV2TransferDisclosureCandidatesFromOutputs(outputs, transferDisclosurePlanePublic)
 	require.Len(t, publicOnly, 1)
 	require.Equal(t, transferDisclosurePlanePublic, publicOnly[0].SelectedPlane)
+	require.Equal(t, uint32(1), publicOnly[0].OutputIndex)
 }
 
 func TestExtractAuditV2TransferDisclosureCandidatesFromTxRejectsFailedTransaction(t *testing.T) {
@@ -197,4 +200,133 @@ func newTransferDisclosureTestCommand(t *testing.T) *cobra.Command {
 	cmd.Flags().String(flagTransferDisclosureTxHash, "", "")
 	cmd.Flags().String(flagTransferDisclosurePlane, transferDisclosurePlaneAuto, "")
 	return cmd
+}
+
+type disclosureLookupRPC struct {
+	client.CometRPC
+	result *cmttypes.ResultTx
+}
+
+func (rpc disclosureLookupRPC) Tx(_ context.Context, _ []byte, _ bool) (*cmttypes.ResultTx, error) {
+	return rpc.result, nil
+}
+
+func TestTransferDisclosureTxLookupChecksResultBeforeEvents(t *testing.T) {
+	tx := cmtproto.Tx("test transaction")
+	differentTx := cmtproto.Tx("different transaction")
+	result := cmttypes.ResultTx{Hash: tx.Hash(), Tx: tx, Height: 1}
+	tests := []struct {
+		name   string
+		result *cmttypes.ResultTx
+		err    string
+	}{
+		{"nil", nil, "returned no result"},
+		{"failed", &cmttypes.ResultTx{TxResult: cmtabci.ExecTxResult{Code: 7}}, "failed on chain with code 7"},
+		{"hash", &cmttypes.ResultTx{Hash: differentTx.Hash(), Tx: tx, Height: 1}, "invalid hash"},
+		{"body", &cmttypes.ResultTx{Hash: tx.Hash(), Tx: differentTx, Height: 1}, "invalid hash"},
+		{"height", &cmttypes.ResultTx{Hash: tx.Hash(), Tx: tx}, "invalid hash"},
+		{"success", &result, "no disclosure payload"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			ctx := client.Context{}.WithClient(disclosureLookupRPC{result: tt.result})
+			_, err := lookupTransferDisclosureCipherTextByTxHash(context.Background(), ctx, hex.EncodeToString(tx.Hash()), transferDisclosurePlaneAuto)
+			require.ErrorContains(t, err, tt.err)
+		})
+	}
+}
+
+func TestTransferDisclosureSelectsLaterEventWithVerifiedDigest(t *testing.T) {
+	plain := testAmountDisclosurePlaintext(t)
+	publicHex := hex.EncodeToString(plain)
+	payload, err := decodePublicTransferDisclosurePayload(publicHex)
+	require.NoError(t, err)
+	digest, _, err := computeExpectedDisclosureDigest(payload)
+	require.NoError(t, err)
+	_, local, _, err := decodeAndVerifyTransferDisclosureInput(CmdDecodeTransferDisclosure(),
+		&transferDisclosureDecodeInput{PayloadHex: publicHex, IsPlaintextPayload: true})
+	require.NoError(t, err)
+	require.True(t, local.Verified)
+	require.False(t, local.OnChainDisclosureDigestUsed)
+
+	publicEvent := func(messageIndex, digestHex string) cmtabci.Event {
+		return cmtabci.Event{Type: types.EventTypeShieldedTransfer, Attributes: []cmtabci.EventAttribute{
+			{Key: "msg_index", Value: messageIndex},
+			{Key: types.AttributeKeyCommitment1, Value: payload.CommitmentHex},
+			{Key: types.AttributeKeyUserDisclosureMode, Value: types.UserDisclosureMode_USER_DISCLOSURE_MODE_PUBLIC.String()},
+			{Key: types.AttributeKeyUserDisclosurePayload, Value: publicHex},
+			{Key: types.AttributeKeyUserDisclosureDigest, Value: digestHex},
+		}}
+	}
+	tx := cmtproto.Tx("two transfer messages")
+	result := &cmttypes.ResultTx{Hash: tx.Hash(), Tx: tx, Height: 1,
+		TxResult: cmtabci.ExecTxResult{Events: []cmtabci.Event{publicEvent("0", ""), publicEvent("2", digest)}},
+	}
+	ctx := client.Context{}.WithClient(disclosureLookupRPC{result: result})
+	lookup, err := lookupTransferDisclosureCipherTextByTxHash(context.Background(), ctx, hex.EncodeToString(tx.Hash()), transferDisclosurePlanePublic)
+	require.NoError(t, err)
+	require.Len(t, lookup.Candidates, 2)
+	actual, verification, selected, err := decodeAndVerifyTransferDisclosureInput(CmdDecodeTransferDisclosure(), lookup)
+	require.NoError(t, err)
+	require.Equal(t, payload, actual)
+	require.True(t, verification.OnChainDisclosureDigestMatch)
+	require.Equal(t, uint32(2), *selected.MessageIndex)
+	require.Equal(t, 1, *selected.EventIndex)
+	require.Equal(t, uint32(0), actual.OutputIndex)
+
+	lookup.Candidates = lookup.Candidates[:1]
+	_, _, _, err = decodeAndVerifyTransferDisclosureInput(CmdDecodeTransferDisclosure(), lookup)
+	require.ErrorContains(t, err, "on-chain disclosure digest is required")
+
+	result.TxResult.Code = 7
+	_, err = extractTransferDisclosureEventCandidatesFromTx(result, transferDisclosurePlanePublic)
+	require.ErrorContains(t, err, "failed on chain with code 7")
+}
+
+func TestTransferDisclosurePrivateKeyComesFromStdin(t *testing.T) {
+	const keyHex = "0000000000000000000000000000000000000000000000000000000000000001"
+	cmd := CmdDecodeTransferDisclosure()
+	require.NoError(t, cmd.Flags().Set(flagTransferDisclosurePrivKeyStdin, "true"))
+	cmd.SetIn(strings.NewReader(keyHex + "\r\n"))
+	key, err := resolveDisclosurePrivateKeyFromCmd(cmd)
+	require.NoError(t, err)
+	require.Equal(t, keyHex, scalarToFixedHex(key))
+
+	point, err := privacycrypto.PublicKey(key)
+	require.NoError(t, err)
+	plain := testAmountDisclosurePlaintext(t)
+	rawCipher, err := privacycrypto.AsymEncrypt(plain, *point)
+	require.NoError(t, err)
+	cipher, err := types.WrapEncryptedEnvelopeV1(types.EnvelopeUserDisclosureV1, rawCipher)
+	require.NoError(t, err)
+	cmd.SetIn(strings.NewReader(keyHex))
+	decoded, verified, _, err := decodeAndVerifyTransferDisclosureInput(cmd, &transferDisclosureDecodeInput{PayloadHex: hex.EncodeToString(cipher)})
+	require.NoError(t, err)
+	require.Equal(t, "7", decoded.Amount)
+	require.True(t, verified.Verified)
+	require.False(t, verified.OnChainDisclosureDigestUsed)
+
+	malformed := strings.Repeat("?", 64)
+	cmd.SetIn(strings.NewReader(malformed))
+	_, err = resolveDisclosurePrivateKeyFromCmd(cmd)
+	require.ErrorContains(t, err, "64 hexadecimal characters")
+	require.NotContains(t, err.Error(), malformed)
+
+	cmd = CmdDecodeTransferDisclosure()
+	cmd.SetArgs([]string{"--disclosure-privkey=" + keyHex, "00"})
+	err = cmd.Execute()
+	require.ErrorContains(t, err, "unknown flag")
+	require.NotContains(t, err.Error(), keyHex)
+}
+
+func testAmountDisclosurePlaintext(t *testing.T) []byte {
+	t.Helper()
+	plain, err := types.MarshalSecretDisclosurePlaintextV1(&types.SecretDisclosurePlaintextV1{
+		Plane: types.DisclosurePlaneUserV1, Policy: types.TransferPrivacyPolicyDiscloseAmount,
+		DisclosedFieldBitmap: types.TransferPrivacyPolicyDiscloseAmount,
+		Commitment:           privacycrypto.FieldValueFromUint64(123), Amount: privacyamount.FromUint64(7),
+		AssetID: types.ComputeSecretAssetIDV1("uclair"), DisclosureBlinding: privacycrypto.FieldValueFromUint64(77),
+	})
+	require.NoError(t, err)
+	return plain
 }

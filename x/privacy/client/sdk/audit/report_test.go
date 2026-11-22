@@ -33,9 +33,9 @@ func (s reportSecrets) AuditSecret(id [32]byte) (privacycrypto.AuditSecretKey, b
 
 func TestBuildProvenanceReportSeparatesBlockAndExecutionCompletion(t *testing.T) {
 	row, network, secret := preparedCollectedDeposit(t)
-	state := CosmosCacheState{FromHeight: 10, ToHeight: 12, LastProcessedHeight: 12}
+	collection := &CosmosAuditCollection{identity: CosmosCacheIdentity{Network: network, FromHeight: 10, ToHeight: 12}, lastProcessedHeight: 12, rows: []CollectedAuditTx{row}}
 	verifier := &acceptingCollectedVerifier{}
-	report, err := BuildProvenanceReport(context.Background(), state, network, []CollectedAuditTx{row}, verifier, reportSecrets{row.Key.Key.ID(): secret})
+	report, err := BuildProvenanceReport(context.Background(), collection, verifier, reportSecrets{row.Key.Key.ID(): secret})
 	require.NoError(t, err)
 	require.True(t, report.CollectionComplete)
 	require.True(t, report.ProvenanceComplete)
@@ -51,12 +51,12 @@ func TestBuildProvenanceReportSeparatesBlockAndExecutionCompletion(t *testing.T)
 func TestBuildProvenanceReportMarksMissingKeyAndPartialRangeIncomplete(t *testing.T) {
 	row, network, _ := preparedCollectedDeposit(t)
 	verifier := &acceptingCollectedVerifier{}
-	partial, err := BuildProvenanceReport(context.Background(), CosmosCacheState{FromHeight: 10, ToHeight: 12, LastProcessedHeight: 11}, network, []CollectedAuditTx{row}, verifier, reportSecrets{})
+	partial, err := BuildProvenanceReport(context.Background(), &CosmosAuditCollection{identity: CosmosCacheIdentity{Network: network, FromHeight: 10, ToHeight: 12}, lastProcessedHeight: 11, rows: []CollectedAuditTx{row}}, verifier, reportSecrets{})
 	require.ErrorContains(t, err, "requested block range")
 	require.False(t, partial.CollectionComplete)
 	require.False(t, partial.ProvenanceComplete)
 
-	missing, err := BuildProvenanceReport(context.Background(), CosmosCacheState{FromHeight: 10, ToHeight: 12, LastProcessedHeight: 12}, network, []CollectedAuditTx{row}, verifier, reportSecrets{})
+	missing, err := BuildProvenanceReport(context.Background(), &CosmosAuditCollection{identity: CosmosCacheIdentity{Network: network, FromHeight: 10, ToHeight: 12}, lastProcessedHeight: 12, rows: []CollectedAuditTx{row}}, verifier, reportSecrets{})
 	require.ErrorContains(t, err, "audit key")
 	require.True(t, missing.CollectionComplete)
 	require.False(t, missing.ProvenanceComplete)
@@ -103,7 +103,7 @@ func preparedCollectedDepositAmount(t *testing.T, amount uint64) (CollectedAudit
 
 func TestBuildProvenanceReportAcceptsZeroDeposit(t *testing.T) {
 	row, network, secret := preparedCollectedDepositAmount(t, 0)
-	report, err := BuildProvenanceReport(context.Background(), CosmosCacheState{FromHeight: 10, ToHeight: 10, LastProcessedHeight: 10}, network, []CollectedAuditTx{row}, &acceptingCollectedVerifier{}, reportSecrets{row.Key.Key.ID(): secret})
+	report, err := BuildProvenanceReport(context.Background(), &CosmosAuditCollection{identity: CosmosCacheIdentity{Network: network, FromHeight: 10, ToHeight: 10}, lastProcessedHeight: 10, rows: []CollectedAuditTx{row}}, &acceptingCollectedVerifier{}, reportSecrets{row.Key.Key.ID(): secret})
 	require.NoError(t, err)
 	require.True(t, report.ProvenanceComplete)
 	require.Len(t, report.Lineage.Unspent, 1)

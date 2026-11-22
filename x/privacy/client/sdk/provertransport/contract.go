@@ -1,14 +1,13 @@
 package provertransport
 
 import (
-	"bytes"
 	"encoding/json"
 	"fmt"
-	"io"
-	"os"
 	"time"
 
+	"github.com/DELIGHT-LABS/clairveil/internal/inputlimit"
 	privatefile "github.com/DELIGHT-LABS/clairveil/internal/privatefile"
+	"github.com/DELIGHT-LABS/clairveil/internal/strictjson"
 	privacybatchtransfer "github.com/DELIGHT-LABS/clairveil/x/privacy/client/sdk/batchtransfer"
 	privacydeposit "github.com/DELIGHT-LABS/clairveil/x/privacy/client/sdk/deposit"
 	privacytransfer "github.com/DELIGHT-LABS/clairveil/x/privacy/client/sdk/transfer"
@@ -108,7 +107,7 @@ func ValidateDepositProofResponse(request DepositProofRequest, response DepositP
 
 func DecodeDepositProofRequestJSON(payloadBytes []byte) (*DepositProofRequest, error) {
 	var request DepositProofRequest
-	if err := decodeStrictJSON(payloadBytes, &request); err != nil {
+	if err := strictjson.Decode(payloadBytes, &request); err != nil {
 		return nil, fmt.Errorf("invalid deposit proof request JSON: %w", err)
 	}
 	return &request, nil
@@ -116,7 +115,7 @@ func DecodeDepositProofRequestJSON(payloadBytes []byte) (*DepositProofRequest, e
 
 func DecodeDepositProofResponseJSON(payloadBytes []byte) (*DepositProofResponse, error) {
 	var response DepositProofResponse
-	if err := decodeStrictJSON(payloadBytes, &response); err != nil {
+	if err := strictjson.Decode(payloadBytes, &response); err != nil {
 		return nil, fmt.Errorf("invalid deposit proof response JSON: %w", err)
 	}
 	return &response, nil
@@ -191,7 +190,7 @@ func ValidateBatchTransferProofResponseAt(request BatchTransferProofRequest, res
 
 func DecodeBatchTransferProofRequestJSON(payloadBytes []byte) (*BatchTransferProofRequest, error) {
 	var request BatchTransferProofRequest
-	if err := decodeStrictJSON(payloadBytes, &request); err != nil {
+	if err := strictjson.Decode(payloadBytes, &request); err != nil {
 		return nil, fmt.Errorf("invalid batch transfer proof request JSON: %w", err)
 	}
 	return &request, nil
@@ -199,14 +198,14 @@ func DecodeBatchTransferProofRequestJSON(payloadBytes []byte) (*BatchTransferPro
 
 func DecodeBatchTransferProofResponseJSON(payloadBytes []byte) (*BatchTransferProofResponse, error) {
 	var response BatchTransferProofResponse
-	if err := decodeStrictJSON(payloadBytes, &response); err != nil {
+	if err := strictjson.Decode(payloadBytes, &response); err != nil {
 		return nil, fmt.Errorf("invalid batch transfer proof response JSON: %w", err)
 	}
 	return &response, nil
 }
 
 func ReadBatchTransferProofRequestFile(path string) (*BatchTransferProofRequest, error) {
-	payloadBytes, err := os.ReadFile(path)
+	payloadBytes, err := inputlimit.ReadFile(path, inputlimit.RequestBytes)
 	if err != nil {
 		return nil, err
 	}
@@ -214,98 +213,11 @@ func ReadBatchTransferProofRequestFile(path string) (*BatchTransferProofRequest,
 }
 
 func ReadBatchTransferProofResponseFile(path string) (*BatchTransferProofResponse, error) {
-	payloadBytes, err := os.ReadFile(path)
+	payloadBytes, err := inputlimit.ReadFile(path, inputlimit.ResponseBytes)
 	if err != nil {
 		return nil, err
 	}
 	return DecodeBatchTransferProofResponseJSON(payloadBytes)
-}
-
-func decodeStrictJSON(payloadBytes []byte, target any) error {
-	if err := rejectDuplicateJSONKeys(payloadBytes); err != nil {
-		return err
-	}
-	decoder := json.NewDecoder(bytes.NewReader(payloadBytes))
-	decoder.DisallowUnknownFields()
-	if err := decoder.Decode(target); err != nil {
-		return err
-	}
-	if err := decoder.Decode(&struct{}{}); err != io.EOF {
-		if err == nil {
-			return fmt.Errorf("multiple JSON values are not allowed")
-		}
-		return err
-	}
-	return nil
-}
-
-func rejectDuplicateJSONKeys(payloadBytes []byte) error {
-	decoder := json.NewDecoder(bytes.NewReader(payloadBytes))
-	var walkValue func() error
-	walkValue = func() error {
-		token, err := decoder.Token()
-		if err != nil {
-			return err
-		}
-		delim, ok := token.(json.Delim)
-		if !ok {
-			return nil
-		}
-		switch delim {
-		case '{':
-			seen := make(map[string]struct{})
-			for decoder.More() {
-				keyToken, err := decoder.Token()
-				if err != nil {
-					return err
-				}
-				key, ok := keyToken.(string)
-				if !ok {
-					return fmt.Errorf("JSON object key must be a string")
-				}
-				if _, exists := seen[key]; exists {
-					return fmt.Errorf("duplicate JSON object key %q", key)
-				}
-				seen[key] = struct{}{}
-				if err := walkValue(); err != nil {
-					return err
-				}
-			}
-			closing, err := decoder.Token()
-			if err != nil {
-				return err
-			}
-			if closing != json.Delim('}') {
-				return fmt.Errorf("invalid JSON object framing")
-			}
-		case '[':
-			for decoder.More() {
-				if err := walkValue(); err != nil {
-					return err
-				}
-			}
-			closing, err := decoder.Token()
-			if err != nil {
-				return err
-			}
-			if closing != json.Delim(']') {
-				return fmt.Errorf("invalid JSON array framing")
-			}
-		default:
-			return fmt.Errorf("invalid JSON delimiter")
-		}
-		return nil
-	}
-	if err := walkValue(); err != nil {
-		return err
-	}
-	if _, err := decoder.Token(); err != io.EOF {
-		if err == nil {
-			return fmt.Errorf("multiple JSON values are not allowed")
-		}
-		return err
-	}
-	return nil
 }
 
 func (r BatchTransferProofRequest) MarshalIndentedJSON() ([]byte, error) {
@@ -410,14 +322,14 @@ func ValidateTransferProofResponseAt(request TransferProofRequest, response Tran
 
 func DecodeTransferProofRequestJSON(payloadBytes []byte) (*TransferProofRequest, error) {
 	var request TransferProofRequest
-	if err := decodeStrictJSON(payloadBytes, &request); err != nil {
+	if err := strictjson.Decode(payloadBytes, &request); err != nil {
 		return nil, fmt.Errorf("invalid transfer proof request JSON: %w", err)
 	}
 	return &request, nil
 }
 
 func ReadTransferProofRequestFile(path string) (*TransferProofRequest, error) {
-	payloadBytes, err := os.ReadFile(path)
+	payloadBytes, err := inputlimit.ReadFile(path, inputlimit.RequestBytes)
 	if err != nil {
 		return nil, err
 	}
@@ -438,14 +350,14 @@ func (r TransferProofRequest) WriteJSONFile(path string) error {
 
 func DecodeTransferProofResponseJSON(payloadBytes []byte) (*TransferProofResponse, error) {
 	var response TransferProofResponse
-	if err := decodeStrictJSON(payloadBytes, &response); err != nil {
+	if err := strictjson.Decode(payloadBytes, &response); err != nil {
 		return nil, fmt.Errorf("invalid transfer proof response JSON: %w", err)
 	}
 	return &response, nil
 }
 
 func ReadTransferProofResponseFile(path string) (*TransferProofResponse, error) {
-	payloadBytes, err := os.ReadFile(path)
+	payloadBytes, err := inputlimit.ReadFile(path, inputlimit.ResponseBytes)
 	if err != nil {
 		return nil, err
 	}
@@ -515,14 +427,14 @@ func ValidateWithdrawProofResponse(request WithdrawProofRequest, response Withdr
 
 func DecodeWithdrawProofRequestJSON(payloadBytes []byte) (*WithdrawProofRequest, error) {
 	var request WithdrawProofRequest
-	if err := decodeStrictJSON(payloadBytes, &request); err != nil {
+	if err := strictjson.Decode(payloadBytes, &request); err != nil {
 		return nil, fmt.Errorf("invalid withdraw proof request JSON: %w", err)
 	}
 	return &request, nil
 }
 
 func ReadWithdrawProofRequestFile(path string) (*WithdrawProofRequest, error) {
-	payloadBytes, err := os.ReadFile(path)
+	payloadBytes, err := inputlimit.ReadFile(path, inputlimit.RequestBytes)
 	if err != nil {
 		return nil, err
 	}
@@ -543,14 +455,14 @@ func (r WithdrawProofRequest) WriteJSONFile(path string) error {
 
 func DecodeWithdrawProofResponseJSON(payloadBytes []byte) (*WithdrawProofResponse, error) {
 	var response WithdrawProofResponse
-	if err := decodeStrictJSON(payloadBytes, &response); err != nil {
+	if err := strictjson.Decode(payloadBytes, &response); err != nil {
 		return nil, fmt.Errorf("invalid withdraw proof response JSON: %w", err)
 	}
 	return &response, nil
 }
 
 func ReadWithdrawProofResponseFile(path string) (*WithdrawProofResponse, error) {
-	payloadBytes, err := os.ReadFile(path)
+	payloadBytes, err := inputlimit.ReadFile(path, inputlimit.ResponseBytes)
 	if err != nil {
 		return nil, err
 	}

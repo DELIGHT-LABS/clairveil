@@ -7,8 +7,10 @@ package audit
 import (
 	"bytes"
 	"crypto/sha256"
+	"errors"
 	"fmt"
 	"math/big"
+	"sync"
 	"time"
 
 	privacyamount "github.com/DELIGHT-LABS/clairveil/x/privacy/amount"
@@ -77,8 +79,11 @@ type PrepareInput struct {
 
 // Prepared owns one fresh r/nonce pair. It is valid only for byte-identical
 // retransmission. Clear must be called after proving, cancellation or a
-// failed attempt; exported accessors return defensive copies.
+// failed attempt; exported accessors return defensive copies. Prepared must
+// not be copied after first use.
 type Prepared struct {
+	mu        sync.RWMutex
+	cached    bool
 	snapshot  Snapshot
 	kind      auditfield.Kind
 	context   auditfield.AuditContext
@@ -310,6 +315,8 @@ func disclosureRoots(kind auditfield.Kind, outputs []*privacyv2.OutputEffect, au
 func (p *Prepared) Snapshot() Snapshot    { return p.snapshot }
 func (p *Prepared) Kind() auditfield.Kind { return p.kind }
 func (p *Prepared) PublicInputs() []auditfield.Field32 {
+	p.mu.RLock()
+	defer p.mu.RUnlock()
 	return append([]auditfield.Field32(nil), p.pi[:]...)
 }
 
@@ -318,16 +325,30 @@ func (p *Prepared) PublicInputs() []auditfield.Field32 {
 // an audit-field witness must compare against this value rather than rebuild
 // a similar-looking output after the envelope has been created.
 func (p *Prepared) OutputEffects() []*privacyv2.OutputEffect {
-	if p == nil || p.cleared {
+	if p == nil {
+		return nil
+	}
+	p.mu.RLock()
+	defer p.mu.RUnlock()
+	if p.cleared {
 		return nil
 	}
 	return cloneOutputs(p.outputs)
 }
-func (p *Prepared) CipherRoot() auditfield.CipherRoot { return p.root }
-func (p *Prepared) ExpiresAtUnix() int64              { return p.expires }
+func (p *Prepared) CipherRoot() auditfield.CipherRoot {
+	p.mu.RLock()
+	defer p.mu.RUnlock()
+	return p.root
+}
+func (p *Prepared) ExpiresAtUnix() int64 { return p.expires }
 
 func (p *Prepared) EnvelopeBytes() ([]byte, error) {
-	if p == nil || p.cleared {
+	if p == nil {
+		return nil, fmt.Errorf("prepared audit transaction is cleared")
+	}
+	p.mu.RLock()
+	defer p.mu.RUnlock()
+	if p.cleared {
 		return nil, fmt.Errorf("prepared audit transaction is cleared")
 	}
 	return p.envelope.Bytes()
@@ -338,7 +359,12 @@ func (p *Prepared) EnvelopeBytes() ([]byte, error) {
 // and final cipher root, so changing key, expiry, artifact namespace or
 // output requires re-encrypting and re-signing before proving.
 func (p *Prepared) OwnerIntent() ([32]byte, error) {
-	if p == nil || p.cleared {
+	if p == nil {
+		return [32]byte{}, fmt.Errorf("prepared audit transaction is cleared")
+	}
+	p.mu.RLock()
+	defer p.mu.RUnlock()
+	if p.cleared {
 		return [32]byte{}, fmt.Errorf("prepared audit transaction is cleared")
 	}
 	if p.kind != auditfield.KindWithdraw && p.kind != auditfield.KindTransfer2x2 && p.kind != auditfield.KindBatch16x32 {
@@ -364,18 +390,33 @@ func (p *Prepared) OwnerIntent() ([32]byte, error) {
 // never included in messages, logs or generic JSON. The caller must clear the
 // returned array after constructing its trusted local/proverd witness.
 func (p *Prepared) ProverScalarBE32() ([32]byte, error) {
-	if p == nil || p.cleared {
+	if p == nil {
+		return [32]byte{}, fmt.Errorf("prepared audit transaction is cleared")
+	}
+	p.mu.RLock()
+	defer p.mu.RUnlock()
+	if p.cleared {
 		return [32]byte{}, fmt.Errorf("prepared audit transaction is cleared")
 	}
 	return p.witness.ToProverWitnessBE32()
 }
 
 func (p *Prepared) ValidFor(snapshot Snapshot, now time.Time) bool {
-	return p != nil && !p.cleared && snapshot.Validate() == nil && p.snapshot.SameNamespace(snapshot) && (now.IsZero() || now.Unix() < p.expires)
+	if p == nil {
+		return false
+	}
+	p.mu.RLock()
+	defer p.mu.RUnlock()
+	return !p.cleared && snapshot.Validate() == nil && p.snapshot.SameNamespace(snapshot) && (now.IsZero() || now.Unix() < p.expires)
 }
 
 func (p *Prepared) Clear() {
-	if p == nil || p.cleared {
+	if p == nil {
+		return
+	}
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if p.cleared {
 		return
 	}
 	p.witness.Clear()
@@ -408,7 +449,12 @@ func (p *Prepared) Clear() {
 // prepared bytes. The returned message is v2 only; existing v1 SDK messages
 // remain untouched for their explicit legacy route.
 func (p *Prepared) BuildMessage(proof []byte) (sdk.Msg, error) {
-	if p == nil || p.cleared {
+	if p == nil {
+		return nil, fmt.Errorf("prepared audit transaction is cleared")
+	}
+	p.mu.RLock()
+	defer p.mu.RUnlock()
+	if p.cleared {
 		return nil, fmt.Errorf("prepared audit transaction is cleared")
 	}
 	if err := privacyzk.ValidateCanonicalProofBN254(proof); err != nil {
@@ -434,9 +480,14 @@ func (p *Prepared) BuildMessage(proof []byte) (sdk.Msg, error) {
 	}
 }
 
+var errProofVerificationDependencies = errors.New("prepared audit proof verification requires registry and identity")
+
 // VerifyProof rechecks a prover response against the exact final PI23 and the
 // snapshot's artifact identity before a message can be built or broadcast.
 func (p *Prepared) VerifyProof(registry *privacyzk.ArtifactRegistry, identity *privacytypes.CircuitSetIdentity, proof []byte) error {
+	if p == nil {
+		return errProofVerificationDependencies
+	}
 	return p.VerifyProofForArtifact(registry, identity, p.snapshot.ArtifactHash, proof)
 }
 
@@ -444,8 +495,13 @@ func (p *Prepared) VerifyProof(registry *privacyzk.ArtifactRegistry, identity *p
 // boundary. A caller that observed a different manifest hash must discard the
 // prepared r/nonce and start again instead of accepting an old response.
 func (p *Prepared) VerifyProofForArtifact(registry *privacyzk.ArtifactRegistry, identity *privacytypes.CircuitSetIdentity, artifactHash [32]byte, proof []byte) error {
-	if p == nil || p.cleared || registry == nil || identity == nil {
-		return fmt.Errorf("prepared audit proof verification requires registry and identity")
+	if p == nil || registry == nil || identity == nil {
+		return errProofVerificationDependencies
+	}
+	p.mu.RLock()
+	defer p.mu.RUnlock()
+	if p.cleared {
+		return errProofVerificationDependencies
 	}
 	if artifactHash != p.snapshot.ArtifactHash {
 		return fmt.Errorf("prepared audit artifact identity changed")

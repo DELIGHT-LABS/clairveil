@@ -13,6 +13,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/DELIGHT-LABS/clairveil/internal/inputlimit"
 	privacyamount "github.com/DELIGHT-LABS/clairveil/x/privacy/amount"
 	"github.com/consensys/gnark-crypto/ecc"
 	"github.com/consensys/gnark-crypto/ecc/bn254/fr/mimc"
@@ -313,6 +314,29 @@ func TestTransferAndWithdrawProofJSONDecodeIsStrict(t *testing.T) {
 			require.ErrorContains(t, tt.decode([]byte(tt.body)), "unknown field")
 		})
 	}
+}
+
+func TestProofJSONRejectsFieldNameAliases(t *testing.T) {
+	_, err := DecodeBatchTransferProofRequestJSON([]byte(`{"Version":"v1","payload":{}}`))
+	require.ErrorContains(t, err, `unknown field "Version"`)
+
+	_, err = DecodeTransferProofRequestJSON([]byte(`{"version":"v2","payload":{"root_hex":"01","ROOT_HEX":"02"}}`))
+	require.ErrorContains(t, err, `unknown field "ROOT_HEX"`)
+
+	_, err = DecodeErrorResponseJSON([]byte(`{"version":"v1","code":"invalid_request","Message":"invalid"}`))
+	require.ErrorContains(t, err, `unknown field "Message"`)
+}
+
+func TestProofFileReadersEnforceRequestAndResponseLimits(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "proof.json")
+	require.NoError(t, os.WriteFile(path, nil, 0o600))
+	require.NoError(t, os.Truncate(path, inputlimit.ResponseBytes+1))
+	_, err := ReadTransferProofResponseFile(path)
+	require.ErrorContains(t, err, fmt.Sprintf("input exceeds size limit of %d bytes", inputlimit.ResponseBytes))
+
+	require.NoError(t, os.Truncate(path, inputlimit.RequestBytes+1))
+	_, err = ReadTransferProofRequestFile(path)
+	require.ErrorContains(t, err, fmt.Sprintf("input exceeds size limit of %d bytes", inputlimit.RequestBytes))
 }
 
 func TestProofFilesReplacePermissiveModes(t *testing.T) {

@@ -1,6 +1,9 @@
 package identity
 
-import "fmt"
+import (
+	"bytes"
+	"fmt"
+)
 
 type PrivacyRootSigner interface {
 	Address() (string, error)
@@ -9,6 +12,8 @@ type PrivacyRootSigner interface {
 }
 
 type PrivacyRootVerifier interface {
+	// PubKeyBytes returns the public key used by VerifyPrivacyRoot.
+	PubKeyBytes() ([]byte, error)
 	VerifyPrivacyRoot(message, signature []byte) error
 }
 
@@ -57,18 +62,25 @@ func ResolveRootSeedMaterial(signer PrivacyRootSigner) (*RootSeedMaterial, error
 	}, nil
 }
 
-func DeriveRootSeedFromMaterial(material *RootSeedMaterial) ([]byte, error) {
+func validateRootSeedMaterial(material *RootSeedMaterial) error {
 	if material == nil {
-		return nil, fmt.Errorf("privacy root material is required")
+		return fmt.Errorf("privacy root material is required")
 	}
 	if material.Address == "" {
-		return nil, fmt.Errorf("privacy root material address is empty")
+		return fmt.Errorf("privacy root material address is empty")
 	}
 	if len(material.TransparentPubKey) == 0 {
-		return nil, fmt.Errorf("privacy root material pubkey bytes are empty")
+		return fmt.Errorf("privacy root material pubkey bytes are empty")
 	}
 	if len(material.Signature) == 0 {
-		return nil, fmt.Errorf("privacy root material signature is empty")
+		return fmt.Errorf("privacy root material signature is empty")
+	}
+	return nil
+}
+
+func DeriveRootSeedFromMaterial(material *RootSeedMaterial) ([]byte, error) {
+	if err := validateRootSeedMaterial(material); err != nil {
+		return nil, err
 	}
 
 	rootSeed := ComputeRootSeed(material.Address, material.TransparentPubKey, material.Signature)
@@ -93,10 +105,21 @@ func VerifyRootSeedMaterial(verifier PrivacyRootVerifier, material *RootSeedMate
 	if verifier == nil {
 		return fmt.Errorf("privacy root verifier is required")
 	}
-	if material == nil {
-		return fmt.Errorf("privacy root material is required")
+	if err := validateRootSeedMaterial(material); err != nil {
+		return err
 	}
-	return verifier.VerifyPrivacyRoot(material.SigningMessage, material.Signature)
+	message := BuildRootSigningMessage(material.Address, material.TransparentPubKey)
+	if !bytes.Equal(message, material.SigningMessage) {
+		return fmt.Errorf("privacy root signing message does not match material")
+	}
+	key, err := verifier.PubKeyBytes()
+	if err != nil {
+		return err
+	}
+	if !bytes.Equal(key, material.TransparentPubKey) {
+		return fmt.Errorf("privacy root verifier pubkey does not match material")
+	}
+	return verifier.VerifyPrivacyRoot(message, material.Signature)
 }
 
 func cloneBytes(bz []byte) []byte {

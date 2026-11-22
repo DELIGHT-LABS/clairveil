@@ -62,6 +62,7 @@ type ArtifactRegistry struct {
 
 	manifestOnce sync.Once
 	manifest     *RuntimeArtifactManifest
+	manifestHash [32]byte
 	manifestErr  error
 
 	cacheMu sync.Mutex
@@ -165,6 +166,18 @@ func (r *ArtifactRegistry) LocalCircuitSetIdentity() (*privacytypes.CircuitSetId
 		return nil, err
 	}
 	return privacytypes.CloneCircuitSetIdentity(manifest.CircuitSetIdentity), nil
+}
+
+// AuditFieldManifestHash returns the SHA-256 of the exact manifest bytes
+// pinned by this registry. It reads metadata only, independent of artifact role.
+func (r *ArtifactRegistry) AuditFieldManifestHash() ([32]byte, error) {
+	if r == nil || r.circuitSetID != AuditFieldCircuitSetID {
+		return [32]byte{}, fmt.Errorf("audit-field artifact registry is required")
+	}
+	if _, err := r.loadManifest(); err != nil {
+		return [32]byte{}, err
+	}
+	return r.manifestHash, nil
 }
 
 // CheckReadiness verifies only the files required by role and circuits. For a
@@ -279,6 +292,7 @@ func (r *ArtifactRegistry) loadManifest() (*RuntimeArtifactManifest, error) {
 			r.manifestErr = err
 			return
 		}
+		r.manifestHash = sha256.Sum256(bz)
 		r.manifest = &manifest
 	})
 	return r.manifest, r.manifestErr
@@ -454,12 +468,7 @@ func (r *ArtifactRegistry) validateManifest(manifest *RuntimeArtifactManifest) e
 }
 func (r *ArtifactRegistry) validateExpectedIdentity(expected *privacytypes.CircuitSetIdentity) error {
 	if r.circuitSetID == AuditFieldCircuitSetID {
-		// loadManifest has validated the complete PI23 identity; readiness also
-		// requires exact equality with this independent expected identity.
-		if expected == nil || expected.CircuitSetId != r.circuitSetID {
-			return fmt.Errorf("audit-field expected identity is required")
-		}
-		return nil
+		return ValidateAuditFieldIdentity(expected)
 	}
 	return privacytypes.ValidateCircuitSetIdentity(expected)
 }

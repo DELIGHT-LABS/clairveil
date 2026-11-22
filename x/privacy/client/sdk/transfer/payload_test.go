@@ -696,3 +696,11 @@ func TestPreparedTransferPayloadAndProofJSONRoundTrip(t *testing.T) {
 	require.NoError(t, err)
 	require.NoError(t, msg.ValidateBasic())
 }
+
+func TestPreparedTransferJSONRequiresCanonicalFieldNames(t *testing.T) {
+	_, err := DecodePreparedTransferPayloadJSON([]byte(`{"version":"v2","inputs":[{"AMOUNT":"7"}]}`))
+	require.ErrorContains(t, err, `unknown field "AMOUNT"`)
+
+	_, err = DecodePreparedTransferProofJSON([]byte(`{"version":"v2","proof_hex":"00","proof_hex":"01"}`))
+	require.ErrorContains(t, err, `duplicate JSON object key "proof_hex"`)
+}

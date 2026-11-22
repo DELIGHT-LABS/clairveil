@@ -2,6 +2,7 @@ package batchtransfer
 
 import (
 	"encoding/json"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -9,6 +10,8 @@ import (
 	"time"
 
 	"github.com/stretchr/testify/require"
+
+	"github.com/DELIGHT-LABS/clairveil/internal/inputlimit"
 )
 
 func TestPreparedBatchTransferFileRoundTripAndPrivateMode(t *testing.T) {
@@ -79,6 +82,26 @@ func TestPreparedBatchTransferFileDecodeIsStrict(t *testing.T) {
 
 	_, err = DecodePreparedBatchTransferProofJSON([]byte(`{"version":"v1","version":"v1"}`))
 	require.ErrorContains(t, err, "duplicate JSON object key")
+
+	alias := strings.Replace(string(payloadBytes), `"rn":`, `"RN":`, 1)
+	_, err = DecodePreparedBatchTransferPayloadJSON([]byte(alias))
+	require.ErrorContains(t, err, `unknown field "RN"`)
+
+	alias = strings.Replace(string(payloadBytes), `"full_disclosure_blinding":`, `"Full_Disclosure_Blinding":`, 1)
+	_, err = DecodePreparedBatchTransferPayloadJSON([]byte(alias))
+	require.ErrorContains(t, err, `unknown field "Full_Disclosure_Blinding"`)
+}
+
+func TestPreparedBatchTransferFileReadersEnforceSizeLimits(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "prepared.json")
+	require.NoError(t, os.WriteFile(path, nil, 0o600))
+	require.NoError(t, os.Truncate(path, inputlimit.ResponseBytes+1))
+	_, err := ReadPreparedBatchTransferProof(path)
+	require.ErrorContains(t, err, fmt.Sprintf("input exceeds size limit of %d bytes", inputlimit.ResponseBytes))
+
+	require.NoError(t, os.Truncate(path, inputlimit.RequestBytes+1))
+	_, err = ReadPreparedBatchTransferPayload(path)
+	require.ErrorContains(t, err, fmt.Sprintf("input exceeds size limit of %d bytes", inputlimit.RequestBytes))
 }
 
 func TestReadPreparedBatchTransferDetectsPayloadMutationAtValidation(t *testing.T) {

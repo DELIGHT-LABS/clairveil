@@ -95,6 +95,36 @@ func (c Collector) Collect(ctx context.Context, source SuccessfulAuditTxSource, 
 	if err != nil {
 		return nil, CollectionFailure{Err: err}
 	}
+	return c.validateRows(ctx, rows, after)
+}
+
+// CosmosAuditCollection binds a closed requested range and its checkpoint to
+// all validated executions collected from the same source state.
+type CosmosAuditCollection struct {
+	identity            CosmosCacheIdentity
+	lastProcessedHeight uint64
+	rows                []CollectedAuditTx
+}
+
+// CollectCosmos collects the entire range, including executions in restored
+// blocks, and keeps the checkpoint from that same collection.
+func (c Collector) CollectCosmos(ctx context.Context, source CosmosTxSource) (*CosmosAuditCollection, error) {
+	if c.Keys == nil || c.Network == ([32]byte{}) || c.Network != source.Network {
+		return nil, fmt.Errorf("collector key history and matching source network are required")
+	}
+	rows, state, err := source.collect(ctx, 0)
+	if err != nil {
+		return nil, CollectionFailure{Err: err}
+	}
+	validated, err := c.validateRows(ctx, rows, 0)
+	if err != nil {
+		return nil, err
+	}
+	identity := CosmosCacheIdentity{Network: source.Network, ChainID: state.ChainID, FromHeight: state.FromHeight, ToHeight: state.ToHeight}
+	return &CosmosAuditCollection{identity: identity, lastProcessedHeight: state.LastProcessedHeight, rows: validated}, nil
+}
+
+func (c Collector) validateRows(ctx context.Context, rows []SuccessfulAuditTx, after uint64) ([]CollectedAuditTx, error) {
 	result := make([]CollectedAuditTx, 0, len(rows))
 	seen := make(map[uint64]struct{}, len(rows))
 	for index, row := range rows {

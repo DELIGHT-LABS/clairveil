@@ -1,15 +1,10 @@
 package cli
 
 import (
-	"encoding/hex"
-	"fmt"
-	"strings"
-
 	crypto_tedwards "github.com/consensys/gnark-crypto/ecc/bn254/twistededwards"
 
 	privacydisclosure "github.com/DELIGHT-LABS/clairveil/x/privacy/client/sdk/disclosure"
 	privacytransfer "github.com/DELIGHT-LABS/clairveil/x/privacy/client/sdk/transfer"
-	privacycrypto "github.com/DELIGHT-LABS/clairveil/x/privacy/crypto"
 	"github.com/DELIGHT-LABS/clairveil/x/privacy/types"
 )
 
@@ -50,13 +45,4 @@ func userDisclosureModeLabel(mode types.UserDisclosureMode) string {
 
 func decodeDisclosurePubKeyHex(value string) (*crypto_tedwards.PointAffine, []byte, error) {
 	return privacytransfer.DecodeDisclosurePubKeyHex(value)
-}
-
-func decodeDisclosurePrivateKeyHex(value string) (privacycrypto.SecretScalar, error) {
-	raw, err := hex.DecodeString(strings.TrimSpace(value))
-	if err != nil {
-		return privacycrypto.SecretScalar{}, fmt.Errorf("invalid disclosure private key hex: %w", err)
-	}
-	defer clear(raw)
-	return privacycrypto.ImportNonzeroScalarBE32(raw)
 }

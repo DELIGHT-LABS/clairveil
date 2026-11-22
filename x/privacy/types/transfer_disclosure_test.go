@@ -217,3 +217,26 @@ func TestDisclosureDigestBlindingPreventsDictionaryMatch(t *testing.T) {
 	_, err = args(big.NewInt(0))
 	require.ErrorContains(t, err, "non-zero")
 }
+
+func TestTransferDisclosureDigestsRequireUint128Amounts(t *testing.T) {
+	max := MaxShieldedAmount()
+	tooLarge := new(big.Int).Add(max, big.NewInt(1))
+	commitment := validFieldBytes()
+	asset, blinding := big.NewInt(7), big.NewInt(41)
+	key := big.NewInt(17)
+
+	for _, amount := range []*big.Int{big.NewInt(0), max, tooLarge, big.NewInt(-1)} {
+		_, userErr := ComputeTransferDisclosureDigestBytes(TransferPrivacyPolicyDiscloseAmount,
+			TransferDisclosureRecipientOutputIndex, commitment, amount, asset,
+			nil, nil, nil, nil, nil, nil, nil, nil, blinding)
+		_, fullErr := ComputeFullTransferDisclosureDigestBytes(TransferDisclosureRecipientOutputIndex,
+			commitment, amount, asset, key, key, key, key, key, key, key, key, blinding)
+		if amount.Sign() < 0 || amount.Cmp(max) > 0 {
+			require.ErrorContains(t, userErr, "amount")
+			require.ErrorContains(t, fullErr, "amount")
+		} else {
+			require.NoError(t, userErr)
+			require.NoError(t, fullErr)
+		}
+	}
+}

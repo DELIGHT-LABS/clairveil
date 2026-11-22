@@ -27,3 +27,20 @@ func TestCosmosFileCacheReadLimits(t *testing.T) {
 	_, err = cache.Load(identity)
 	require.ErrorContains(t, err, "decode audit collector cache")
 }
+
+func TestCosmosFileCacheReportsDirectorySyncOpenFailure(t *testing.T) {
+	dir := t.TempDir()
+	cache := &CosmosFileCache{Path: filepath.Join(dir, "cache.json")}
+	state := newCosmosCacheState(CosmosCacheIdentity{Network: [32]byte{1}, ChainID: "chain-1", FromHeight: 1, ToHeight: 2})
+	require.NoError(t, os.Chmod(dir, 0o300))
+	t.Cleanup(func() { require.NoError(t, os.Chmod(dir, 0o700)) })
+	if f, err := os.Open(dir); err == nil {
+		require.NoError(t, f.Close())
+		t.Skip("test requires directory read permission enforcement")
+	}
+	err := cache.Store(state)
+	require.ErrorIs(t, err, os.ErrPermission)
+	info, err := os.Stat(cache.Path)
+	require.NoError(t, err, "the replacement must have succeeded before directory open failed")
+	require.Equal(t, os.FileMode(0o600), info.Mode().Perm())
+}

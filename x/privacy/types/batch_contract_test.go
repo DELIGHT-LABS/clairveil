@@ -279,3 +279,20 @@ func TestAuditVectorCapacitiesOneAndTwo(t *testing.T) {
 		require.Error(t, err)
 	}
 }
+
+func TestBatchUserDisclosureDigestRequiresUint128Amount(t *testing.T) {
+	zero := new(big.Int)
+	input := BatchUserDisclosureV1Input{
+		Commitment: big.NewInt(19), AssetID: big.NewInt(7), UserDisclosureBlinding: big.NewInt(41),
+		Policy: TransferPrivacyPolicyDiscloseAmount, DisclosedFieldBitmap: TransferPrivacyPolicyDiscloseAmount,
+		SelectedFromSpendKeyX: zero, SelectedFromSpendKeyY: zero, SelectedFromViewKeyX: zero, SelectedFromViewKeyY: zero,
+		SelectedToSpendKeyX: zero, SelectedToSpendKeyY: zero, SelectedToViewKeyX: zero, SelectedToViewKeyY: zero,
+	}
+	input.SelectedAmount = MaxShieldedAmount()
+	_, err := ComputeBatchUserDisclosureDigestV1(input)
+	require.NoError(t, err)
+
+	input.SelectedAmount = new(big.Int).Add(input.SelectedAmount, big.NewInt(1))
+	_, err = ComputeBatchUserDisclosureDigestV1(input)
+	require.ErrorContains(t, err, "128-bit shielded amount limit")
+}

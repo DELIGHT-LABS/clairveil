@@ -5,12 +5,13 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
-	"os"
 	"time"
 
 	sdk "github.com/cosmos/cosmos-sdk/types"
 
+	"github.com/DELIGHT-LABS/clairveil/internal/inputlimit"
 	privatefile "github.com/DELIGHT-LABS/clairveil/internal/privatefile"
+	"github.com/DELIGHT-LABS/clairveil/internal/strictjson"
 	privacyfield "github.com/DELIGHT-LABS/clairveil/x/privacy/client/sdk/field"
 	privacytypes "github.com/DELIGHT-LABS/clairveil/x/privacy/types"
 )
@@ -132,14 +133,14 @@ func ValidatePreparedWithdrawPayloadMetadata(payload PreparedWithdrawPayload, no
 
 func DecodePreparedWithdrawPayloadJSON(payloadBytes []byte) (*PreparedWithdrawPayload, error) {
 	var payload PreparedWithdrawPayload
-	if err := json.Unmarshal(payloadBytes, &payload); err != nil {
+	if err := strictjson.Decode(payloadBytes, &payload); err != nil {
 		return nil, fmt.Errorf("invalid withdraw payload JSON: %w", err)
 	}
 	return &payload, nil
 }
 
 func ReadPreparedWithdrawPayloadFile(path string) (*PreparedWithdrawPayload, error) {
-	payloadBytes, err := os.ReadFile(path)
+	payloadBytes, err := inputlimit.ReadFile(path, inputlimit.RequestBytes)
 	if err != nil {
 		return nil, err
 	}
