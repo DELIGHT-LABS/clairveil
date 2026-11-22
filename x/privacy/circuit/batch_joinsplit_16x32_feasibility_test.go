@@ -12,6 +12,7 @@ import (
 	"time"
 
 	privacytypes "github.com/DELIGHT-LABS/clairveil/x/privacy/types"
+	"github.com/consensys/gnark"
 	"github.com/consensys/gnark-crypto/ecc"
 	"github.com/consensys/gnark-crypto/ecc/bn254/fr"
 	ecc_twistededwards "github.com/consensys/gnark-crypto/ecc/twistededwards"
@@ -288,7 +289,7 @@ func TestBatchJoinSplit16x32FullShapeResourceGate(t *testing.T) {
 		GOOS:            runtime.GOOS,
 		GOARCH:          runtime.GOARCH,
 		GoVersion:       runtime.Version(),
-		GnarkVersion:    "v0.14.0",
+		GnarkVersion:    "v" + gnark.Version.String(),
 		Curve:           "BN254",
 		Backend:         "Groth16",
 		SamplesPerShape: 5,

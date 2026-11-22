@@ -17,6 +17,7 @@ import (
 	"github.com/consensys/gnark/frontend/cs/r1cs"
 	"github.com/stretchr/testify/require"
 
+	"github.com/DELIGHT-LABS/clairveil/x/privacy/circuit/testutil"
 	privacyzk "github.com/DELIGHT-LABS/clairveil/x/privacy/zk"
 )
 
@@ -41,6 +42,7 @@ func TestJoinSplitOldAndNewProofIdentitiesAreMutuallyExclusive(t *testing.T) {
 	require.NoError(t, err)
 
 	previousR1CS := readJoinSplitConstraintSystem(t, previousDir)
+	// The pre-rotation artifact was compiled with gnark v0.14.0 at 381c984.
 	require.Equal(t, 99_765, previousR1CS.GetNbConstraints())
 	previousPK := readJoinSplitProvingKey(t, previousDir)
 	previousVK := readJoinSplitVerifyingKey(t, previousDir)
@@ -52,7 +54,7 @@ func TestJoinSplitOldAndNewProofIdentitiesAreMutuallyExclusive(t *testing.T) {
 	runtime.GC()
 
 	currentR1CS := readJoinSplitConstraintSystem(t, currentDir)
-	require.Equal(t, 100_160, currentR1CS.GetNbConstraints())
+	require.Equal(t, testutil.NoteV1JoinSplitConstraints, currentR1CS.GetNbConstraints())
 	compiledCurrentR1CS, err := frontend.Compile(ecc.BN254.ScalarField(), r1cs.NewBuilder, &JoinSplitCircuit{})
 	require.NoError(t, err)
 	require.Equal(

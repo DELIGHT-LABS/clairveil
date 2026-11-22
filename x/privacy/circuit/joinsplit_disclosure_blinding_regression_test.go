@@ -9,7 +9,9 @@ import (
 	"testing"
 	"time"
 
+	"github.com/DELIGHT-LABS/clairveil/x/privacy/circuit/testutil"
 	privacytypes "github.com/DELIGHT-LABS/clairveil/x/privacy/types"
+	"github.com/consensys/gnark"
 	"github.com/consensys/gnark-crypto/ecc"
 	"github.com/consensys/gnark/backend/groth16"
 	"github.com/consensys/gnark/constraint"
@@ -36,7 +38,7 @@ func TestJoinSplitCircuitEnforcesDisclosureBlindingSeparationV1(t *testing.T) {
 	// Pinned gnark v0.16.3 and fixed-q subgroup checks change absolute counts;
 	// disclosure-blinding separation must still add exactly 10 constraints.
 	require.Equal(t, 96_014, legacyControlCCS.GetNbConstraints())
-	require.Equal(t, 96_024, productionCCS.GetNbConstraints())
+	require.Equal(t, testutil.NoteV1JoinSplitConstraints, productionCCS.GetNbConstraints())
 	require.Equal(t, 10, productionCCS.GetNbConstraints()-legacyControlCCS.GetNbConstraints())
 	t.Logf(
 		"JOIN_SPLIT_DISCLOSURE_CONSTRAINT_DELTA legacy_control=%d production=%d delta=%d",
@@ -166,7 +168,7 @@ func TestJoinSplitDisclosureBlindingSeparationResourceGate(t *testing.T) {
 		GOOS:             runtime.GOOS,
 		GOARCH:           runtime.GOARCH,
 		GoVersion:        runtime.Version(),
-		GnarkVersion:     "v0.16.3",
+		GnarkVersion:     "v" + gnark.Version.String(),
 		Curve:            "BN254",
 		Backend:          "Groth16 development setup",
 		LegacyControl:    legacyControl,
@@ -175,7 +177,7 @@ func TestJoinSplitDisclosureBlindingSeparationResourceGate(t *testing.T) {
 		BatchConstraints: 1_083_642,
 	}
 	require.Equal(t, 10, report.ConstraintDelta)
-	require.Equal(t, 96_024, report.Production.ConstraintCount)
+	require.Equal(t, testutil.NoteV1JoinSplitConstraints, report.Production.ConstraintCount)
 	require.Equal(t, int64(164), report.LegacyControl.ProofBytes)
 	require.Equal(t, int64(164), report.Production.ProofBytes)
 
