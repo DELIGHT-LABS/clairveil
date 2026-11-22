@@ -113,6 +113,11 @@ func TestAuditGenesisExportImportRetainsKeyManagementAndPrivacyState(t *testing.
 	metadata.State, metadata.AssetRegistry = state, state.AssetRegistry
 	require.Equal(t, uint64(11), metadata.RestartHeight)
 	require.NoError(t, metadata.Validate())
+	t.Run("withdraw history requires a reserve row", func(t *testing.T) {
+		candidate := *state
+		candidate.ReserveBalances = nil
+		require.ErrorContains(t, candidate.ValidateAuditV4(), "reserve_balances missing")
+	})
 
 	t.Run("scan key across rotations", func(t *testing.T) {
 		candidate := metadata

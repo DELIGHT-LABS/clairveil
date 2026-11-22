@@ -70,6 +70,9 @@ func TestAuditV4ProjectionValidationKeepsLegacyStrict(t *testing.T) {
 	gs.PrivacyGlobalSequence = 1
 	gs.PrivacyScanSummaries = []*PrivacyScanSummaryV2{{Height: 3, GlobalSequence: 1, EventType: EventTypeDeposit, OutputCount: 1, CircuitSetId: AuditFieldCircuitSetID, PayloadVersion: FixedPayloadVersionV1, ScanSchemaVersion: PrivacyScanSchemaVersionV2}}
 	gs.PrivacyScanOutputs = []*PrivacyScanOutputV2{{Height: 3, GlobalSequence: 1, EventType: EventTypeDeposit, CircuitSetId: AuditFieldCircuitSetID, PayloadVersion: FixedPayloadVersionV1, ScanSchemaVersion: PrivacyScanSchemaVersionV2, Commitment: commitment, LeafIndexFound: true}}
+	require.ErrorContains(t, gs.ValidateAuditV4(), "reserve_balances missing")
+	gs.AssetRegistry = append(gs.AssetRegistry, defaultAssetRegistryEntryV1("uother"))
+	gs.ReserveBalances = []*ReserveBalanceV1{{CanonicalDenom: "uclair", TotalDeposited: "0", TotalWithdrawn: "0"}}
 	require.NoError(t, gs.ValidateAuditV4())
 	require.ErrorContains(t, gs.Validate(), "matching privacy event is missing")
 	gs.PrivacyEvents = []*PrivacyEventRecordV1{{Height: 3, GlobalSequence: 1, EventType: EventTypeDeposit}}
@@ -80,6 +83,7 @@ func TestAuditV4ProjectionValidationKeepsLegacyStrict(t *testing.T) {
 	withdraw := &PrivacyScanSummaryV2{Height: 4, GlobalSequence: 2, EventType: EventTypeWithdraw, Nullifiers: gs.Nullifiers, CircuitSetId: AuditFieldCircuitSetID, PayloadVersion: FixedPayloadVersionV1, ScanSchemaVersion: PrivacyScanSchemaVersionV2}
 	gs.PrivacyScanSummaries = append(gs.PrivacyScanSummaries, withdraw)
 	gs.PrivacyGlobalSequence = 2
+	gs.ReserveBalances[0].TotalDeposited, gs.ReserveBalances[0].TotalWithdrawn = "7", "7"
 	require.NoError(t, gs.ValidateAuditV4())
 	t.Run("snapshot heights follow leaf order", func(t *testing.T) {
 		var candidate GenesisState

@@ -108,6 +108,21 @@ func TestBatchProtocolGenesisHelpersRoundTripLosslessly(t *testing.T) {
 	require.Equal(t, sequence, restoredSequence)
 }
 
+func TestGenesisReserveExportIncludesZeroDepositAndOmitsUnusedAsset(t *testing.T) {
+	k, ctx, _ := setupMsgServerKeeper()
+	for _, denom := range []string{"uclair", "uother"} {
+		_, err := k.RegisterCanonicalAssetV1(ctx, denom)
+		require.NoError(t, err)
+	}
+	rows, err := k.ExportGenesisReserveBalancesV1(ctx)
+	require.NoError(t, err)
+	require.Empty(t, rows)
+	require.NoError(t, k.recordReserveDeposit(ctx, sdk.NewInt64Coin("uother", 0)))
+	rows, err = k.ExportGenesisReserveBalancesV1(ctx)
+	require.NoError(t, err)
+	require.Equal(t, []*privacytypes.ReserveBalanceV1{{CanonicalDenom: "uother", TotalDeposited: "0", TotalWithdrawn: "0"}}, rows)
+}
+
 func TestInitGenesisReserveBalancesV1RejectsUnregisteredAsset(t *testing.T) {
 	k, ctx, _ := setupMsgServerKeeper()
 	err := k.InitGenesisReserveBalancesV1(ctx, []*privacytypes.ReserveBalanceV1{{

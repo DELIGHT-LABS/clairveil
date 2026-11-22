@@ -211,9 +211,26 @@ func TestAuditAppExportRestoreRealProofIntegration(t *testing.T) {
 	t.Run("restore a collateralized outstanding deposit", func(t *testing.T) {
 		exported, err := a.ExportAppStateAndValidators(false, nil, nil)
 		require.NoError(t, err)
+		req := abci.RequestInitChain{ChainId: chainID, InitialHeight: exported.Height, AppStateBytes: exported.AppState, Time: now.Add(2 * time.Second), ConsensusParams: &exported.ConsensusParams}
+		t.Run("missing reserve rows", func(t *testing.T) {
+			var modules GenesisState
+			require.NoError(t, json.Unmarshal(exported.AppState, &modules))
+			privacy, err := privacytypes.ParseFreshGenesisV4(modules[privacytypes.ModuleName])
+			require.NoError(t, err)
+			privacy.State.ReserveBalances = nil
+			modules[privacytypes.ModuleName], err = json.Marshal(privacy)
+			require.NoError(t, err)
+			incomplete := req
+			incomplete.AppStateBytes, err = json.Marshal(modules)
+			require.NoError(t, err)
+			rejected := newApp(dbm.NewMemDB(), false)
+			defer rejected.Close()
+			_, err = rejected.InitChain(&incomplete)
+			require.ErrorContains(t, err, "reserve_balances missing")
+		})
 		restored := newApp(dbm.NewMemDB(), false)
 		defer restored.Close()
-		_, err = restored.InitChain(&abci.RequestInitChain{ChainId: chainID, InitialHeight: exported.Height, AppStateBytes: exported.AppState, Time: now.Add(2 * time.Second), ConsensusParams: &exported.ConsensusParams})
+		_, err = restored.InitChain(&req)
 		require.NoError(t, err)
 		reserve, err := restored.PrivacyKeeper.GetReserveSnapshot(restored.GetContextForFinalizeBlock(nil), "uclair")
 		require.NoError(t, err)

@@ -281,6 +281,10 @@ func validateGenesisPrivacyIndexV2(gs GenesisState, auditV4 bool) error {
 		if auditV4 && summary.GlobalSequence != uint64(i)+1 {
 			return fmt.Errorf("privacy_scan_summaries[%d]: expected global sequence %d", i, i+1)
 		}
+		// Even a zero deposit writes a reserve counter. The scan omits its denom.
+		if auditV4 && len(gs.ReserveBalances) == 0 && (summary.EventType == EventTypeDeposit || summary.EventType == EventTypeWithdraw) {
+			return fmt.Errorf("reserve_balances missing for %s at privacy_scan_summaries[%d]", summary.EventType, i)
+		}
 		if len(summary.TxHash) != 0 && len(summary.TxHash) != 32 {
 			return fmt.Errorf("privacy_scan_summaries[%d]: tx_hash must be empty or 32 bytes", i)
 		}
