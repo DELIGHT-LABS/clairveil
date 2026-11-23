@@ -2,7 +2,7 @@
 
 이 문서는 JS/TS SDK 또는 웹월렛 개발자가 Clairveil privacy 기능을 구현할 때 필요한 계약을 한 곳에 모은 문서입니다. 목표는 “Go core가 무엇을 제공하고, JS SDK가 무엇을 구현해야 하는지”를 분명하게 나누는 것입니다.
 
-Current runtime integration은 V2 asset message, V2 audit configuration/key query, 단일 `/v2/prover/audit-field` route를 사용합니다. 뒤에서 보존하는 상세 NoteV1 payload, disclosure mode, staged batch command, `/v1` prover path는 legacy fixture guidance일 뿐 current V2 transaction으로 보내면 안 됩니다.
+현행 연동은 V2 자산 메시지, V2 감사 설정·키 조회, 공통 `/v2/prover/audit-field` 경로를 사용합니다. 단계형 배치 CLI는 V2 준비 파일과 증명 파일을 사용합니다. 뒤에서 다루는 NoteV1 payload와 `/v1` prover 경로는 보관된 fixture의 계약입니다.
 
 ## 1. JS SDK가 제공해야 하는 사용자 기능
 
@@ -285,9 +285,9 @@ x/privacy/client/sdk/transfer/service.go
 - Prepared payload를 prover에 보내기 전과 owner signature를 release하기 전에 semantic validator를 실행합니다. `privacy_disclosure_blinding_v1_contract.json`의 stable secret-free code를 사용하고 error/telemetry에 randomness/blinding 값을 포함하지 않습니다.
 - `expires_at_unix`는 absolute 값이고 chain은 `block_time >= expires_at_unix`에서 거부합니다.
 
-정확한 `JoinSplitCircuit` public-input 순서는 `MerkleRoot`, `ChainDomainHi`, `ChainDomainLo`, `ExpiresAtUnix`, `Nullifier0`, `Nullifier1`, `Commitment0`, `Commitment1`, `UserPrivacyPolicy`, `UserDisclosureDigest`, `FullDisclosureDigest`, `PayloadDigestHi`, `PayloadDigestLo`입니다. Field를 sort하거나 rename하면 안 됩니다. SHA-256 chain/payload digest는 field reduction 없이 big-endian 128-bit limb 두 개로 나눕니다. Chain domain input은 `"clairveil.chain-domain.v1"`, length-prefixed `chain_id`, length-prefixed `circuit_set_id`(`privacy-note-v1`) 순서입니다.
+보존된 NoteV1 `JoinSplitCircuit`의 public-input 순서는 `MerkleRoot`, `ChainDomainHi`, `ChainDomainLo`, `ExpiresAtUnix`, `Nullifier0`, `Nullifier1`, `Commitment0`, `Commitment1`, `UserPrivacyPolicy`, `UserDisclosureDigest`, `FullDisclosureDigest`, `PayloadDigestHi`, `PayloadDigestLo`입니다. Field를 sort하거나 rename하면 안 됩니다. SHA-256 chain/payload digest는 field reduction 없이 big-endian 128-bit limb 두 개로 나눕니다. Chain domain input은 `"clairveil.chain-domain.v1"`, length-prefixed `chain_id`, length-prefixed `circuit_set_id`(`privacy-note-v1`) 순서입니다.
 
-Go 2x2 boundary는 이제 input/output NoteV1 두 개씩, canonical policy, sender public-key projection, recipient output randomness, user/full blinding과 final effect를 전달하는 `JoinSplitOwnerIntentSigningRequestV1`을 사용합니다. `ValidateJoinSplitOwnerIntentSigningRequestV1`은 ordered nullifier, commitment 두 개, value conservation, change ownership, user/audit disclosure digest를 재계산해 final effect와 대조하고 domain, payload digest, final intent, `DBS-01..03`도 검증합니다. `SignValidatedJoinSplitOwnerIntentV1`은 invalid request, redirected change, decoupled projection에서 callback을 호출하지 않습니다. Downstream structured wallet signer도 이 fail-before-sign contract를 유지해야 합니다. Transfer payload `v5`, proof/request/response `v2`, NoteV1, fixed payload encoding, disclosure digest 공식, 13-input schema 변경 없이 `DISCLOSURE-BLINDING-SEPARATION` 구현을 완료했으며 새 JoinSplit VK identity는 `3dd068d67137791666e81e599b8b3b6820f92d8aed8234eca16370b2d54ed112`입니다.
+Go 2x2 boundary는 이제 input/output NoteV1 두 개씩, canonical policy, sender public-key projection, recipient output randomness, user/full blinding과 final effect를 전달하는 `JoinSplitOwnerIntentSigningRequestV1`을 사용합니다. `ValidateJoinSplitOwnerIntentSigningRequestV1`은 ordered nullifier, commitment 두 개, value conservation, change ownership, user/audit disclosure digest를 재계산해 final effect와 대조하고 domain, payload digest, final intent, `DBS-01..03`도 검증합니다. `SignValidatedJoinSplitOwnerIntentV1`은 invalid request, redirected change, decoupled projection에서 callback을 호출하지 않습니다. Downstream structured wallet signer도 이 fail-before-sign contract를 유지해야 합니다. Transfer payload `v5`, proof/request/response `v2`, NoteV1, fixed payload encoding, disclosure digest 공식, 보존된 13-input schema 변경 없이 `DISCLOSURE-BLINDING-SEPARATION` 구현을 완료했으며 새 JoinSplit VK identity는 `3dd068d67137791666e81e599b8b3b6820f92d8aed8234eca16370b2d54ed112`입니다.
 
 Bulk payroll 또는 다른 대량 전송 client에서 쓰는 note reservation은 on-chain protocol이 아니라 client/control-plane layer 계약입니다. Go reference implementation과 fixture는 아래에 있습니다.
 
@@ -301,34 +301,13 @@ Proof 생성 전에 note를 예약하는 JS/TS client는 fixture에 고정된 re
 
 ## 9. Disclosure 구현
 
-사용자 selective disclosure, audit disclosure, sender self-view disclosure는 같은 payload 검증 모델을 사용하지만 plane과 delivery 의미가 다릅니다.
-
-```text
-user disclosure: sender가 선택한 정책과 전달 방식
-audit disclosure: chain audit master key 대상으로 항상 생성
-self-view disclosure: sender 자신의 disclosure key 대상으로 기본 생성
-```
-
-Self-view disclosure는 sender가 나중에 자신이 보낸 transfer의 amount/from/to를 볼 수 있게 하는 encrypted payload입니다. On-chain event에는 `self_view_disclosure_digest`와 `self_view_disclosure_payload`만 들어가며, sender의 static disclosure public key는 노출하지 않습니다. JS SDK는 sender disclosure private key로 self-view payload를 trial decrypt하고, payload 안의 digest와 on-chain digest를 검증해야 합니다.
-
-Audit/self-view plaintext는 같은 fresh full-disclosure blinding을 운반하고 `FullDisclosureDigest`에 대해 검증합니다. Optional user disclosure는 별도의 fresh blinding을 사용합니다. Low-entropy plaintext에서 blinding을 derive하거나 transfer/plane 사이에 재사용하면 안 됩니다.
+V2 전송은 사용자 공개 정책과 발신자 self-view의 payload·digest를 각 `OutputEffect`에 넣습니다. 클라이언트는 확정된 `MsgTransfer.outputs`에서 해당 출력을 읽고, 암호화된 payload는 복호화한 뒤 digest를 검증합니다. 발신자의 self-view와 선택적 사용자 공개에는 각각 독립적인 blinding을 사용합니다. 체인 감사 데이터는 별도의 `AuditAuthorization.envelope`에 들어갑니다. 해당 epoch의 감사 키로 읽는 절차는 [감사 provenance 수집과 검증](clairveil-cli-reference-kr.md#audit-provenance-수집과-검증)에 있습니다.
 
 웹월렛 UI는 user disclosure에 대해 최소 아래 선택지를 제공하면 됩니다.
 
 ```text
 mode: none | public | recipient-encrypted
 policy: all-private | amount | to | amount-to | from | amount-from | from-to | amount-from-to
-```
-
-tx hash로 event를 조회해서 검증 report까지 보는 CLI 대응 command는 아래입니다.
-
-```bash
-clairveild tx privacy decode-transfer-disclosure \
-  --tx-hash <transfer_tx_hash> \
-  --disclosure-plane audit \
-  --from auditor \
-  --keyring-backend test \
-  --report
 ```
 
 Sender self-view를 확인하는 CLI 대응 command는 아래입니다.
@@ -390,41 +369,15 @@ clairveild tx privacy relay-withdraw ./withdraw-payload.json \
   --keyring-backend test
 ```
 
-Client 관점의 relayed withdraw 책임 분리는 아래와 같습니다.
+`prepare-withdraw`는 `version`이 `audit-withdraw-v2`인 JSON을 생성합니다. 파일에는 증명이 포함된 V2 `message`, PI23 `public_inputs`, `artifact_hash`가 들어갑니다. 파일을 전달받은 relayer는 사용자의 shielded secret 없이 만료 전까지 제출할 수 있습니다. 지갑에서 취소하더라도 이미 전달한 파일은 계속 유효합니다.
 
-- user client는 withdraw proof response를 받아 최종 `PreparedWithdrawPayload` JSON을 만듭니다.
-- user client와 relayer 사이의 전달 방식은 제품별 계약입니다. HTTP, QR, deep link, file handoff 모두 가능합니다.
-- payload를 relayer에게 넘긴 뒤에는 `expires_at_unix` 전까지 여전히 제출될 수 있습니다. local cancel, UI dismiss, local reservation release는 이미 만들어진 payload를 무효화하지 않습니다.
-- relayer client/server는 payload의 `payload_hash`, `chain_id`, `recipient`, `expires_at_unix`를 검증하고, 자기 주소를 `MsgWithdraw.creator`로 넣어 sign/broadcast합니다.
-- withdraw 대상 투명 주소는 relayer 주소가 아니라 payload의 `recipient`입니다.
-- 이 repo는 production relay HTTP endpoint를 제공하지 않습니다. 대신 final payload에서 relayer 제출 메시지로 변환되는 계약을 `x/privacy/client/sdk/conformance/testdata/privacy_relay_withdraw_contract.json` fixture로 고정합니다.
+`relay-withdraw`는 `message.expires_at_unix`와 메시지 형식을 검사하고, 현재 체인에서 조회한 감사 키 ID·epoch·artifact hash와 대조합니다. 메시지와 공개 입력의 결합 및 증명을 검증한 후 relayer 주소를 `message.creator`로 설정해 서명하고 방송합니다. 출금 대상은 증명에 결합된 `message.recipient`입니다.
 
-Go SDK 기준 구현 위치는 아래입니다.
-
-```text
-x/privacy/client/sdk/withdraw/prepare.go
-x/privacy/client/sdk/withdraw/prover_payload.go
-x/privacy/client/sdk/withdraw/prove.go
-x/privacy/client/sdk/withdraw/payload.go
-x/privacy/client/sdk/withdraw/build.go
-```
-
-JS SDK가 사용자에게 분명히 보여줘야 하는 제약은 아래입니다.
-
-- withdraw는 change note를 만들지 않습니다.
-- `MsgWithdraw`에는 output note 필드가 없습니다. withdraw를 위해 dummy output commitment나 encrypted note를 만들지 마십시오.
-- exact-match note가 없으면 먼저 shielded self-transfer로 원하는 크기의 note를 만들어야 합니다.
-- relayed withdraw payload는 `chain_id`, `recipient`, `expires_at_unix`, `payload_hash`를 검증해야 합니다.
-- Withdraw prover payload, proof, final payload, prover request/response, relay schema/handoff는 모두 `v2`이며 legacy file은 다시 생성해야 합니다.
-- `spend_intent_signature_hex`는 `SpendIntentV2`를 인증합니다. Recipient는 정확한 raw decoded address byte를 `SHA-256("clairveil.withdraw-recipient.v1" || u32be(len(bytes)) || bytes)`로 hash하고 field reduction 없이 big-endian 128-bit limb 두 개로 나눕니다. Byte를 field element로 변환하거나 leading zero를 제거하면 안 됩니다.
-- 정확한 spend public-input 순서는 `MerkleRoot`, `ChainDomainHi`, `ChainDomainLo`, `ExpiresAtUnix`, `Nullifier`, `Amount`, `RecipientDigestHi`, `RecipientDigestLo`, `AssetID`입니다.
-- `creator`는 relayer가 바꿀 수 있지만 `recipient`, chain, expiry는 proof-bound입니다. `block_time >= expires_at_unix`이면 제출이 실패합니다.
-- relayed withdraw payload는 handoff 후 expiry 전까지 제출 가능하므로, 지갑은 local cancel을 note 재사용 가능 증거로 취급하면 안 됩니다.
-- relayer는 사용자의 shielded secret을 알 필요가 없습니다.
+출금은 정확한 금액의 노트 하나를 소비하며 거스름 노트를 만들지 않습니다. 해당 노트가 없으면 Go CLI는 기본적으로 shielded self-transfer로 준비를 시도합니다. `--auto-plan=false`이면 일치하는 노트가 필요합니다. 현재 파일 형식과 검증 순서는 `x/privacy/client/cli/tx.go`의 `CmdPrepareWithdraw`와 `CmdRelayWithdraw`가 정의합니다. 보존된 `privacy_relay_withdraw_contract.json`은 과거 NoteV1 fixture입니다.
 
 ## 11. Prover 연결 모델
 
-Transport-neutral prover adapter를 유지합니다. HTTP 동작·route·versioning·error·공통 header는 [general prover HTTP API](clairveil-proverd-http-api-kr.md), deposit witness/response 처리는 [deposit API](clairveil-proverd-http-api-kr.md#deposit)만을 따릅니다. Finite timeout과 strict response validation을 적용하고 witness body를 log/persist하지 않으며, 같은 witness를 다른 endpoint에 보내기 전에는 명시적 user/product opt-in을 요구합니다.
+Transport-neutral prover adapter를 유지합니다. 입금을 포함한 네 연산 모두 witness 전송과 응답 검증에 [audit-field HTTP API](clairveil-proverd-http-api-kr.md#현재-route)를 사용합니다. Finite timeout과 strict response validation을 적용하고 witness body를 log/persist하지 않으며, 같은 witness를 다른 endpoint에 보내기 전에는 명시적 user/product opt-in을 요구합니다.
 
 ## 12. JS SDK 구현 단위
 
@@ -476,7 +429,8 @@ JS SDK handoff가 완료되었다고 보려면 아래가 가능해야 합니다.
 - active key epoch의 mandatory V2 audit authorization
 - user disclosure policy/mode label
 - current V2 asset message는 공통 envelope `v1`/PI23 contract의 audit-field proof와 authorization을 요구
-- 보존 legacy fixture: deposit payload/proof/request/response `v1`, transfer payload `v5`와 proof/request/response `v2`, withdraw payload/proof/request/response `v2`, batch payload `batch-transfer-payload-v1`·proof `batch-transfer-proof-v1`·request/response `v1`, disclosure plaintext/query `privacy-fixed-v2`. Current V2 wire가 아님
+- 보존 legacy fixture: deposit payload/proof/request/response `v1`, transfer payload `v5`와 proof/request/response `v2`, withdraw payload/proof/request/response `v2`, batch payload `batch-transfer-payload-v1`·proof `batch-transfer-proof-v1`·request/response `v1`
+- 현재 note·disclosure·encrypted envelope 인코딩 `privacy-fixed-v2`
 - active circuit set `privacy-note-v1-u128-audit-field-v2`, consensus `CircuitSetIdentity` schema `v1`, manifest schema `v2`
 - sole live prover HTTP path `/v2/prover/audit-field`; 나열된 `/v1` route는 보존 fixture 전용
 - conformance fixture files under `x/privacy/client/sdk/conformance/testdata`
@@ -493,12 +447,15 @@ JS SDK handoff가 완료되었다고 보려면 아래가 가능해야 합니다.
 - web UI에서 disclosure 선택지를 어떻게 노출할지
 - downstream chain의 실제 chain-id, denom, gas, fee policy
 
+활성 V2 증명에는 [PI23 순서](clairveil-proverd-http-api-kr.md#현재-route)를 사용합니다.
+
 ## 15. 개발자가 바로 시작할 때 보는 파일
 
 JS SDK 개발자는 아래 파일부터 보면 됩니다.
 
+[시작 가이드의 초기화와 시작](clairveil-getting-started-kr.md#초기화와-시작)부터 확인합니다.
+
 ```text
-docs/clairveil-getting-started-kr.md#7-첫-privacy-흐름
 docs/clairveil-downstream-cosmos-integration-guide-kr.md
 docs/clairveil-operations-guide-kr.md#6-prover-운영
 proto/clairveil/privacy/v1/tx.proto
@@ -532,7 +489,7 @@ Live 증적에는 별도로 문서화한 native V2 harness를 사용합니다. R
 
 ## 17. Batch transfer reference addendum
 
-Repository에는 production core와 reference Go batch builder, bounded proof adapter/HTTP route, decrypting typed scanner, durable payroll integration, staged batch CLI가 포함됩니다. 이 JS SDK handoff에는 해당 contract의 downstream JS/TS 구현이 여전히 필요합니다. Legacy `transfer-batch` helper는 V1 2x2 message를 orchestration하며 current one-proof batch submission은 `clairveil.privacy.v2.MsgBatchTransfer`를 사용합니다.
+Repository에는 production core와 reference Go batch builder, bounded proof adapter/HTTP route, decrypting typed scanner, durable payroll integration, staged batch CLI가 포함됩니다. 이 JS SDK handoff에는 해당 contract의 downstream JS/TS 구현이 여전히 필요합니다. `transfer-batch` helper는 각각의 2x2 proof를 가진 독립적인 V2 `clairveil.privacy.v2.MsgTransfer` 여러 개를 하나의 Cosmos transaction으로 보내며 current one-proof batch submission은 `clairveil.privacy.v2.MsgBatchTransfer`를 사용합니다.
 
 새 SDK 작업에는 아래 breaking rule을 normative하게 적용합니다.
 
@@ -543,7 +500,7 @@ Repository에는 production core와 reference Go batch builder, bounded proof ad
 - Wallet sync는 unified `privacy-scan-v2` projection과 lexicographic cursor `(height, global_sequence, output_index)`를 사용합니다. 전체 cursor를 atomically 저장합니다. 모든 Merkle path는 선택한 root와 정확히 일치하는 snapshot에서 가져와야 하며 current path와 older root를 섞으면 invalid입니다. Current-root path는 incremental node를 사용하므로 online historical-rebuild budget을 소비하지 않습니다. Non-current historical path는 persisted root/count/height metadata를 요구하며 public query는 최대 1,024 leaves와 keeper당 동시 rebuild 2개만 허용하고 그 이상은 `ResourceExhausted`를 반환합니다. Online bound를 넘으면 current root 또는 trusted local historical index를 사용합니다. 별도 offline recovery/export bound는 `MaxMerkleRebuildLeaves`(1,048,576)입니다. Remote historical lookup은 wallet timing과 관심 대상을 노출하므로 privacy warning을 유지하고 product threat model이 요구하면 privacy-preserving infrastructure를 사용합니다.
 - Current `batch-joinsplit-16x32-audit-field-u128-v1`은 `auditfield.PublicInputSchema()`의 public input 23개를 정확히 같은 순서로 사용합니다. 보존된 내부 `BatchJoinSplit16x32` relation의 input 12개는 live prover 계약이 아닙니다. Downstream JS/TS support는 current conformance fixture와 native V2 동작을 독립 재현하기 전까지 feature-gated 상태입니다.
 - Downstream JS/TS batch builder는 `batchtransfer.PrepareAuditV2FromPreparedAuditV2Payload`의 V2 Aux/context/envelope binding을 재현하고 [현재 HTTP 계약](clairveil-proverd-http-api-kr.md)을 따라야 합니다. `AuditOutputsToAux`는 output effect를 인코딩하고, domain `clairveil.audit.aux.v1`의 SHA-256이 `AuxHi`/`AuxLo`를, audit envelope가 `CipherRoot0`/`CipherRoot1`을 결정합니다. 보존된 `CanonicalBatchTransferPayloadBytesV1`은 legacy payload 계약이며 V2 proof binding이 아닙니다. Canonical encoding을 protobuf marshal이나 JSON으로 대체하면 안 됩니다.
-- Artifact loading은 role-aware입니다. Validator는 exact consensus identity를 검증한 뒤 필요한 VK만 load하고 prover는 선택한 R1CS/PK pair만 lazy load합니다. Reference prover admission default는 circuit별 in-flight 1개, queued 4개, positive 8 MiB request limit입니다. 0은 invalid이며 body limit을 비활성화하지 않습니다.
+- Artifact loading은 role-aware입니다. Validator는 exact consensus identity를 검증한 뒤 필요한 VK만 load하고 prover는 선택한 R1CS/PK pair만 lazy load합니다. 기본 설정에서 네 V2 회로가 실행 슬롯 1개와 대기 슬롯 4개를 공유하며 요청 크기 상한은 8 MiB입니다. 0은 invalid이며 body limit을 비활성화하지 않습니다.
 - `provertransport.HTTPHandler`를 직접 노출하지 말고 bounded `proverservice.Handler` wrapper를 사용합니다. Prover request에는 automatic endpoint failover가 없습니다. Cancellation은 대기를 중단하고 response를 버리지만 in-process proving은 solver가 반환할 때까지 계속되면서 admission capacity를 점유할 수 있습니다. Hard cancellation 또는 memory containment가 필요한 production operator는 이 reference 구현 밖에서 process isolation과 termination을 추가해야 합니다.
 
 ## 18. 신뢰성 및 reference payroll handoff

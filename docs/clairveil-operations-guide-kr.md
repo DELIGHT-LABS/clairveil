@@ -44,7 +44,7 @@ clairveil-setup --out artifacts/privacy --development
 
 uint128 확장과 0 deposit 허용을 함께 반영한 현재 회로는 기존 v0.5.x 및 v0.6.0 R1CS/PK/VK와 호환되지 않습니다. 현재 source의 `clairveil-setup --out <new-directory> --development`로 전체 4회로 bundle과 manifest를 다시 생성하고, 새 manifest의 `CircuitSetIdentity`를 fresh genesis의 audit configuration에 반영해야 합니다. 기존 key나 manifest를 재사용하지 말고 node/prover의 strict identity 검증을 통과해야 합니다. In-place 회로 migration은 제공하지 않으며, 이 절차는 development setup으로 production trusted setup을 대신하지 않습니다.
 
-`privacy-note-v1-u128-audit-field-v2`은 `deposit-audit-field-u128-v1`, `spend-audit-field-u128-v1`, `joinsplit-2x2-audit-field-u128-v1`, `batch-joinsplit-16x32-audit-field-u128-v1` exact order의 descriptor를 요구합니다. Validator는 consensus identity를 비교하고 네 VK만 load하며 prover readiness는 선택한 R1CS/PK pair만 lazy load합니다. `privacy_zk_manifest.json` schema `v2`는 ordered descriptor, VK SHA-256, public-input schema SHA-256을 포함해 `CircuitSetIdentity` schema `v1`과 일치해야 합니다. Environment checksum은 추가 consistency check일 뿐 consensus identity를 override할 수 없고, mismatch는 startup/readiness를 실패시켜야 합니다.
+`privacy-note-v1-u128-audit-field-v2`은 `deposit-audit-field-u128-v1`, `spend-audit-field-u128-v1`, `joinsplit-2x2-audit-field-u128-v1`, `batch-joinsplit-16x32-audit-field-u128-v1` exact order의 descriptor를 요구합니다. Validator는 consensus identity를 비교하고 네 VK만 load하며 prover readiness는 선택한 R1CS/PK pair만 lazy load합니다. `privacy_zk_manifest.json` schema `v2`는 ordered descriptor, VK SHA-256, public-input schema SHA-256을 포함해 `CircuitSetIdentity` schema `v1`과 일치해야 합니다. Environment checksum은 추가 consistency check일 뿐 consensus identity를 override할 수 없고, mismatch는 startup/readiness를 실패시켜야 합니다. Standalone prover의 identity 출처와 별도 chain 대조는 [readiness 설명](#runtime-readiness-admission)을 따릅니다.
 
 Repository artifact는 development artifact이며 formal trusted setup이나 production distribution이 아닙니다. Production release는 circuit source commit, generation command, checksum manifest, signer를 기록하고 artifact를 read-only mount하며 directory를 `--audit-artifacts`로 전달하고 stale artifact 또는 chain verifier mismatch를 release blocker로 처리해야 합니다. Node startup은 manifest와 consensus identity 검사를 자동으로 수행합니다. 기록된 batch artifact hash와 resource history는 [clairveil-batch-joinsplit-16x32-kr.md](clairveil-batch-joinsplit-16x32-kr.md)에 남아 있습니다.
 
@@ -105,9 +105,9 @@ Edge와 application body limit을 맞춥니다. `-max-request-bytes 8388608`(8 M
 
 ### Runtime, readiness, admission
 
-`clairveil-proverd`는 audit-field V2 route만 노출합니다. `/healthz`, `/readyz`는 configured prover에서 advertised `routes`, `circuits`를 산출합니다. Development-grade artifact manifest, VK, public-input schema, supplied consensus identity가 runtime과 정확히 일치하지 않으면 readiness는 fail closed합니다.
+`clairveil-proverd`는 audit-field V2 route만 노출합니다. `/healthz`, `/readyz`는 configured prover에서 advertised `routes`, `circuits`를 산출합니다. Standalone binary는 `LocalCircuitSetIdentity()`로 local bundle에서 identity를 만들고 preflight와 handler에 전달합니다. Readiness는 이 local identity를 기준으로 artifact와 schema를 검사하며 목표 체인의 consensus identity와 일치함을 증명하지 않습니다. Operator가 신뢰된 목표 체인의 identity와 bundle을 별도로 대조해야 합니다. Embedded service는 외부에서 신뢰 identity를 handler에 전달할 수 있습니다.
 
-Reference admission default는 circuit별 `max_in_flight=1`, `max_queued=4`입니다. Queue saturation은 retryable busy response를 반환합니다. Request/witness content 없이 in-flight, queued, rejected, canceled, queue-wait, prove-time, CPU, RSS, route/status, latency, auth failure, body-limit rejection, readiness/preflight failure를 export합니다.
+V2 회로 네 개는 `POST /v2/prover/audit-field`의 대기열 하나를 공유합니다. 기본 설정에서 네 회로를 합쳐 한 요청을 실행하고 최대 네 요청을 대기시킵니다. Queue saturation은 retryable busy response를 반환합니다. Request/witness content 없이 in-flight, queued, rejected, canceled, queue-wait, prove-time, CPU, RSS, route/status, latency, auth failure, body-limit rejection, readiness/preflight failure를 export합니다.
 
 Context cancellation은 caller wait를 끝내지만 실행 중인 in-process gnark proof는 반환할 때까지 계속되고 permit을 유지할 수 있습니다. Reference service는 solver를 preempt하지 못합니다. Hard cancellation 또는 OOM containment에는 isolated, memory-limited worker process를 사용하고 종료합니다.
 

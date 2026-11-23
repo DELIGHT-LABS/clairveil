@@ -54,6 +54,8 @@ JSON 금액은 canonical decimal string이고 JS 계산에는 `bigint`를 사용
 
 Client는 반복된 field가 prepared request와 모두 같은지 거부-우선으로 확인하고, V2 message를 만들기 전에 exact local artifact identity와 final PI23으로 local verification을 수행해야 합니다. Framing equality만으로 proof verification이 되지는 않습니다. Prepared object와 witness byte는 시도 직후 지우며 저장하거나 log에 남기지 않습니다.
 
+네 audit-field circuit의 활성 PI23 public-input 순서는 다음과 같습니다: `NetworkHi`, `NetworkLo`, `KeyIDHi`, `KeyIDLo`, `KeyEpoch`, `PKx`, `PKy`, `ExpiresAtUnix`, `MerkleRoot`, `InputCount`, `OutputCount`, `NullifierRoot`, `CommitmentRoot`, `UserDisclosureRoot`, `SelfViewRoot`, `PublicAmount`, `PublicAsset`, `PublicTargetHi`, `PublicTargetLo`, `AuxHi`, `AuxLo`, `CipherRoot0`, `CipherRoot1`.
+
 ## 전송과 error
 
 Route는 `POST` JSON만 받고 `identity`/`gzip` body encoding을 지원하며 raw/decompressed body limit(기본 8 MiB)을 적용합니다. 빈 bearer token은 `-listen`이 명시적 loopback IP(예: `127.0.0.1`, `::1`)일 때만 허용됩니다. Wildcard·비-loopback·hostname bind는 `CLAIRVEIL_PRIVACY_PROVER_BEARER_TOKEN`이 필수이고 공백만 있는 token은 거부됩니다. Token을 설정하면 `/healthz`, `/readyz`, `/debug/vars`를 포함한 route 분기 전에 인증하며, 누락·오류 인증은 readiness나 proving 실행 전에 `401 unauthorized`를 반환합니다. 응답에는 `Content-Type: application/json`, `Cache-Control: no-store`가 붙고 caller는 finite timeout을 설정하며 다른 prover로 자동 failover하면 안 됩니다.

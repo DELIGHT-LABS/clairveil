@@ -2,7 +2,7 @@
 
 This document gathers the contracts needed by JS/TS SDK or web wallet developers implementing Clairveil privacy features. Its goal is to clearly separate what the Go core provides from what the JS SDK must implement.
 
-Current runtime integration uses V2 asset messages, V2 audit configuration/key queries, and the single `/v2/prover/audit-field` route. Detailed NoteV1 payloads, disclosure modes, staged batch commands, and `/v1` prover paths retained later in this document are legacy fixture guidance only; they must not be emitted as current V2 transactions.
+Current runtime integration uses V2 asset messages, V2 audit configuration/key queries, and the shared `/v2/prover/audit-field` route. The staged batch CLI uses V2 preparation and proof files. The NoteV1 payloads and `/v1` prover routes retained below document historical fixtures.
 
 Korean version: [clairveil-js-sdk-handoff-kr.md](clairveil-js-sdk-handoff-kr.md)
 
@@ -287,9 +287,9 @@ Important constraints:
 - Run the semantic validator before sending a prepared payload to any prover and before releasing an owner signature. Use the stable secret-free codes in `privacy_disclosure_blinding_v1_contract.json`; do not include randomness/blinding values in errors or telemetry.
 - `expires_at_unix` is absolute. The chain rejects at `block_time >= expires_at_unix`.
 
-The exact `JoinSplitCircuit` public-input order is: `MerkleRoot`, `ChainDomainHi`, `ChainDomainLo`, `ExpiresAtUnix`, `Nullifier0`, `Nullifier1`, `Commitment0`, `Commitment1`, `UserPrivacyPolicy`, `UserDisclosureDigest`, `FullDisclosureDigest`, `PayloadDigestHi`, `PayloadDigestLo`. Do not sort or rename fields. SHA-256 chain/payload digests are split into two non-reduced big-endian 128-bit limbs. Chain domain input is `"clairveil.chain-domain.v1"`, length-prefixed `chain_id`, then length-prefixed `circuit_set_id` (`privacy-note-v1`).
+The retained NoteV1 `JoinSplitCircuit` public-input order is: `MerkleRoot`, `ChainDomainHi`, `ChainDomainLo`, `ExpiresAtUnix`, `Nullifier0`, `Nullifier1`, `Commitment0`, `Commitment1`, `UserPrivacyPolicy`, `UserDisclosureDigest`, `FullDisclosureDigest`, `PayloadDigestHi`, `PayloadDigestLo`. Do not sort or rename fields. SHA-256 chain/payload digests are split into two non-reduced big-endian 128-bit limbs. Chain domain input is `"clairveil.chain-domain.v1"`, length-prefixed `chain_id`, then length-prefixed `circuit_set_id` (`privacy-note-v1`).
 
-The Go 2x2 boundary now uses `JoinSplitOwnerIntentSigningRequestV1`, which carries both input and output NoteV1 values, the canonical policy, sender public-key projection, recipient output randomness, user/full blindings, and final effect. `ValidateJoinSplitOwnerIntentSigningRequestV1` rebuilds ordered nullifiers, both commitments, value conservation, change ownership, and user/audit disclosure digests, compares them with the final effect, recomputes the domain, payload digest, and final intent, and applies `DBS-01..03`; `SignValidatedJoinSplitOwnerIntentV1` never invokes the callback for an invalid, redirected, or decoupled projection. A downstream structured wallet signer MUST preserve this fail-before-sign contract. Implementation of `DISCLOSURE-BLINDING-SEPARATION` is complete without changing transfer payload `v5`, proof/request/response `v2`, NoteV1, fixed payload encoding, disclosure digest formulas, or the 13-input schema; the new JoinSplit VK identity is `3dd068d67137791666e81e599b8b3b6820f92d8aed8234eca16370b2d54ed112`.
+The Go 2x2 boundary now uses `JoinSplitOwnerIntentSigningRequestV1`, which carries both input and output NoteV1 values, the canonical policy, sender public-key projection, recipient output randomness, user/full blindings, and final effect. `ValidateJoinSplitOwnerIntentSigningRequestV1` rebuilds ordered nullifiers, both commitments, value conservation, change ownership, and user/audit disclosure digests, compares them with the final effect, recomputes the domain, payload digest, and final intent, and applies `DBS-01..03`; `SignValidatedJoinSplitOwnerIntentV1` never invokes the callback for an invalid, redirected, or decoupled projection. A downstream structured wallet signer MUST preserve this fail-before-sign contract. Implementation of `DISCLOSURE-BLINDING-SEPARATION` is complete without changing transfer payload `v5`, proof/request/response `v2`, NoteV1, fixed payload encoding, disclosure digest formulas, or the retained 13-input schema; the new JoinSplit VK identity is `3dd068d67137791666e81e599b8b3b6820f92d8aed8234eca16370b2d54ed112`.
 
 For bulk payroll or other high-volume transfer clients, the note reservation contract is part of the client/control-plane layer rather than the on-chain protocol. The Go reference implementation and fixture are:
 
@@ -303,34 +303,13 @@ JS/TS clients that reserve notes before proof generation should treat `privacy_n
 
 ## 9. Disclosure Implementation
 
-User selective disclosure, audit disclosure, and sender self-view disclosure use the same payload verification model, but they live on different planes and have different delivery meaning.
-
-```text
-user disclosure: sender-selected policy and delivery mode
-audit disclosure: always generated for the chain audit master key
-self-view disclosure: generated by default for the sender's own disclosure key
-```
-
-Self-view disclosure is an encrypted payload that lets the sender later view the amount/from/to details of their own sent transfer. The on-chain event includes only `self_view_disclosure_digest` and `self_view_disclosure_payload`; it intentionally does not expose the sender's static disclosure public key. The JS SDK should trial-decrypt self-view payloads with the sender disclosure private key, then verify the payload digest against the on-chain digest.
-
-Audit and self-view plaintext carry the same fresh full-disclosure blinding and verify against `FullDisclosureDigest`; optional user disclosure uses a different fresh blinding. Never derive a blinding from low-entropy plaintext or reuse it across transfers/planes.
+V2 transfers carry user disclosure and sender self-view payloads and digests in each `OutputEffect`. Read the selected output from the confirmed `MsgTransfer.outputs`, decrypt encrypted payloads, and verify their digests. Use independent blindings for sender self-view and optional user disclosure. The chain audit data uses a separate `AuditAuthorization.envelope`. See [audit provenance](clairveil-cli-reference.md#collect-and-verify-audit-provenance) for the auditor workflow with the key for the applicable epoch.
 
 The web wallet UI should provide at least these user disclosure choices.
 
 ```text
 mode: none | public | recipient-encrypted
 policy: all-private | amount | to | amount-to | from | amount-from | from-to | amount-from-to
-```
-
-The CLI command for fetching the event by tx hash and showing a verification report is:
-
-```bash
-clairveild tx privacy decode-transfer-disclosure \
-  --tx-hash <transfer_tx_hash> \
-  --disclosure-plane audit \
-  --from auditor \
-  --keyring-backend test \
-  --report
 ```
 
 The CLI-equivalent command for sender self-view is:
@@ -392,41 +371,15 @@ clairveild tx privacy relay-withdraw ./withdraw-payload.json \
   --keyring-backend test
 ```
 
-From a client perspective, relayed withdraw splits responsibilities as follows.
+`prepare-withdraw` writes JSON with `version` set to `audit-withdraw-v2`. The file contains the V2 `message` with its proof, the PI23 `public_inputs`, and the `artifact_hash`. A relayer can submit the file before expiry without the user’s shielded secret. Local cancellation leaves a previously shared file usable.
 
-- The user client receives the withdraw proof response and builds the final `PreparedWithdrawPayload` JSON.
-- Transport between the user client and relayer is product-defined. HTTP, QR, deep link, and file handoff are all possible.
-- After the payload is handed to the relayer, it may still be submitted until `expires_at_unix`. Local cancel, UI dismissal, or releasing a local reservation does not invalidate the already-created payload.
-- The relayer client/server validates `payload_hash`, `chain_id`, `recipient`, and `expires_at_unix`, then sets its own address as `MsgWithdraw.creator` before signing and broadcasting.
-- The transparent withdraw target is the payload `recipient`, not the relayer address.
-- This repository does not provide a production relay HTTP endpoint. Instead, it fixes the final-payload-to-relayer-submitted-message contract in `x/privacy/client/sdk/conformance/testdata/privacy_relay_withdraw_contract.json`.
+`relay-withdraw` checks `message.expires_at_unix` and the message structure, then compares the audit key ID, epoch, and artifact hash with the current chain snapshot. It verifies the binding between the message and the public inputs and verifies the proof before setting `message.creator` to the relayer address, signing, and broadcasting. The proof binds the withdrawal destination in `message.recipient`.
 
-The Go SDK implementation is in:
-
-```text
-x/privacy/client/sdk/withdraw/prepare.go
-x/privacy/client/sdk/withdraw/prover_payload.go
-x/privacy/client/sdk/withdraw/prove.go
-x/privacy/client/sdk/withdraw/payload.go
-x/privacy/client/sdk/withdraw/build.go
-```
-
-The JS SDK must clearly show these constraints to users.
-
-- Withdraw does not create a change note.
-- `MsgWithdraw` does not contain output note fields. Do not create a dummy output commitment or encrypted note for withdraw.
-- If there is no exact-match note, the user must first create the desired note size with a shielded self-transfer.
-- Relayed withdraw payload must validate `chain_id`, `recipient`, `expires_at_unix`, and `payload_hash`.
-- Withdraw prover payload, proof, final payload, prover request, prover response, relay schema, and relay handoff are all `v2`; legacy files must be regenerated.
-- `spend_intent_signature_hex` authenticates `SpendIntentV2`. The recipient is hashed from the exact raw decoded address bytes as `SHA-256("clairveil.withdraw-recipient.v1" || u32be(len(bytes)) || bytes)` and split into non-reduced big-endian 128-bit limbs. Do not convert the bytes through a field element or strip leading zeros.
-- The exact spend public-input order is `MerkleRoot`, `ChainDomainHi`, `ChainDomainLo`, `ExpiresAtUnix`, `Nullifier`, `Amount`, `RecipientDigestHi`, `RecipientDigestLo`, `AssetID`.
-- `creator` is intentionally replaceable by a relayer; `recipient`, chain, and expiry are proof-bound. Submission at `block_time >= expires_at_unix` fails.
-- Once handed off, a relayed withdraw payload remains submit-capable until expiry; the wallet must not treat local cancellation as proof that the note is reusable.
-- The relayer does not need to know the user's shielded secret.
+Withdrawal consumes one exact-match note and creates no change note. If the note is missing, the Go CLI attempts a preparatory shielded self-transfer by default. With `--auto-plan=false`, the note must already exist. See `CmdPrepareWithdraw` and `CmdRelayWithdraw` in `x/privacy/client/cli/tx.go` for the current file format and checks. The retained `privacy_relay_withdraw_contract.json` fixture describes the historical NoteV1 relay.
 
 ## 11. Prover Connection Model
 
-Keep a transport-neutral prover adapter. Its HTTP behavior, routes, versioning, errors, and common headers are defined only by the [general prover HTTP API](clairveil-proverd-http-api.md); deposit-specific witness/response handling is defined by the [deposit API](clairveil-proverd-http-api.md#deposit). Apply a finite timeout and strict response validation, never log/persist witness bodies, and require explicit user/product opt-in before sending the same witness to another endpoint.
+Keep a transport-neutral prover adapter. All four operations, including deposits, use the [audit-field HTTP API](clairveil-proverd-http-api.md#current-route) for witness submission and response validation. Apply a finite timeout and strict response validation, never log/persist witness bodies, and require explicit user/product opt-in before sending the same witness to another endpoint.
 
 ## 12. JS SDK Implementation Units
 
@@ -478,7 +431,8 @@ The JS SDK can currently treat these as stable contracts.
 - mandatory V2 audit authorization with active key epoch
 - user disclosure policy/mode labels
 - current V2 asset messages require audit-field proof and authorization under the shared envelope `v1`/PI23 contract
-- retained legacy fixtures: deposit payload/proof/request/response `v1`; transfer payload `v5` and proof/request/response `v2`; withdraw payload/proof/request/response `v2`; batch payload `batch-transfer-payload-v1`, proof `batch-transfer-proof-v1`, and request/response `v1`; disclosure plaintext/query `privacy-fixed-v2`. These are not the current V2 wire.
+- retained legacy fixtures: deposit payload/proof/request/response `v1`; transfer payload `v5` and proof/request/response `v2`; withdraw payload/proof/request/response `v2`; batch payload `batch-transfer-payload-v1`, proof `batch-transfer-proof-v1`, and request/response `v1`.
+- current note, disclosure and encrypted envelope encoding `privacy-fixed-v2`
 - active circuit set `privacy-note-v1-u128-audit-field-v2` with consensus `CircuitSetIdentity` schema `v1` and manifest schema `v2`
 - sole live prover HTTP path `/v2/prover/audit-field`; the listed `/v1` routes are retained fixtures only
 - conformance fixture files under `x/privacy/client/sdk/conformance/testdata`
@@ -495,12 +449,15 @@ The JS SDK still needs to decide these independently.
 - how disclosure choices appear in the web UI
 - the downstream chain's actual chain-id, denom, gas, and fee policy
 
+Use the [PI23 order](clairveil-proverd-http-api.md#current-route) for active V2 proofs.
+
 ## 15. Files Developers Should Read First
 
 JS SDK developers should start with these files.
 
+Start with [initialization and startup](clairveil-getting-started.md#initialize-and-start).
+
 ```text
-docs/clairveil-getting-started.md#7-first-privacy-flow
 docs/clairveil-downstream-cosmos-integration-guide.md
 docs/clairveil-operations-guide.md#6-prover-operations
 proto/clairveil/privacy/v1/tx.proto
@@ -534,7 +491,7 @@ Run commands are maintained with each example and in the [testing guide](clairve
 
 ## 17. Batch Transfer Reference Addendum
 
-The repository now includes the production core plus a reference Go batch builder, bounded proof adapter/HTTP route, decrypting typed scanner, durable payroll integration, and staged batch CLI. This JS SDK handoff still requires a downstream JS/TS implementation of those contracts. The legacy `transfer-batch` helper orchestrates V1 2x2 messages; current one-proof batch submission uses `clairveil.privacy.v2.MsgBatchTransfer`.
+The repository now includes the production core plus a reference Go batch builder, bounded proof adapter/HTTP route, decrypting typed scanner, durable payroll integration, and staged batch CLI. This JS SDK handoff still requires a downstream JS/TS implementation of those contracts. The `transfer-batch` helper sends multiple independent V2 `clairveil.privacy.v2.MsgTransfer` messages, each with its own 2x2 proof, in one Cosmos transaction; current one-proof batch submission uses `clairveil.privacy.v2.MsgBatchTransfer`.
 
 The following rules are breaking and normative for new SDK work:
 
@@ -545,7 +502,7 @@ The following rules are breaking and normative for new SDK work:
 - Wallet synchronization uses the unified `privacy-scan-v2` projection and lexicographic cursor `(height, global_sequence, output_index)`. Persist the whole cursor atomically. Obtain every Merkle path from a snapshot that matches the selected root exactly; mixing a current path with an older root is invalid. Current-root paths use incremental nodes and do not consume the online historical-rebuild budget. A non-current historical path requires persisted root/count/height metadata; the public query admits at most 1,024 leaves and two concurrent rebuilds per keeper, otherwise it returns `ResourceExhausted`. Use the current root or a trusted local historical index above that online bound. The separate offline recovery/export bound remains `MaxMerkleRebuildLeaves` (1,048,576). Remote historical lookups can reveal wallet timing and interest, so retain the privacy warning and use privacy-preserving infrastructure where the product threat model requires it.
 - Current `batch-joinsplit-16x32-audit-field-u128-v1` uses the 23 public inputs in `auditfield.PublicInputSchema()`, in that exact order. The retained inner `BatchJoinSplit16x32` relation's 12 inputs are not the live prover contract. Downstream JS/TS support remains feature-gated until it independently reproduces the current conformance fixtures and native V2 behavior.
 - A downstream JS/TS batch builder must reproduce the V2 Aux/context/envelope binding in `batchtransfer.PrepareAuditV2FromPreparedAuditV2Payload` and follow the [current HTTP contract](clairveil-proverd-http-api.md). `AuditOutputsToAux` encodes output effects; SHA-256 with domain `clairveil.audit.aux.v1` supplies `AuxHi`/`AuxLo`, and the audit envelope supplies `CipherRoot0`/`CipherRoot1`. The retained `CanonicalBatchTransferPayloadBytesV1` is a legacy payload contract, not the V2 proof binding. Do not substitute protobuf marshal or JSON for canonical encoding.
-- Artifact loading is role-aware: validators load only the required VKs after exact consensus identity verification; provers lazily load only selected R1CS/PK pairs. The reference prover admission defaults are one in-flight request and four queued requests per circuit, with a positive 8 MiB request limit. A value of zero is invalid and does not disable the body limit.
+- Artifact loading is role-aware: validators load only the required VKs after exact consensus identity verification; provers lazily load only selected R1CS/PK pairs. The reference prover admission defaults are one in-flight request and four queued requests shared by the four V2 circuits, with a positive 8 MiB request limit. A value of zero is invalid and does not disable the body limit.
 - Never expose `provertransport.HTTPHandler` directly; use the bounded `proverservice.Handler` wrapper. Prover requests have no automatic endpoint failover. Cancellation stops waiting and discards the response, but in-process proving may continue until the solver returns and still holds admission capacity. Production operators that require hard cancellation or memory containment must add process isolation and termination outside this reference implementation.
 
 ## 18. Reliability And Reference Payroll Handoff

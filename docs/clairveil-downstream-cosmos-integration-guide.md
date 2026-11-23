@@ -325,6 +325,16 @@ Also set the actual chain ID on export contexts. V4 `State` uses the explicit `V
 
 After genesis, governance schedules a future key epoch, cancels a pending epoch, or changes the privacy halt through the three V2 management messages. Clients query V2 audit configuration, the key schedule, and epoch history. `show-disclosure-pubkey` is a user/self-view disclosure helper and must not be used to manufacture the initial audit key.
 
+### V4 export restore and reserve checkpoint
+
+New V4 exports include reserve rows for every registered denom, including unused `0/0` rows. Default restore compares the registry with reserve rows and rejects a missing row when the registry remains intact. Structural checks cannot detect a registry entry and its reserve row deleted together, or altered totals with valid collateral; scan summaries omit denom and amount, and bank balances can include surplus.
+
+Older V4 exporters omitted unused rows. Restore such a sparse backup with a reserve checkpoint independently obtained from trusted source-chain material at the same height. A configured checkpoint also checks complete inputs; fresh-chain initialization needs none.
+
+1. Run `clairveild validate /path/to/source-genesis.json --print-reserve-checkpoint` on the trusted source V4 export and independently retain the final 64-character hex value. If the original format is unavailable, export again from the authenticated source DB or archive at committed height `restart_height - 1`. A new export fills `0/0` rows, so its checkpoint differs from the old sparse file; when using that checkpoint, use the new export itself as the restore candidate. A value calculated only from the restore candidate cannot establish source completeness.
+2. Compare with `clairveild validate /path/to/restore-genesis.json --trusted-reserve-checkpoint HEX`. Add `"trusted_restore_reserve_checkpoint": "HEX"` to the node's `--audit-config` JSON so initialization also rejects a mismatch or a missing required checkpoint. A separate host passes the same 32-byte SHA-256 digest as `AuditRuntimeConfig.TrustedRestoreReserveCheckpoint`.
+3. The projection binds the `clairveil/v4/reserve-restore/checkpoint/v1` domain, network digest of chain ID and `network_nonce32`, `initial_height`, `restart_height`, each sorted registry `canonical_denom` and `asset_id`, and each sorted reserve row's `canonical_denom`, `total_deposited`, and `total_withdrawn`. It excludes bank balances, scan records, key history, and other genesis modules. Independently authenticate the complete genesis using trusted source-chain material.
+
 ### 6.1 Audit Private Key Custody
 
 Clairveil accepts the public initial key/PoP and provides an external auditor that verifies original successful transactions and execution events. Creation, storage, access control, epoch rotation, and incident response for audit private keys are the responsibility of the downstream production project.
@@ -415,7 +425,7 @@ tx privacy prove-batch-transfer
 tx privacy broadcast-batch-transfer
 ```
 
-Current one-proof V2 batch submission uses `clairveil.privacy.v2.MsgBatchTransfer` and the shared companion prover route `POST /v2/prover/audit-field`. The older `/v1/proofs/batch-transfer` route and V1 staged contracts are retained documentation/fixtures and are not live fallback endpoints. Likewise, legacy `transfer-batch` sends multiple independent V1 messages and is not the current batch protocol.
+Current one-proof V2 batch submission uses `clairveil.privacy.v2.MsgBatchTransfer` and the shared companion prover route `POST /v2/prover/audit-field`. The older `/v1/proofs/batch-transfer` route and V1 staged contracts are retained documentation/fixtures and are not live fallback endpoints. `transfer-batch` sends multiple independent V2 `clairveil.privacy.v2.MsgTransfer` messages, each with its own 2x2 proof, in one Cosmos transaction.
 
 The query CLI currently exposed directly is:
 

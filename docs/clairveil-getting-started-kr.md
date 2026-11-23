@@ -12,15 +12,37 @@ Go `1.26.11`, Git, Make, Bash와 네 개의 필수 verifier artifact가 들어 �
 
 ## 초기화와 시작
 
-```bash
-clairveild init node-1 \
-  --chain-id reviewed-chain-1 \
-  --audit-config /absolute/path/to/audit-config.json
+이 절은 **빈 home의 단독 개발 체인**을 위한 예제입니다. Python 3도 필요합니다. 두 경로를 먼저 실제 절대 경로로 바꾸고 repository root에서 실행하세요. Config는 새 체인용 public V4 config여야 하며 chain ID와 initial height에 대한 유효한 PoP와 artifact identity가 있어야 합니다. 기존 체인용 config를 임의로 수정해 재사용하지 마세요. `test` keyring은 개발 전용입니다. `uclair`가 bond denom이고 consensus power가 1 이상이 되려면 최소 `1000000uclair`를 위임해야 합니다.
 
-clairveild start \
-  --audit-config /absolute/path/to/audit-config.json \
-  --audit-artifacts /absolute/path/to/reviewed-artifacts
+```bash
+# Run from the repository root after make build. Set these two reviewed paths.
+export AUDIT_CONFIG=/absolute/path/to/fresh-audit-config.json
+export AUDIT_ARTIFACTS=/absolute/path/to/reviewed-artifacts
+export CLAIRVEIL_HOME="$(mktemp -d)"
+printf 'Development home: %s\n' "$CLAIRVEIL_HOME"
+export CHAIN_ID=$(python3 -c 'import json,os; print(json.load(open(os.environ["AUDIT_CONFIG"]))["chain_id"])')
+export INITIAL_HEIGHT=$(python3 -c 'import json,os; print(json.load(open(os.environ["AUDIT_CONFIG"]))["initial_height"])')
+./clairveild init node-1 --home "$CLAIRVEIL_HOME" --chain-id "$CHAIN_ID" \
+  --initial-height "$INITIAL_HEIGHT" --audit-config "$AUDIT_CONFIG"
+./clairveild keys add validator --home "$CLAIRVEIL_HOME" --keyring-backend test
+./clairveild add-genesis-account validator 10000000uclair --home "$CLAIRVEIL_HOME" --keyring-backend test
+./clairveild gentx validator 1000000uclair --home "$CLAIRVEIL_HOME" \
+  --keyring-backend test --chain-id "$CHAIN_ID"
+./clairveild collect-gentxs --home "$CLAIRVEIL_HOME"
+./clairveild start --home "$CLAIRVEIL_HOME" --audit-config "$AUDIT_CONFIG" \
+  --audit-artifacts "$AUDIT_ARTIFACTS" --p2p.laddr=tcp://127.0.0.1:26656
 ```
+
+RPC가 준비되면 노드를 실행해 둔 채 저장소 루트의 다른 터미널에서 블록 높이를 5초 간격으로 조회하세요. 설정의 initial height 이상인 서로 다른 두 높이가 차례로 출력되면 연속 블록 생성을 확인한 것입니다. 첫 블록이 늦게 생성되면 같은 명령으로 관측을 이어가세요.
+
+```bash
+for sample in 1 2 3 4; do
+  ./clairveild status --node tcp://127.0.0.1:26657 | python3 -c 'import json,sys; print(json.load(sys.stdin)["sync_info"]["latest_block_height"])'
+  sleep 5
+done
+```
+
+**기존 체인 합류:** 이 gentx 절차를 실행하지 마세요. 운영자가 제공한 신뢰된 genesis, 동일한 audit config 및 artifact와 peer 설정을 사용하고 해당 네트워크의 합류·검증인 등록 절차를 따릅니다.
 
 `init`은 chain ID와 initial height가 구성 파일과 일치하는지 확인하고 initial audit key, network nonce, circuit identity, canonical asset registry가 든 fresh V4 privacy genesis를 씁니다. `start`는 같은 구성을 local verifier artifact와 대조합니다. Runtime archive, source bundle, offline secret 입력은 없습니다.
 

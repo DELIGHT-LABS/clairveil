@@ -329,7 +329,7 @@ Genesis 뒤에는 governance가 V2 management message 세 개로 future key epoc
 
 이전 V4 exporter는 미사용 denom의 행을 생략했습니다. 이처럼 행이 일부 생략된 기존 백업은 신뢰하는 원 체인의 동일 높이 자료에서 별도로 구한 reserve 체크포인트로 복원할 수 있습니다. 체크포인트를 설정하면 모든 행이 있는 입력에도 같은 대조를 적용합니다. 새 체인 초기화에는 체크포인트가 필요 없습니다.
 
-1. 신뢰하는 원본 V4 export에서 `clairveild validate /path/to/source-genesis.json --print-reserve-checkpoint`를 실행해 마지막 줄의 64자리 16진수 값을 별도로 보관합니다. 이전 형식의 원본을 보유하지 않은 경우에는 인증한 원 DB나 아카이브의 커밋 높이 `restart_height - 1`에서 새 export를 만들어 사용할 수 있습니다. 새 exporter가 `0/0` 행을 채운 체크포인트는 기존 sparse 파일의 값과 다릅니다. 복원 후보에서 계산한 값만으로 원본의 완전성을 입증할 수 없습니다.
+1. 신뢰하는 원본 V4 export에서 `clairveild validate /path/to/source-genesis.json --print-reserve-checkpoint`를 실행해 마지막 줄의 64자리 16진수 값을 별도로 보관합니다. 이전 형식의 원본을 보유하지 않은 경우에는 인증한 원 DB나 아카이브의 커밋 높이 `restart_height - 1`에서 새 export를 만들어 사용할 수 있습니다. 새 exporter가 `0/0` 행을 채운 체크포인트는 기존 sparse 파일의 값과 다르므로, 새 export의 체크포인트를 사용할 때는 그 새 export를 복원 후보로 사용합니다. 복원 후보에서 계산한 값만으로 원본의 완전성을 입증할 수 없습니다.
 2. `clairveild validate /path/to/restore-genesis.json --trusted-reserve-checkpoint HEX`로 동일한 값을 대조합니다. 노드의 `--audit-config` JSON에 `"trusted_restore_reserve_checkpoint": "HEX"`를 넣으면 실제 초기화 시에도 불일치 또는 필수 체크포인트 부재로 복원이 중단됩니다. 별도 호스트는 동일한 32바이트 SHA-256 다이제스트를 `AuditRuntimeConfig.TrustedRestoreReserveCheckpoint`로 전달합니다.
 3. 체크포인트가 고정하는 투영은 `clairveil/v4/reserve-restore/checkpoint/v1` 도메인, chain ID와 `network_nonce32`의 네트워크 다이제스트, `initial_height`, `restart_height`, 정렬된 자산 등록부의 각 `canonical_denom`과 `asset_id`, 정렬된 reserve 행의 각 `canonical_denom`, `total_deposited`, `total_withdrawn`입니다. bank 잔액, scan record, 키 이력, 나머지 genesis 모듈은 투영에 포함되지 않습니다. 전체 genesis의 진본성은 신뢰하는 원 체인 자료로 별도 확인해야 합니다.
 
@@ -423,7 +423,7 @@ tx privacy prove-batch-transfer
 tx privacy broadcast-batch-transfer
 ```
 
-Current one-proof V2 batch submission은 `clairveil.privacy.v2.MsgBatchTransfer`와 공통 companion prover route `POST /v2/prover/audit-field`를 사용합니다. 기존 `/v1/proofs/batch-transfer` route와 V1 staged contract는 보존 문서/fixture이며 live fallback endpoint가 아닙니다. Legacy `transfer-batch`도 여러 독립 V1 message를 보내므로 current batch protocol이 아닙니다.
+Current one-proof V2 batch submission은 `clairveil.privacy.v2.MsgBatchTransfer`와 공통 companion prover route `POST /v2/prover/audit-field`를 사용합니다. 기존 `/v1/proofs/batch-transfer` route와 V1 staged contract는 보존 문서/fixture이며 live fallback endpoint가 아닙니다. `transfer-batch`는 각각의 2x2 proof를 가진 독립적인 V2 `clairveil.privacy.v2.MsgTransfer` 여러 개를 하나의 Cosmos transaction으로 보냅니다.
 
 현재 query CLI로 직접 노출된 command는 아래입니다.
 

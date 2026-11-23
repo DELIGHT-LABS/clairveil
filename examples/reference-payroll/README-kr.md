@@ -72,7 +72,7 @@ final-report.json:
 
 ## One-proof와 legacy 경로
 
-이 demo는 legacy multi-message control-plane 경로다. `transfer-batch`와 `clairveil-payroll ... settle-transfer-batch`는 하나의 Cosmos transaction에 독립 native 2x2 `MsgTransfer` message/proof 여러 개를 넣는다. 이 경로는 regression/tutorial 용도이며 one-proof batch라고 설명·제출·reconcile·capacity plan하면 안 된다.
+이 demo는 급여 상태 전이를 시뮬레이션한다. 실제 다중 메시지 지급에서 `clairveild tx privacy transfer-batch`는 각각 2x2 증명을 가진 V2 `MsgTransfer` 여러 개를 Cosmos 거래 하나에 담아 제출한다. 제출 후 `clairveil-payroll settle-transfer-batch`가 거래 결과와 수취 노트 증거를 계획과 대조하고 예약 상태를 갱신한다.
 
 Payroll batch integration과 `/v1/proofs/batch-transfer` route는 legacy-only이며 현행 V2 workflow가 아니다. Current V2는 `clairveil.privacy.v2.MsgBatchTransfer`와 공통 `POST /v2/prover/audit-field` route를 사용한다. [legacy reference 경계](../../docs/clairveil-getting-started-kr.md#8-legacy-batchjoinsplit16x32-reference)를 참고한다.
 
@@ -80,7 +80,7 @@ Payroll batch integration과 `/v1/proofs/batch-transfer` route는 legacy-only이
 
 불일치가 있으면 다음 순서로 판단한다.
 
-1. Consensus protocol과 구현: [`proto/clairveil/privacy/v1/tx.proto`](../../proto/clairveil/privacy/v1/tx.proto), `x/privacy/types`, keeper, [batch contract](../../docs/clairveil-batch-joinsplit-16x32-kr.md).
+1. 현행 자산 메시지는 [V2 거래 스키마](../../proto/clairveil/privacy/v2/tx.proto)와 keeper를 따른다. [V1 거래 스키마](../../proto/clairveil/privacy/v1/tx.proto)와 [보관된 배치 계약](../../docs/clairveil-batch-joinsplit-16x32-kr.md)은 과거 급여 배치 연동을 설명한다.
 2. Cross-client boundary: [batch-transfer fixture](../../x/privacy/client/sdk/conformance/testdata/privacy_batch_transfer_v1_contract.json), [reservation fixture](../../x/privacy/client/sdk/conformance/testdata/privacy_note_reservation_contract.json), `x/privacy/client/sdk/conformance` test.
 3. Reference behavior: `x/privacy/client/sdk/batchtransfer`, `x/privacy/client/sdk/reservation`, `x/privacy/client/sdk/payroll`, [CLI reference](../../docs/clairveil-cli-reference-kr.md), [JS SDK handoff](../../docs/clairveil-js-sdk-handoff-kr.md).
 

@@ -68,7 +68,7 @@ Wallet은 note scan/selection, Merkle path query, chain/expiry/output/disclosure
 
 ### BatchJoinSplit16x32 transfer
 
-batch reference integration flow는 1..16 input과 1..32 payment/change/padding output을 준비하고 proof 하나와 `MsgBatchTransfer` 하나를 만듭니다. `transfer-batch-16x32`가 이 flow입니다. Legacy `transfer-batch` command는 여러 독립 `MsgTransfer`를 한 Cosmos transaction에 넣으며 batch circuit protocol이 아닙니다.
+`transfer-batch-16x32`는 입력 1..16개와 지급·거스름돈·패딩 출력 1..32개를 준비해 증명 하나와 V2 `MsgBatchTransfer` 하나를 만듭니다. `transfer-batch`는 각각 2x2 증명을 가진 V2 `MsgTransfer` 여러 개를 Cosmos 거래 하나에 담습니다.
 
 ### Withdraw
 

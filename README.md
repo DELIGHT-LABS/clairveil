@@ -36,8 +36,8 @@ It packages shielded identity derived from transparent accounts, shielded deposi
 | --- | --- |
 | Publication status | `PUBLICATION_READY_EXPERIMENTAL`; source/reference publication, not production deployment approval |
 | Consensus circuit set | `privacy-note-v1-u128-audit-field-v2` with audit-field V2 runtime state |
-| Current client contract | V2 asset messages; audit-field request/response envelope `v1` with exact artifact binding and final PI23 |
-| Retained legacy fixtures | `privacy-fixed-v2`; transfer payload `v5`, proof/prover contract `v2` |
+| Current client contract | V2 asset messages, `privacy-fixed-v2` note and disclosure encoding, and audit-field request/response envelope `v1` with exact artifact binding and final PI23 |
+| Retained legacy fixtures | Transfer payload `v5`, proof/prover contract `v2` |
 | Batch surface | `BatchJoinSplit16x32`, `MsgBatchTransfer`; Go SDK/prover/scanner/payroll/CLI reference implementation for batch integration |
 | Upgrade boundary | Earlier artifacts, proof jobs, note/scan caches, and non-audited genesis are incompatible; use fresh genesis/reset and rescan |
 | Outstanding production gates | Formal trusted setup, external security/circuit audit, signed production artifacts, and downstream chain/product validation |
@@ -52,15 +52,9 @@ Use Git, Make, Go `1.26.11`, and Bash; repository CI/example checks also need No
 git clone https://github.com/DELIGHT-LABS/clairveil.git
 cd clairveil
 make build
-export CLAIRVEIL_PRIVACY_ZK_ARTIFACT_DIR=/absolute/path/to/audit-field-artifacts
-export CLAIRVEIL_HOME=${CLAIRVEIL_HOME:-"$HOME/.clairveil"}
-./clairveild --home "$CLAIRVEIL_HOME" init node-1 \
-  --chain-id reviewed-chain-1 \
-  --audit-config /absolute/path/to/audit-config.json
-./clairveild --home "$CLAIRVEIL_HOME" start \
-  --audit-config /absolute/path/to/audit-config.json \
-  --audit-artifacts "$CLAIRVEIL_PRIVACY_ZK_ARTIFACT_DIR"
 ```
+
+Follow the [single-validator development setup](docs/clairveil-getting-started.md#initialize-and-start) for the complete empty-home commands, height check, and existing-chain guidance.
 
 The reviewed V4 configuration carries public network/key metadata only. `init` writes small V4 metadata and standard privacy genesis; `start` verifies the local artifacts. There is no replay runtime bundle or offline secret input. The current audit-field bundle remains development-grade, not a production trusted setup.
 

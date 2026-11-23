@@ -284,17 +284,7 @@ clairveild tx privacy decode-transfer-disclosure \
   --report
 ```
 
-Audit disclosure:
-
-```bash
-clairveild tx privacy decode-transfer-disclosure \
-  --tx-hash "$(cat out/transfer-recipient.txhash)" \
-  --disclosure-plane audit \
-  --from auditor \
-  --keyring-backend test \
-  --node tcp://localhost:26657 \
-  --report
-```
+For V2 chain audit data, use `clairveil-auditor` as described in [audit provenance](#collect-and-verify-audit-provenance). The `--disclosure-plane audit` option reads per-output disclosures from legacy transfer events.
 
 Sender self-view disclosure:
 
@@ -312,7 +302,7 @@ Main flags:
 
 | Flag | Meaning |
 | --- | --- |
-| `--tx-hash` | Find disclosure payload from tx events |
+| `--tx-hash` | Find disclosure in legacy events or V2 transfer message outputs |
 | `--disclosure-plane` | `auto`, `public`, `recipient`, `self-view`, `audit` |
 | `--from` | Account used to derive a disclosure private key from keyring |
 | `--disclosure-privkey-stdin` | Read a 64-character hex disclosure private key from a private input stream |
@@ -486,7 +476,7 @@ clairveil-proverd \
 
 Follow the remote production profile in [clairveil-operations-guide.md](clairveil-operations-guide.md#6-prover-operations).
 
-`clairveil-proverd` serves only audit-field V2 and requires its artifact directory. It compares local VK/public-input schema hashes to the runtime `CircuitSetIdentity`; checksum env values cannot override it. Validators need VK only, while `clairveil-proverd` lazily loads R1CS/PK for proof generation. An empty `CLAIRVEIL_PRIVACY_PROVER_BEARER_TOKEN` is allowed only for a literal loopback IP bind; wildcard, non-loopback, and hostname binds require a token, and whitespace-only values are invalid. When configured, the token is required for every route, including health/readiness/metrics probes. The bundle remains development-grade, and prover endpoint failover is off by default and requires explicit privacy opt-in.
+`clairveil-proverd` serves only audit-field V2 and requires its artifact directory. The standalone daemon checks the VK and public-input schema against the identity derived from its local bundle. Compare that identity separately with the target chain’s trusted identity. Checksum environment variables cannot override these checks. Validators need VK only, while `clairveil-proverd` lazily loads R1CS/PK for proof generation. An empty `CLAIRVEIL_PRIVACY_PROVER_BEARER_TOKEN` is allowed only for a literal loopback IP bind; wildcard, non-loopback, and hostname binds require a token, and whitespace-only values are invalid. When configured, the token is required for every route, including health/readiness/metrics probes. The bundle remains development-grade, and prover endpoint failover is off by default and requires explicit privacy opt-in.
 
 ### clairveil-payroll
 
@@ -566,6 +556,6 @@ The V2 circuit set generated and checked by the CLI is `privacy-note-v1-u128-aud
 
 Wallet scan state is ordered by the complete cursor `(height, global_sequence, output_index)`. Any spend path must be obtained from a snapshot for exactly the selected root. Current-root paths use incremental nodes and do not consume the online historical-rebuild budget. A non-current historical path requires persisted root/count/height metadata; the public query admits at most 1,024 leaves and two concurrent rebuilds per keeper, otherwise it returns `ResourceExhausted`. Use the current root or a trusted local historical index above that online bound. The separate offline recovery/export bound remains `MaxMerkleRebuildLeaves` (1,048,576). Remote historical root/path queries can reveal wallet interest, so retain the privacy warning and prefer local or privacy-preserving infrastructure when that matters.
 
-The chain core and CLI now implement `BatchJoinSplit16x32`/`MsgBatchTransfer` through `transfer-batch-16x32` and its staged companions. The older `transfer-batch` still coordinates independent native 2x2 transfers and must not be presented as one 16x32 proof. The live core public schema remains, in order, `MerkleRoot`, `ChainDomainHi`, `ChainDomainLo`, `ExpiresAtUnix`, `InputCount`, `OutputCount`, `NullifierRoot`, `CommitmentRoot`, `UserDisclosureRoot`, `FullDisclosureRoot`, `PayloadDigestHi`, `PayloadDigestLo`.
+`transfer-batch` places multiple independent V2 `clairveil.privacy.v2.MsgTransfer` messages and their separate 2x2 proofs in one Cosmos transaction. `transfer-batch-16x32` uses one V2 `MsgBatchTransfer` and one 16x32 proof. The active public-input order is the [PI23 contract](clairveil-proverd-http-api.md#current-route); the 12-input schema belongs to the [retained NoteV1 format](clairveil-batch-joinsplit-16x32.md).
 
-`clairveil-proverd` uses the role-aware lazy artifact registry and per-circuit admission defaults of one in-flight and four queued requests. `-max-request-bytes` defaults to `8388608` and must be greater than zero; `0` is invalid and does not disable the limit. Expose the production `proverservice.Handler`; the low-level raw transport handler has its own hard cap but not the service's auth, gzip dual-limit, health/readiness, and timeout policy. Automatic endpoint failover remains disabled. Cancellation may stop the caller while an in-process proof continues and retains its slot; operators needing hard cancellation or memory containment must isolate and terminate worker processes.
+`clairveil-proverd` uses the role-aware lazy artifact registry and shares one execution slot and four waiting slots across the four V2 circuits by default. `-max-request-bytes` defaults to `8388608` and must be greater than zero; `0` is invalid and does not disable the limit. Expose the production `proverservice.Handler`; the low-level raw transport handler has its own hard cap but not the service's auth, gzip dual-limit, health/readiness, and timeout policy. Automatic endpoint failover remains disabled. Cancellation may stop the caller while an in-process proof continues and retains its slot; operators needing hard cancellation or memory containment must isolate and terminate worker processes.

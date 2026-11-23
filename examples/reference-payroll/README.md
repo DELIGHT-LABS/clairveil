@@ -66,7 +66,7 @@ final-report.json:
 
 ## One-proof and legacy paths
 
-This demo is the legacy multi-message control-plane path: `transfer-batch` and `clairveil-payroll ... settle-transfer-batch` place several independent native 2x2 `MsgTransfer` messages and proofs in one Cosmos transaction. It is a regression/tutorial path and must never be described, submitted, reconciled, or capacity-planned as a one-proof batch.
+This demo simulates payroll state transitions. For live multi-message payments, `clairveild tx privacy transfer-batch` submits several V2 `MsgTransfer` messages in one Cosmos transaction, each with its own 2x2 proof. After submission, `clairveil-payroll settle-transfer-batch` checks the transaction result and recipient note evidence against the plan and updates the reservation state.
 
 The payroll batch integration and its `/v1/proofs/batch-transfer` route are legacy-only, not the current V2 workflow. Current V2 uses `clairveil.privacy.v2.MsgBatchTransfer` and the shared `/v2/prover/audit-field` route. See the [legacy reference boundary](../../docs/clairveil-getting-started.md#8-legacy-batchjoinsplit16x32-reference).
 
@@ -74,7 +74,7 @@ The payroll batch integration and its `/v1/proofs/batch-transfer` route are lega
 
 Resolve disagreements in this order:
 
-1. Consensus protocol and implementation: [`proto/clairveil/privacy/v1/tx.proto`](../../proto/clairveil/privacy/v1/tx.proto), `x/privacy/types`, the keeper, and the [batch contract](../../docs/clairveil-batch-joinsplit-16x32.md).
+1. For current asset messages, consult the [V2 transaction schema](../../proto/clairveil/privacy/v2/tx.proto) and the keeper. The [V1 transaction schema](../../proto/clairveil/privacy/v1/tx.proto) and [archived batch contract](../../docs/clairveil-batch-joinsplit-16x32.md) describe the legacy payroll batch integration.
 2. Cross-client boundary: [batch-transfer fixture](../../x/privacy/client/sdk/conformance/testdata/privacy_batch_transfer_v1_contract.json), [reservation fixture](../../x/privacy/client/sdk/conformance/testdata/privacy_note_reservation_contract.json), and `x/privacy/client/sdk/conformance` tests.
 3. Reference behavior: `x/privacy/client/sdk/batchtransfer`, `x/privacy/client/sdk/reservation`, `x/privacy/client/sdk/payroll`, the [CLI reference](../../docs/clairveil-cli-reference.md), and the [JS SDK handoff](../../docs/clairveil-js-sdk-handoff.md).
 

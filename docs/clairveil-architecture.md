@@ -68,7 +68,7 @@ The wallet scans and selects notes, queries Merkle paths, fixes the chain/expiry
 
 ### BatchJoinSplit16x32 transfer
 
-The batch reference integration flow prepares 1..16 inputs and 1..32 payment/change/padding outputs, then produces one proof and one `MsgBatchTransfer`. `transfer-batch-16x32` is this flow. The legacy `transfer-batch` command instead puts multiple independent `MsgTransfer` messages in one Cosmos transaction and is not the batch circuit protocol.
+The `transfer-batch-16x32` command prepares 1..16 inputs and 1..32 payment/change/padding outputs for one proof and one V2 `MsgBatchTransfer`. The `transfer-batch` command puts multiple V2 `MsgTransfer` messages in one Cosmos transaction, each with its own 2x2 proof.
 
 ### Withdraw
 

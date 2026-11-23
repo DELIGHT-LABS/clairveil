@@ -248,4 +248,4 @@ Batch 회로는 exact active prefix와 zero disabled sentinel, 독립적인 dept
 
 `DISCLOSURE-BLINDING-SEPARATION`은 output별 user-vs-note, full-vs-note, full-vs-user inequality와 exact all-private/disabled gating을 강제합니다. Production 2x2는 output-0 relation을 circuit과 shared native/prepared/structured signing validation에서 강제합니다. SDK 전체의 secret freshness는 별도의 더 강한 정책입니다.
 
-12개 public input과 그 순서, vector domain, canonical owner-effect byte, fixed payload, gas coefficient, typed scan state, atomic keeper 순서는 [프로토콜 계약](clairveil-batch-joinsplit-16x32-kr.md)을 단일 기준으로 사용합니다. 변경에는 circuit identity, golden vector, compatibility 검토 갱신이 필요합니다. 잔여 disclosure·운영 위험은 [threat model](clairveil-threat-model-kr.md)에 있습니다.
+보존 NoteV1의 12개 public input과 그 순서, vector domain, canonical owner-effect byte, fixed payload, gas coefficient, typed scan state, atomic keeper 순서는 [프로토콜 계약](clairveil-batch-joinsplit-16x32-kr.md)을 단일 기준으로 사용합니다. 활성 V2 입력은 [PI23 계약](clairveil-proverd-http-api-kr.md#현재-route)을 따릅니다. 변경에는 circuit identity, golden vector, compatibility 검토 갱신이 필요합니다. 잔여 disclosure·운영 위험은 [threat model](clairveil-threat-model-kr.md)에 있습니다.

@@ -54,6 +54,8 @@ The successful response repeats the complete public binding:
 
 Clients must reject a response unless all repeated fields equal their prepared request and then perform local verification with the exact local artifact identity and final PI23 before constructing a V2 message. Framing equality alone is not proof verification. Prepared objects and witness bytes must be cleared after the attempt; do not persist or log either.
 
+The active PI23 public-input order for all four audit-field circuits is: `NetworkHi`, `NetworkLo`, `KeyIDHi`, `KeyIDLo`, `KeyEpoch`, `PKx`, `PKy`, `ExpiresAtUnix`, `MerkleRoot`, `InputCount`, `OutputCount`, `NullifierRoot`, `CommitmentRoot`, `UserDisclosureRoot`, `SelfViewRoot`, `PublicAmount`, `PublicAsset`, `PublicTargetHi`, `PublicTargetLo`, `AuxHi`, `AuxLo`, `CipherRoot0`, `CipherRoot1`.
+
 ## Transport and errors
 
 The route accepts `POST` JSON, supports `identity` or `gzip` body encoding, and applies the configured raw and decompressed body limit (8 MiB by default). An empty bearer token is allowed only when `-listen` uses a literal loopback IP (`127.0.0.1` or `::1`, for example). Wildcard, non-loopback, and hostname binds require `CLAIRVEIL_PRIVACY_PROVER_BEARER_TOKEN`; whitespace-only tokens are invalid. When configured, bearer authentication runs before routing, including `/healthz`, `/readyz`, and `/debug/vars`; missing or invalid credentials return `401 unauthorized` before readiness or proving runs. Responses use `Content-Type: application/json` and `Cache-Control: no-store`; callers set a finite timeout and must not automatically fail over to another prover.

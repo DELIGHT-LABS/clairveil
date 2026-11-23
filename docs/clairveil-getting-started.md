@@ -21,15 +21,37 @@ artifact manifest.
 
 ## Initialize and start
 
-```bash
-clairveild init node-1 \
-  --chain-id reviewed-chain-1 \
-  --audit-config /absolute/path/to/audit-config.json
+This example starts a **single-validator development chain in an empty home**. Python 3 is also required. First replace the two paths with real absolute paths and run from the repository root. The config must be a fresh-chain public V4 config with a valid PoP for its chain ID and initial height and an identity matching the artifacts; do not edit and reuse an existing chain's config. The `test` keyring is for local development only. The bond denom is `uclair`; at least `1000000uclair` must be delegated for nonzero consensus power.
 
-clairveild start \
-  --audit-config /absolute/path/to/audit-config.json \
-  --audit-artifacts /absolute/path/to/reviewed-artifacts
+```bash
+# Run from the repository root after make build. Set these two reviewed paths.
+export AUDIT_CONFIG=/absolute/path/to/fresh-audit-config.json
+export AUDIT_ARTIFACTS=/absolute/path/to/reviewed-artifacts
+export CLAIRVEIL_HOME="$(mktemp -d)"
+printf 'Development home: %s\n' "$CLAIRVEIL_HOME"
+export CHAIN_ID=$(python3 -c 'import json,os; print(json.load(open(os.environ["AUDIT_CONFIG"]))["chain_id"])')
+export INITIAL_HEIGHT=$(python3 -c 'import json,os; print(json.load(open(os.environ["AUDIT_CONFIG"]))["initial_height"])')
+./clairveild init node-1 --home "$CLAIRVEIL_HOME" --chain-id "$CHAIN_ID" \
+  --initial-height "$INITIAL_HEIGHT" --audit-config "$AUDIT_CONFIG"
+./clairveild keys add validator --home "$CLAIRVEIL_HOME" --keyring-backend test
+./clairveild add-genesis-account validator 10000000uclair --home "$CLAIRVEIL_HOME" --keyring-backend test
+./clairveild gentx validator 1000000uclair --home "$CLAIRVEIL_HOME" \
+  --keyring-backend test --chain-id "$CHAIN_ID"
+./clairveild collect-gentxs --home "$CLAIRVEIL_HOME"
+./clairveild start --home "$CLAIRVEIL_HOME" --audit-config "$AUDIT_CONFIG" \
+  --audit-artifacts "$AUDIT_ARTIFACTS" --p2p.laddr=tcp://127.0.0.1:26656
 ```
+
+Once the RPC is ready, leave the node running and sample its height five seconds apart from another terminal at the repository root. Confirm two increasing heights, both at or above the configured initial height. Repeat the observations if the first block takes longer.
+
+```bash
+for sample in 1 2 3 4; do
+  ./clairveild status --node tcp://127.0.0.1:26657 | python3 -c 'import json,sys; print(json.load(sys.stdin)["sync_info"]["latest_block_height"])'
+  sleep 5
+done
+```
+
+**Joining an existing chain:** Do not use this gentx procedure. Obtain the trusted genesis, matching audit config and artifacts, and peer configuration from that network's operators, then follow its join and validator onboarding procedure.
 
 `init` checks that the chain ID and initial height agree with the configuration
 and writes a fresh V4 privacy genesis with the initial audit key, network

@@ -282,17 +282,7 @@ clairveild tx privacy decode-transfer-disclosure \
   --report
 ```
 
-Audit disclosure:
-
-```bash
-clairveild tx privacy decode-transfer-disclosure \
-  --tx-hash "$(cat out/transfer-recipient.txhash)" \
-  --disclosure-plane audit \
-  --from auditor \
-  --keyring-backend test \
-  --node tcp://localhost:26657 \
-  --report
-```
+V2 체인 감사에는 [감사 provenance 수집과 검증](#audit-provenance-수집과-검증)의 `clairveil-auditor`를 사용합니다. `--disclosure-plane audit`은 과거 전송 이벤트에 담긴 개별 공개 payload를 읽는 옵션입니다.
 
 Sender self-view disclosure:
 
@@ -310,7 +300,7 @@ clairveild tx privacy decode-transfer-disclosure \
 
 | flag                   | 의미                                                |
 | ---------------------- | --------------------------------------------------- |
-| `--tx-hash`            | event에서 disclosure payload를 찾아옴               |
+| `--tx-hash`            | 과거 이벤트 또는 V2 전송 메시지 출력에서 disclosure 조회               |
 | `--disclosure-plane`   | `auto`, `public`, `recipient`, `self-view`, `audit` |
 | `--from`               | disclosure private key를 keyring에서 파생할 account |
 | `--disclosure-privkey-stdin` | 보호된 stdin으로 64자리 hex 공개용 개인키를 전달함 |
@@ -484,7 +474,7 @@ clairveil-proverd \
 
 Remote production profile은 [clairveil-operations-guide-kr.md](clairveil-operations-guide-kr.md#6-prover-운영)를 따릅니다.
 
-`clairveil-proverd`는 audit-field V2만 제공하며 artifact directory가 필요합니다. local VK/public-input schema hash를 runtime `CircuitSetIdentity`와 비교하고 checksum env로 override할 수 없습니다. Validator는 VK만 필요하고 `clairveil-proverd`는 proof 생성 시 R1CS/PK를 lazy load합니다. 빈 `CLAIRVEIL_PRIVACY_PROVER_BEARER_TOKEN`은 명시적 loopback IP bind에서만 허용됩니다. Wildcard·비-loopback·hostname bind에는 token이 필수이고 공백만 있는 값은 거부합니다. Token이 설정되면 health/readiness/metrics probe를 포함한 모든 route에서 이를 요구합니다. Bundle은 development-grade로 남으며 prover endpoint failover는 기본 off이고 explicit privacy opt-in이 필요합니다.
+`clairveil-proverd`는 audit-field V2만 제공하며 artifact directory가 필요합니다. 독립 실행 시 로컬 번들에서 도출한 identity를 기준으로 VK와 public-input schema를 검사합니다. 운영자는 이 identity를 대상 체인의 신뢰된 identity와 별도로 대조해야 합니다. 체크섬 환경 변수로 이 검사를 우회할 수 없습니다. Validator는 VK만 필요하고 `clairveil-proverd`는 proof 생성 시 R1CS/PK를 lazy load합니다. 빈 `CLAIRVEIL_PRIVACY_PROVER_BEARER_TOKEN`은 명시적 loopback IP bind에서만 허용됩니다. Wildcard·비-loopback·hostname bind에는 token이 필수이고 공백만 있는 값은 거부합니다. Token이 설정되면 health/readiness/metrics probe를 포함한 모든 route에서 이를 요구합니다. Bundle은 development-grade로 남으며 prover endpoint failover는 기본 off이고 explicit privacy opt-in이 필요합니다.
 
 ### clairveil-payroll
 
@@ -564,6 +554,6 @@ CLI가 생성하고 검사하는 V2 circuit set은 `privacy-note-v1-u128-audit-f
 
 Wallet scan state는 전체 cursor `(height, global_sequence, output_index)`로 정렬됩니다. 모든 spend path는 선택한 root와 정확히 같은 snapshot에서 얻어야 합니다. Current-root path는 incremental node를 사용하므로 online historical-rebuild budget을 소비하지 않습니다. Non-current historical path는 persisted root/count/height metadata를 요구하며 public query는 최대 1,024 leaves와 keeper당 동시 rebuild 2개만 허용하고 그 이상은 `ResourceExhausted`를 반환합니다. Online bound를 넘으면 current root 또는 trusted local historical index를 사용합니다. 별도 offline recovery/export bound는 `MaxMerkleRebuildLeaves`(1,048,576)입니다. Remote historical root/path query는 wallet interest를 노출하므로 privacy warning을 유지하고 중요하면 local 또는 privacy-preserving infrastructure를 우선합니다.
 
-Chain core와 CLI는 이제 `transfer-batch-16x32` 및 단계형 companion command로 `BatchJoinSplit16x32`/`MsgBatchTransfer`를 구현합니다. 기존 `transfer-batch`는 계속 독립적인 native 2x2 transfer를 coordination하며 하나의 16x32 proof처럼 표현하면 안 됩니다. Live core public schema 순서는 `MerkleRoot`, `ChainDomainHi`, `ChainDomainLo`, `ExpiresAtUnix`, `InputCount`, `OutputCount`, `NullifierRoot`, `CommitmentRoot`, `UserDisclosureRoot`, `FullDisclosureRoot`, `PayloadDigestHi`, `PayloadDigestLo`입니다.
+`transfer-batch`는 여러 독립적인 V2 `clairveil.privacy.v2.MsgTransfer`와 각각의 2x2 proof를 하나의 Cosmos transaction에 담습니다. `transfer-batch-16x32`는 하나의 V2 `MsgBatchTransfer`와 16x32 proof를 사용합니다. 활성 public input 순서는 [PI23 계약](clairveil-proverd-http-api-kr.md#현재-route)을 따릅니다. 12개 입력은 [보존 NoteV1 형식](clairveil-batch-joinsplit-16x32-kr.md)입니다.
 
-`clairveil-proverd`는 role-aware lazy artifact registry와 circuit별 in-flight 1개, queued 4개의 admission default를 사용합니다. `-max-request-bytes` default는 `8388608`이고 0보다 커야 합니다. `0`은 invalid이며 limit을 비활성화하지 않습니다. Production `proverservice.Handler`를 노출합니다. Low-level raw transport handler도 hard cap은 있지만 service의 auth, gzip dual-limit, health/readiness, timeout policy는 없습니다. Automatic endpoint failover는 계속 비활성화합니다. Cancellation으로 caller가 중단되어도 in-process proof가 계속되며 slot을 유지할 수 있습니다. Hard cancellation이나 memory containment가 필요한 operator는 worker process를 isolate하고 terminate해야 합니다.
+`clairveil-proverd`는 role-aware lazy artifact registry를 사용합니다. 기본 설정에서 네 V2 회로가 실행 슬롯 1개와 대기 슬롯 4개를 공유합니다. `-max-request-bytes` default는 `8388608`이고 0보다 커야 합니다. `0`은 invalid이며 limit을 비활성화하지 않습니다. Production `proverservice.Handler`를 노출합니다. Low-level raw transport handler도 hard cap은 있지만 service의 auth, gzip dual-limit, health/readiness, timeout policy는 없습니다. Automatic endpoint failover는 계속 비활성화합니다. Cancellation으로 caller가 중단되어도 in-process proof가 계속되며 slot을 유지할 수 있습니다. Hard cancellation이나 memory containment가 필요한 operator는 worker process를 isolate하고 terminate해야 합니다.
