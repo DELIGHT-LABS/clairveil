@@ -54,11 +54,16 @@ func addAuditV2Flags(cmd *cobra.Command) {
 
 func resolveAuditV2Expiry(cmd *cobra.Command, now time.Time) (time.Time, error) {
 	flags := cmd.Flags()
-	expiry, err := flags.GetDuration(flagAuditExpiry)
-	if err != nil || expiry <= 0 {
-		return time.Time{}, fmt.Errorf("--%s must be positive", flagAuditExpiry)
+	expiresInOnly := flags.Lookup(flagAuditExpiry) == nil && flags.Lookup(flagTransferExpiresIn) != nil
+	var expiry time.Duration
+	if !expiresInOnly {
+		auditExpiry, err := flags.GetDuration(flagAuditExpiry)
+		if err != nil || auditExpiry <= 0 {
+			return time.Time{}, fmt.Errorf("--%s must be positive", flagAuditExpiry)
+		}
+		expiry = auditExpiry
 	}
-	if flags.Changed(flagTransferExpiresIn) {
+	if expiresInOnly || flags.Changed(flagTransferExpiresIn) {
 		seconds, err := flags.GetInt64(flagTransferExpiresIn)
 		if err != nil {
 			return time.Time{}, err

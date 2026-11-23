@@ -143,6 +143,8 @@ func TestShieldedCommandExpiryFlags(t *testing.T) {
 		{name: "transfer matching flags", cmd: CmdTransfer, args: []string{"--audit-expiry=41s", "--expires-in=41"}, want: 41},
 		{name: "transfer conflicting flags", cmd: CmdTransfer, args: []string{"--audit-expiry=41s", "--expires-in=51"}, err: "different validity windows"},
 		{name: "transfer overflow", cmd: CmdTransfer, args: []string{"--expires-in=9223372036854775807"}, err: "supported duration"},
+		{name: "prepare batch transfer defaults", cmd: CmdPrepareBatchTransfer, want: 1800},
+		{name: "prepare batch transfer explicit seconds", cmd: CmdPrepareBatchTransfer, args: []string{"--expires-in=59"}, want: 59},
 		{name: "withdraw defaults", cmd: CmdWithdraw, want: 1800},
 		{name: "withdraw audit", cmd: CmdWithdraw, args: []string{"--audit-expiry=43s"}, want: 43},
 		{name: "prepare withdraw audit", cmd: CmdPrepareWithdraw, args: []string{"--audit-expiry=47s"}, want: 47},
