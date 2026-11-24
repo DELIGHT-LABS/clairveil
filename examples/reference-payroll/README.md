@@ -66,7 +66,7 @@ final-report.json:
 
 ## One-proof and legacy paths
 
-This demo simulates payroll state transitions. For live multi-message payments, `clairveild tx privacy transfer-batch` submits several V2 `MsgTransfer` messages in one Cosmos transaction, each with its own 2x2 proof. After submission, `clairveil-payroll settle-transfer-batch` checks the transaction result and recipient note evidence against the plan and updates the reservation state.
+This demo simulates payroll state transitions. For live multi-message payments, `clairveild tx privacy transfer-batch` submits several V2 `MsgTransfer` messages in one Cosmos transaction, each with its own 2x2 proof. After submission, `clairveil-payroll settle-transfer-batch` checks the transaction result and recipient note evidence against the plan and updates the reservation state. For V2 payments, each item’s `audit_disclosure_digest` is the lowercase hex SHA-256 of that message’s `AuditAuthorization.envelope` bytes.
 
 The payroll batch integration and its `/v1/proofs/batch-transfer` route are legacy-only, not the current V2 workflow. Current V2 uses `clairveil.privacy.v2.MsgBatchTransfer` and the shared `/v2/prover/audit-field` route. See the [legacy reference boundary](../../docs/clairveil-getting-started.md#8-legacy-batchjoinsplit16x32-reference).
 

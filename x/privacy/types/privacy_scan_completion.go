@@ -7,6 +7,10 @@ type privacyScanEventPosition struct {
 	sequence uint64
 }
 
+func (p privacyScanEventPosition) before(q privacyScanEventPosition) bool {
+	return p.height < q.height || (p.height == q.height && p.sequence < q.sequence)
+}
+
 // ValidatePrivacyScanEventCompletion rejects leaving an event with known
 // remaining outputs. The last event may be partial only if pagination resumes
 // there. Stateful callers pass the output count returned on the previous page.
@@ -34,6 +38,7 @@ func ValidatePrivacyScanEventCompletion(after *PrivacyScanCursorV1, priorCount u
 			counts[previous] = priorCount
 		}
 	}
+	start := previous
 	for _, output := range page.Outputs {
 		if output == nil {
 			return 0, fmt.Errorf("nil typed output")
@@ -45,7 +50,18 @@ func ValidatePrivacyScanEventCompletion(after *PrivacyScanCursorV1, priorCount u
 		if count, known := counts[event]; known && output.OutputIndex >= count {
 			return 0, fmt.Errorf("typed output index exceeds event output count")
 		}
+		if event != previous {
+			delete(counts, previous) // Already checked on leaving this event.
+		}
 		previous, lastIndex = event, output.OutputIndex
+	}
+	if next := page.NextCursor; next != nil {
+		end := privacyScanEventPosition{next.Height, next.GlobalSequence}
+		for event, count := range counts {
+			if count > 0 && event != previous && start.before(event) && (!page.HasMore || !end.before(event)) {
+				return 0, fmt.Errorf("typed cursor skips an output-bearing summary")
+			}
+		}
 	}
 	if count := counts[previous]; count > 0 && lastIndex < count-1 {
 		next := page.NextCursor

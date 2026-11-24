@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"flag"
@@ -14,6 +15,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/DELIGHT-LABS/clairveil/internal/notejson"
 	privatefile "github.com/DELIGHT-LABS/clairveil/internal/privatefile"
 	privacypayroll "github.com/DELIGHT-LABS/clairveil/x/privacy/client/sdk/payroll"
 	privacyreservation "github.com/DELIGHT-LABS/clairveil/x/privacy/client/sdk/reservation"
@@ -157,12 +159,13 @@ type listNotesFile struct {
 }
 
 type listNotesFileNote struct {
-	Index     int    `json:"index"`
-	Status    string `json:"status"`
-	Amount    string `json:"amount"`
-	Nullifier string `json:"nullifier,omitempty"`
-	TxHash    string `json:"tx_hash,omitempty"`
-	Height    int64  `json:"height,omitempty"`
+	Note      notejson.Note `json:"note"`
+	Index     int           `json:"index"`
+	Status    string        `json:"status"`
+	Amount    string        `json:"amount"`
+	Nullifier string        `json:"nullifier,omitempty"`
+	TxHash    string        `json:"tx_hash,omitempty"`
+	Height    int64         `json:"height,omitempty"`
 }
 
 type transferBatchResultFile struct {
@@ -314,7 +317,7 @@ func runBuildInputFromNotes(args []string) error {
 	}
 	template.TreasuryNotes = treasuryNotesFromListNotes(notes, template.Denom, ownerKeyID, lookupKeyID)
 	if len(template.TreasuryNotes) == 0 {
-		return fmt.Errorf("no spendable notes found in %s", notesPath)
+		return fmt.Errorf("no spendable notes for %s found in %s", template.Denom, notesPath)
 	}
 	return writeJSONOutput(outPath, template)
 }
@@ -625,11 +628,18 @@ func runSettleTransferBatch(args []string) error {
 	}
 	ctx := context.Background()
 	for i, item := range items {
+		operation, err := store.GetOperation(ctx, item.OperationID)
+		if err != nil {
+			return err
+		}
+		if !planItemMatchesOperation(item, plan.Denom, itemStart+i, *operation) {
+			return fmt.Errorf("settlement item %d does not match the stored payroll operation", itemStart+i)
+		}
 		if err := validateSettlementNullifiers(ctx, store, lookupKeys, item, txResult.Items[i].Nullifiers, i); err != nil {
 			return err
 		}
 	}
-	verifiedDeltas, err := verifyRecipientNoteDeltas(items, txResult.TxHash, recipientBeforePath, recipientAfterPath)
+	verifiedDeltas, err := verifyRecipientNoteDeltas(items, txResult, recipientBeforePath, recipientAfterPath)
 	if err != nil {
 		return err
 	}
@@ -1147,13 +1157,14 @@ func buildStateStatusReport(ctx context.Context, store *privacyreservation.Durab
 }
 
 func treasuryNotesFromListNotes(notes listNotesFile, denom string, ownerKeyID string, lookupKeyID string) []treasuryNoteFile {
+	asset := notejson.DecimalField(privacytypes.ComputeSecretAssetIDV1(strings.TrimSpace(denom)))
 	out := make([]treasuryNoteFile, 0, len(notes.Notes))
 	for _, note := range notes.Notes {
-		if strings.TrimSpace(note.Status) != "spendable" {
+		if strings.TrimSpace(note.Status) != "spendable" || note.Note.Asset != asset {
 			continue
 		}
 		amount := strings.TrimSpace(note.Amount)
-		if amount == "" {
+		if amount == "" || amount != note.Note.Amount {
 			continue
 		}
 		lookupKey := strings.TrimSpace(note.Nullifier)
@@ -1238,13 +1249,9 @@ func validateSettlementRecipientScope(items []privacypayroll.PayrollPlanItem) er
 	return nil
 }
 
-func verifyRecipientNoteDeltas(items []privacypayroll.PayrollPlanItem, txHash string, beforePath string, afterPath string) (map[string]int, error) {
+func verifyRecipientNoteDeltas(items []privacypayroll.PayrollPlanItem, tx transferBatchResultFile, beforePath string, afterPath string) (map[string]int, error) {
 	if strings.TrimSpace(beforePath) == "" || strings.TrimSpace(afterPath) == "" {
 		return nil, fmt.Errorf("both -recipient-before and -recipient-after are required for settle-transfer-batch recipient verification")
-	}
-	txHash = strings.TrimSpace(txHash)
-	if txHash == "" {
-		return nil, fmt.Errorf("recipient verification requires transfer-batch txhash")
 	}
 	before, err := readListNotesFileAtFlag(beforePath, "-recipient-before")
 	if err != nil {
@@ -1254,19 +1261,30 @@ func verifyRecipientNoteDeltas(items []privacypayroll.PayrollPlanItem, txHash st
 	if err != nil {
 		return nil, err
 	}
-	required := make(map[string]int)
-	for _, item := range items {
-		required[payrollItemAmountString(item)]++
+	recipient, err := privacytypes.DecodeShieldedAddressBundle(items[0].RecipientAddress)
+	if err != nil {
+		return nil, err
 	}
-	beforeCounts := spendableNoteCountsByAmountAndTxHash(before, txHash)
-	afterCounts := spendableNoteCountsByAmountAndTxHash(after, txHash)
-	verified := make(map[string]int, len(required))
-	for amount, count := range required {
-		delta := afterCounts[amount] - beforeCounts[amount]
-		if delta < count {
-			return nil, fmt.Errorf("recipient note delta for amount %s from tx %s is %d, expected at least %d", amount, txHash, delta, count)
+	beforeNotes, err := recipientNotesByCommitment(before, tx.TxHash, recipient)
+	if err != nil {
+		return nil, err
+	}
+	afterNotes, err := recipientNotesByCommitment(after, tx.TxHash, recipient)
+	if err != nil {
+		return nil, err
+	}
+	verified := make(map[string]int)
+	for i, item := range items {
+		commitment := strings.ToLower(strings.TrimSpace(tx.Items[i].OutputCommitment))
+		note, found := afterNotes[commitment]
+		_, alreadyPresent := beforeNotes[commitment]
+		amount := payrollItemAmountString(item)
+		asset := notejson.DecimalField(privacytypes.ComputeSecretAssetIDV1(item.Denom))
+		if !found || alreadyPresent || strings.TrimSpace(note.Status) != "spendable" || note.Amount != amount || note.Note.Asset != asset {
+			return nil, fmt.Errorf("missing new recipient note matching item %d of tx %s", i, tx.TxHash)
 		}
-		verified[amount] = delta
+		delete(afterNotes, commitment) // Each output can settle only one payment.
+		verified[amount]++
 	}
 	return verified, nil
 }
@@ -1301,25 +1319,31 @@ func spendableNoteCountsByAmount(notes listNotesFile) map[string]int {
 	return counts
 }
 
-func spendableNoteCountsByAmountAndTxHash(notes listNotesFile, txHash string) map[string]int {
-	counts := make(map[string]int)
-	txHash = strings.TrimSpace(txHash)
-	for _, note := range notes.Notes {
-		if strings.TrimSpace(note.Status) != "spendable" {
+func recipientNotesByCommitment(notes listNotesFile, txHash string, recipient *privacytypes.ShieldedAddressBundle) (map[string]listNotesFileNote, error) {
+	matches := make(map[string]listNotesFileNote)
+	for _, entry := range notes.Notes {
+		if !strings.EqualFold(strings.TrimSpace(entry.TxHash), txHash) {
 			continue
 		}
-		// Cosmos RPC commonly renders tx hashes in uppercase while the typed
-		// privacy scanner stores the same hex bytes in lowercase.
-		if !strings.EqualFold(strings.TrimSpace(note.TxHash), txHash) {
+		note, err := entry.Note.SecretNote()
+		if err != nil {
+			return nil, fmt.Errorf("invalid recipient note at index %d: %w", entry.Index, err)
+		}
+		if entry.Amount != note.Amount.String() {
+			return nil, fmt.Errorf("recipient note amount mismatch at index %d", entry.Index)
+		}
+		if note.ReceiverSpendPubKeyX.Bytes() != recipient.SpendPubKey.X.Bytes() || note.ReceiverSpendPubKeyY.Bytes() != recipient.SpendPubKey.Y.Bytes() ||
+			note.ReceiverViewPubKeyX.Bytes() != recipient.ViewPubKey.X.Bytes() || note.ReceiverViewPubKeyY.Bytes() != recipient.ViewPubKey.Y.Bytes() {
 			continue
 		}
-		amount := strings.TrimSpace(note.Amount)
-		if amount == "" {
-			continue
+		commitment, err := note.CommitmentV1()
+		if err != nil {
+			return nil, err
 		}
-		counts[amount]++
+		raw := commitment.Bytes()
+		matches[hex.EncodeToString(raw[:])] = entry
 	}
-	return counts
+	return matches, nil
 }
 
 func settleTransferBatchItem(ctx context.Context, service privacyreservation.Service, item privacypayroll.PayrollPlanItem, txItemIndex int, itemIndex int, tx transferBatchResultFile, leaseOwner string, leaseTTL time.Duration) (results []reconcileItemReport, runErr error) {
@@ -1452,8 +1476,8 @@ func settlementEvidenceForItem(item privacypayroll.PayrollPlanItem, txItemIndex 
 		UserDisclosureDigest:     strings.TrimSpace(txItem.UserDisclosureDigest),
 		AuditDisclosureDigest:    auditDigest,
 		SelfViewDisclosureDigest: strings.TrimSpace(txItem.SelfViewDisclosureDigest),
-		RecipientHash:            item.ExpectedRecipientHash,
-		AmountHash:               item.ExpectedAmountHash,
+		RecipientHash:            privacypayroll.HashRecipient(item.RecipientAddress),
+		AmountHash:               privacypayroll.HashAmount(item.Denom, item.Amount),
 		Denom:                    item.Denom,
 		BatchItemIndex:           itemIndex,
 		BatchItemIndexKnown:      true,

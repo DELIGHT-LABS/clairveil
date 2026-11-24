@@ -133,6 +133,32 @@ func TestTypedScannerResumesPartialCursorAtSameHeight(t *testing.T) {
 	require.Len(t, result.Notes, 1)
 }
 
+func TestTypedScannerResumesAnnouncedEventBeforeSavingCursor(t *testing.T) {
+	seed := []byte("typed-wallet-byte-limit")
+	outputs, used := typedOwnedBatchOutputs(t, seed, 1)
+	firstCursor := &privacytypes.PrivacyScanCursorV1{Height: 10, GlobalSequence: 6}
+	announced := &privacytypes.PrivacyScanSummaryV2{Height: 10, GlobalSequence: 7, OutputCount: 1}
+	first := &privacytypes.QueryPrivacyScanResponse{ScanSchemaVersion: privacytypes.PrivacyScanSchemaVersionV2, HasMore: true,
+		NextCursor: firstCursor, Summaries: []*privacytypes.PrivacyScanSummaryV2{{Height: 10, GlobalSequence: 6}, announced}}
+	second := &privacytypes.QueryPrivacyScanResponse{ScanSchemaVersion: privacytypes.PrivacyScanSchemaVersionV2, NextCursor: firstCursor}
+	source := &typedPrivacyScanSource{latest: 10, responses: []*privacytypes.QueryPrivacyScanResponse{first, second}}
+	wallet := &LocalWalletData{}
+	input := SyncInput{UserAddress: "clair1typed", RootSeed: seed, Wallet: wallet}
+	checker := &stubBatchNullifierUsageChecker{batchUsed: used}
+	_, err := SyncNotes(t.Context(), source, checker, nil, input)
+	require.ErrorContains(t, err, "previously announced")
+	require.Zero(t, wallet.LastHeight)
+	require.Empty(t, wallet.Notes)
+
+	second.Summaries, second.Outputs = []*privacytypes.PrivacyScanSummaryV2{announced}, outputs
+	second.NextCursor = &privacytypes.PrivacyScanCursorV1{Height: 10, GlobalSequence: 7}
+	source.responses = []*privacytypes.QueryPrivacyScanResponse{first, second}
+	result, err := SyncNotes(t.Context(), source, checker, nil, input)
+	require.NoError(t, err)
+	require.Len(t, result.Notes, 1)
+	require.Equal(t, uint64(7), result.Wallet.LastSequence)
+}
+
 func TestTypedScannerRediscoversIndexedGenesisNotesAndKeepsConfirmedSpends(t *testing.T) {
 	ctx := context.Background()
 	rootSeed := []byte("typed-genesis-restart-wallet")

@@ -27,7 +27,6 @@ import (
 	gnarklogger "github.com/consensys/gnark/logger"
 	"github.com/cosmos/cosmos-sdk/client"
 	"github.com/cosmos/gogoproto/proto"
-	"golang.org/x/sys/unix"
 )
 
 const maxAuditKeyringBytes = 1 << 20
@@ -200,27 +199,19 @@ func resolveRequestedRange(cache *privacyaudit.CosmosFileCache, network [32]byte
 }
 
 func readKeyring(path string) (secretHistory, error) {
-	f, err := os.OpenFile(path, os.O_RDONLY|unix.O_NOFOLLOW|unix.O_NONBLOCK, 0)
+	f, size, err := openAuditKeyring(path)
 	if err != nil {
-		return nil, fmt.Errorf("open audit keyring: %w", err)
+		return nil, err
 	}
 	defer f.Close()
 
-	var info unix.Stat_t
-	if err := unix.Fstat(int(f.Fd()), &info); err != nil {
-		return nil, fmt.Errorf("stat audit keyring: %w", err)
-	}
-	if info.Uid != uint32(os.Geteuid()) || info.Mode != unix.S_IFREG|0o600 || info.Size <= 0 || info.Size > maxAuditKeyringBytes {
-		return nil, fmt.Errorf("audit keyring must be a non-empty bounded owner-owned 0600 regular file")
-	}
-
-	raw := make([]byte, int(info.Size)+1)
+	raw := make([]byte, size+1)
 	defer clear(raw)
 	n, err := io.ReadFull(f, raw)
 	if err != nil && err != io.ErrUnexpectedEOF && err != io.EOF {
 		return nil, fmt.Errorf("read audit keyring: %w", err)
 	}
-	if n != int(info.Size) {
+	if n != size {
 		return nil, fmt.Errorf("read audit keyring: file size changed while reading")
 	}
 	raw = raw[:n]

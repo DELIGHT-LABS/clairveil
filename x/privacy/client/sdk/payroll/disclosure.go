@@ -1,6 +1,7 @@
 package payroll
 
 import (
+	"crypto/sha256"
 	"encoding/hex"
 	"fmt"
 	"strings"
@@ -44,8 +45,10 @@ func ValidateDisclosurePolicy(policy PayrollDisclosurePolicy) error {
 	if err := validateOptionalDigestHex(policy.ExpectedUserDisclosureDigest, "expected_user_disclosure_digest"); err != nil {
 		return err
 	}
-	if err := validateOptionalDigestHex(policy.ExpectedAuditDisclosureDigest, "expected_audit_disclosure_digest"); err != nil {
-		return err
+	if digest := policy.ExpectedAuditDisclosureDigest; digest != "" {
+		if _, err := hex.DecodeString(digest); len(digest) != 2*sha256.Size || err != nil {
+			return fmt.Errorf("%w: expected_audit_disclosure_digest must encode 32 bytes of hex", ErrInvalidPayrollInput)
+		}
 	}
 	if err := validateOptionalDigestHex(policy.ExpectedSelfViewDisclosureDigest, "expected_self_view_disclosure_digest"); err != nil {
 		return err

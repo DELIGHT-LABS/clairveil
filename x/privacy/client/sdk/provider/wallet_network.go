@@ -17,6 +17,13 @@ import (
 	privacyscan "github.com/DELIGHT-LABS/clairveil/x/privacy/client/sdk/scan"
 )
 
+// CometBFT normally delivers 16 MiB chunks. Bound both requests and the
+// assembled document before allocating space for decoded data.
+const (
+	maxWalletGenesisChunks = 256
+	maxWalletGenesisBytes  = 256 << 20
+)
+
 type walletGenesisClient interface {
 	Genesis(ctx context.Context) (*cmtcore.ResultGenesis, error)
 }
@@ -47,7 +54,7 @@ func (p ScanQueryProvider) WalletNetwork(ctx context.Context, expectedChainID st
 	if err != nil && strings.Contains(err.Error(), "genesis_chunked") {
 		if chunks, ok := p.RPCClient.(walletGenesisChunkClient); ok {
 			var doc *cmttypes.GenesisDoc
-			doc, err = readWalletGenesisChunks(ctx, chunks)
+			doc, err = readWalletGenesisChunks(ctx, chunks, maxWalletGenesisBytes)
 			genesis = &cmtcore.ResultGenesis{Genesis: doc}
 		}
 	}
@@ -118,7 +125,7 @@ func (p ScanQueryProvider) WalletNetwork(ctx context.Context, expectedChainID st
 	return network, nil
 }
 
-func readWalletGenesisChunks(ctx context.Context, client walletGenesisChunkClient) (*cmttypes.GenesisDoc, error) {
+func readWalletGenesisChunks(ctx context.Context, client walletGenesisChunkClient, maxBytes int) (*cmttypes.GenesisDoc, error) {
 	var contents bytes.Buffer
 	total := 1
 	for i := 0; i < total; i++ {
@@ -129,10 +136,20 @@ func readWalletGenesisChunks(ctx context.Context, client walletGenesisChunkClien
 		if chunk == nil || chunk.ChunkNumber != i || chunk.TotalChunks <= i || (i > 0 && chunk.TotalChunks != total) {
 			return nil, fmt.Errorf("inconsistent genesis chunk %d", i)
 		}
+		if chunk.TotalChunks > maxWalletGenesisChunks {
+			return nil, fmt.Errorf("wallet genesis exceeds %d chunks", maxWalletGenesisChunks)
+		}
 		total = chunk.TotalChunks
+		remaining := maxBytes - contents.Len()
+		if len(chunk.Data) > base64.StdEncoding.EncodedLen(remaining) {
+			return nil, fmt.Errorf("wallet genesis exceeds %d bytes", maxBytes)
+		}
 		decoded, err := base64.StdEncoding.DecodeString(chunk.Data)
 		if err != nil {
 			return nil, fmt.Errorf("decode genesis chunk %d: %w", i, err)
+		}
+		if len(decoded) > remaining {
+			return nil, fmt.Errorf("wallet genesis exceeds %d bytes", maxBytes)
 		}
 		contents.Write(decoded)
 	}

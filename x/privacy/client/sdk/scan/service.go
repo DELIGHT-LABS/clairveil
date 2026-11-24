@@ -8,6 +8,7 @@ import (
 	"strings"
 
 	cmttypes "github.com/cometbft/cometbft/rpc/core/types"
+	"github.com/cosmos/gogoproto/proto"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
 
@@ -312,6 +313,7 @@ func syncNewNotesFromPrivacyScanV2(ctx context.Context, source PrivacyScanV2Sour
 		seen[foundNoteIdentityKey(note)] = struct{}{}
 	}
 	var priorOutputCount uint32
+	var announced []*privacytypes.PrivacyScanSummaryV2
 	for {
 		if err := ctx.Err(); err != nil {
 			return 0, false, err
@@ -329,6 +331,10 @@ func syncNewNotesFromPrivacyScanV2(ctx context.Context, source PrivacyScanV2Sour
 			return 0, false, fmt.Errorf("invalid typed privacy scan response: %w", err)
 		}
 		priorOutputCount, err = privacytypes.ValidatePrivacyScanEventCompletion(cursor, priorOutputCount, response)
+		if err != nil {
+			return 0, false, err
+		}
+		announced, err = nextAnnouncedScanSummaries(announced, response)
 		if err != nil {
 			return 0, false, err
 		}
@@ -364,6 +370,24 @@ func syncNewNotesFromPrivacyScanV2(ctx context.Context, source PrivacyScanV2Sour
 	}
 	changed := len(newlyFound) > 0 || compareScanCursor(cursor, startCursor) != 0
 	return len(newlyFound), changed, nil
+}
+
+// A byte-limited page may report a summary before any of its outputs fit.
+func nextAnnouncedScanSummaries(prior []*privacytypes.PrivacyScanSummaryV2, page *privacytypes.QueryPrivacyScanResponse) ([]*privacytypes.PrivacyScanSummaryV2, error) {
+	var upcoming []*privacytypes.PrivacyScanSummaryV2
+	for _, summary := range page.Summaries {
+		if len(prior) > 0 && proto.Equal(prior[0], summary) {
+			prior = prior[1:]
+		}
+		position := &privacytypes.PrivacyScanCursorV1{Height: summary.Height, GlobalSequence: summary.GlobalSequence}
+		if summary.OutputCount > 0 && compareScanCursor(position, page.NextCursor) > 0 {
+			upcoming = append(upcoming, proto.Clone(summary).(*privacytypes.PrivacyScanSummaryV2))
+		}
+	}
+	if len(prior) != 0 {
+		return nil, fmt.Errorf("typed page omitted or changed a previously announced output event")
+	}
+	return upcoming, nil
 }
 
 func validateTypedScanResponseForSync(response *privacytypes.QueryPrivacyScanResponse, after *privacytypes.PrivacyScanCursorV1, selfViewByEvent map[string]bool) error {

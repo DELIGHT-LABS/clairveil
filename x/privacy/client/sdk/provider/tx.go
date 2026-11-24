@@ -14,6 +14,7 @@ import (
 	"github.com/cosmos/cosmos-sdk/client/flags"
 	"github.com/cosmos/cosmos-sdk/client/tx"
 	sdk "github.com/cosmos/cosmos-sdk/types"
+	sdkerrors "github.com/cosmos/cosmos-sdk/types/errors"
 	signingtypes "github.com/cosmos/cosmos-sdk/types/tx/signing"
 	authsigning "github.com/cosmos/cosmos-sdk/x/auth/signing"
 )
@@ -251,6 +252,10 @@ func (b CosmosTxBroadcaster) BroadcastSignedTxBytes(ctx context.Context, txBytes
 	txHash := strings.ToUpper(sha256Hex(bytesToSubmit))
 	response, err := clientContext.BroadcastTx(bytesToSubmit)
 	if response != nil {
+		// A cache hit cannot tell us whether the original submission committed.
+		if response.Codespace == sdkerrors.ErrTxInMempoolCache.Codespace() && response.Code == sdkerrors.ErrTxInMempoolCache.ABCICode() {
+			return nil, &CosmosBroadcastOutcomeUnknownError{TxHash: txHash, Err: errors.Join(sdkerrors.ErrTxInMempoolCache, err)}
+		}
 		if response.TxHash == "" {
 			response.TxHash = txHash
 		}

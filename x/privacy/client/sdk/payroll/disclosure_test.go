@@ -46,7 +46,7 @@ func TestServiceCreatePlanCarriesDefaultDisclosurePolicy(t *testing.T) {
 		UserPrivacyPolicy:             privacytypes.TransferPrivacyPolicyDiscloseAmount,
 		UserDisclosureMode:            privacytypes.UserDisclosureMode_USER_DISCLOSURE_MODE_PUBLIC,
 		ExpectedUserDisclosureDigest:  strings.Repeat("0", 63) + "1",
-		ExpectedAuditDisclosureDigest: strings.Repeat("0", 63) + "2",
+		ExpectedAuditDisclosureDigest: strings.Repeat("ff", 32),
 	}
 	input.Items[0].Amount = big.NewInt(70)
 	notes := []TreasuryNote{
@@ -60,7 +60,7 @@ func TestServiceCreatePlanCarriesDefaultDisclosurePolicy(t *testing.T) {
 	require.Len(t, plan.Items, 1)
 	require.Equal(t, privacytypes.TransferPrivacyPolicyDiscloseAmount, plan.Items[0].DisclosurePolicy.UserPrivacyPolicy)
 	require.Equal(t, privacytypes.UserDisclosureMode_USER_DISCLOSURE_MODE_PUBLIC, plan.Items[0].DisclosurePolicy.UserDisclosureMode)
-	require.Equal(t, strings.Repeat("0", 63)+"2", plan.Items[0].ExpectedDisclosureDigest)
+	require.Equal(t, strings.Repeat("ff", 32), plan.Items[0].ExpectedDisclosureDigest)
 }
 
 func TestServiceCreatePlanAllowsItemAllPrivateDisclosureOverride(t *testing.T) {

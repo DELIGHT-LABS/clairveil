@@ -10,6 +10,7 @@ import (
 	sdkmath "cosmossdk.io/math"
 	abci "github.com/cometbft/cometbft/abci/types"
 	cmtbytes "github.com/cometbft/cometbft/libs/bytes"
+	"github.com/cometbft/cometbft/mempool"
 	rpcclient "github.com/cometbft/cometbft/rpc/client"
 	coretypes "github.com/cometbft/cometbft/rpc/core/types"
 	cmttypes "github.com/cometbft/cometbft/types"
@@ -20,6 +21,7 @@ import (
 	"github.com/cosmos/cosmos-sdk/client"
 	"github.com/cosmos/cosmos-sdk/client/flags"
 	sdk "github.com/cosmos/cosmos-sdk/types"
+	sdkerrors "github.com/cosmos/cosmos-sdk/types/errors"
 	moduletestutil "github.com/cosmos/cosmos-sdk/types/module/testutil"
 	txtypes "github.com/cosmos/cosmos-sdk/types/tx"
 	banktypes "github.com/cosmos/cosmos-sdk/x/bank/types"
@@ -158,6 +160,8 @@ func TestCosmosTxBroadcasterBroadcastOutcome(t *testing.T) {
 	}{
 		{name: "transport error", err: transportErr, unknown: true},
 		{name: "missing response", unknown: true},
+		{name: "duplicate submission", err: mempool.ErrTxInCache, unknown: true},
+		{name: "same code in another codespace", receipt: &coretypes.ResultBroadcastTx{Codespace: "privacy", Code: sdkerrors.ErrTxInMempoolCache.ABCICode()}},
 		{name: "CheckTx rejection", receipt: &coretypes.ResultBroadcastTx{Code: 6, Log: "denied"}},
 		{name: "partial rejection", receipt: &coretypes.ResultBroadcastTx{Code: 7, Log: "denied"}, err: transportErr},
 		{name: "normal receipt", receipt: &coretypes.ResultBroadcastTx{}},
@@ -173,7 +177,9 @@ func TestCosmosTxBroadcasterBroadcastOutcome(t *testing.T) {
 				require.ErrorAs(t, err, &unknown)
 				require.Equal(t, wantHash, unknown.TxHash)
 				require.Nil(t, response)
-				if tc.err != nil {
+				if tc.err == mempool.ErrTxInCache {
+					require.ErrorIs(t, err, sdkerrors.ErrTxInMempoolCache)
+				} else if tc.err != nil {
 					require.ErrorIs(t, err, tc.err)
 				} else {
 					require.ErrorContains(t, err, "node returned no transaction response")

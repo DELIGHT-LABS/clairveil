@@ -1,7 +1,10 @@
 package cli
 
 import (
+	"encoding/hex"
+	"encoding/json"
 	"math/big"
+	"os"
 	"testing"
 
 	"github.com/cosmos/cosmos-sdk/client"
@@ -9,6 +12,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	privacytypes "github.com/DELIGHT-LABS/clairveil/x/privacy/types"
+	privacyv2 "github.com/DELIGHT-LABS/clairveil/x/privacy/types/v2"
 )
 
 func TestParseTransferBatchCoinsAcceptsSameDenomPositiveAmounts(t *testing.T) {
@@ -137,6 +141,22 @@ func TestTransferBatchOutputItemsIncludeMessageEvidence(t *testing.T) {
 	require.Equal(t, "05", items[0].UserDisclosureDigest)
 	require.Equal(t, "06", items[0].AuditDisclosureDigest)
 	require.Equal(t, "07", items[0].SelfViewDisclosureDigest)
+
+	coins := []sdk.Coin{sdk.NewInt64Coin("uclair", 70)}
+	commitment, err := hex.DecodeString("01c1bb34030f965ddccfab587587a5a05859f5e060c5d66eeb0b828ecb73dfb4")
+	require.NoError(t, err)
+	v2 := &privacyv2.MsgTransfer{
+		Nullifiers: [][]byte{{0x12, 0x34}, {0xab, 0xcd}},
+		Audit:      &privacyv2.AuditAuthorization{Envelope: []byte("abc")},
+		Outputs:    []*privacyv2.OutputEffect{{Commitment: commitment, SelfFullDisclosureDigest: []byte{0x07}}},
+	}
+	items, err = transferBatchOutputItems(coins, []sdk.Msg{v2})
+	require.NoError(t, err)
+	got, err := json.Marshal(transferBatchOutput{TxHash: "LIVE_TX_HASH", MessageCount: 1, Amounts: coinStrings(coins), Items: items})
+	require.NoError(t, err)
+	want, err := os.ReadFile("testdata/transfer_batch_v2.json")
+	require.NoError(t, err)
+	require.JSONEq(t, string(want), string(got))
 }
 
 func testTransferBatchFoundNote(nullifier string, amount int64) FoundNote {

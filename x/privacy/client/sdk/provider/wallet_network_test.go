@@ -66,6 +66,13 @@ func TestWalletNetworkVerifiesChainAndCanonicalGenesis(t *testing.T) {
 	chunked, err := provider.WalletNetwork(ctx, "network-test")
 	require.NoError(t, err)
 	require.Equal(t, first.Identity, chunked.Identity)
+	_, err = readWalletGenesisChunks(ctx, rpc, len(encoded))
+	require.NoError(t, err)
+	_, err = readWalletGenesisChunks(ctx, rpc, len(encoded)-1)
+	require.ErrorContains(t, err, "bytes")
+	rpc.chunks = make([][]byte, maxWalletGenesisChunks+1)
+	_, err = provider.WalletNetwork(ctx, "network-test")
+	require.ErrorContains(t, err, "chunks")
 	rpc.chunks = nil
 
 	document.GenesisTime = time.Unix(200, 0).UTC()

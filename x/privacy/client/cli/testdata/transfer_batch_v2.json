@@ -1,0 +1,14 @@
+{
+  "txhash": "LIVE_TX_HASH",
+  "height": 0,
+  "code": 0,
+  "message_count": 1,
+  "amounts": ["70uclair"],
+  "items": [{
+    "amount": "70uclair",
+    "nullifiers": ["1234", "abcd"],
+    "output_commitment": "01c1bb34030f965ddccfab587587a5a05859f5e060c5d66eeb0b828ecb73dfb4",
+    "audit_disclosure_digest": "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad",
+    "self_view_disclosure_digest": "07"
+  }]
+}

@@ -102,7 +102,7 @@ clairveil-auditor \
   --audit-artifacts /absolute/path/to/reviewed-artifacts
 ```
 
-Keyring은 lowercase 32-byte hex `{key_id, secret_key}` 쌍을 담은 `0600` version-1 JSON file이어야 합니다. Configuration, nonce, initial height, public key history, circuit identity는 자동 query합니다. Report는 `collection_complete`와 `provenance_complete`를 분리하고 `last_processed_block`과 마지막 privacy execution 위치를 각각 표시합니다. Block/result, 실행 event, epoch key, 복호화 가능한 envelope, deposit root 중 하나라도 없으면 `AUDIT_INCOMPLETE`이며 empty lineage나 balance 0으로 표시하지 않습니다. 같은 cache를 다시 사용하면 empty block을 포함해 마지막 atomic 저장 block 다음부터 재개합니다.
+Native audit keyring은 Linux와 macOS에서 지원합니다. Keyring은 lowercase 32-byte hex `{key_id, secret_key}` 쌍을 담은 `0600` version-1 JSON file이어야 합니다. Configuration, nonce, initial height, public key history, circuit identity는 자동 query합니다. Report는 `collection_complete`와 `provenance_complete`를 분리하고 `last_processed_block`과 마지막 privacy execution 위치를 각각 표시합니다. Block/result, 실행 event, epoch key, 복호화 가능한 envelope, deposit root 중 하나라도 없으면 `AUDIT_INCOMPLETE`이며 empty lineage나 balance 0으로 표시하지 않습니다. 같은 cache를 다시 사용하면 empty block을 포함해 마지막 atomic 저장 block 다음부터 재개합니다.
 
 Report의 `RootDeposits`는 0 금액 입력까지 포함한 note 연결 이력을 유지합니다. `FundingRootDeposits`는 양수 입력으로 전달된 자금 출처를 별도로 표시합니다. 예를 들어 10인 A와 0인 B를 소비한 양수 출력의 연결 root는 A/B이고 자금 출처는 A뿐입니다. 0 금액 출력에는 funding root가 없습니다. `DepositFunder`는 deposit endpoint 정보이므로 0 deposit의 주소를 실제 원금 제공자로 해석하면 안 됩니다. 0 금액 deposit/입력 기록이 누락되어도 `AUDIT_INCOMPLETE`이며, 빈 funding root가 누락 이력을 정당화하지 않습니다.
 
@@ -156,6 +156,8 @@ clairveild tx privacy list-notes \
 | ----------------- | ----------------------------------------------- |
 | `--json`          | machine-readable note list 출력                 |
 | `--rescan-wallet` | local note cache를 지우고 genesis부터 다시 scan |
+
+RPC가 genesis를 청크로 제공하면 지갑은 최대 256개 청크와 디코딩 후 총 256 MiB까지 읽습니다.
 
 local wallet cache는 restrictive permission으로 저장되지만 production wallet encryption을 대신하지 않습니다.
 
@@ -496,7 +498,7 @@ clairveil-payroll seed-localnet-notes -genesis home/config/genesis.json -wallet-
 clairveil-payroll export-report -plan plan.json -state .clairveil-payroll/reservation-state.json -out payroll-report.json
 ```
 
-`build-input-from-notes`는 `list-notes --json` 결과에서 spendable note를 읽어 payroll input의 `treasury_notes`를 채웁니다. `scan-evidence`는 `clairveild query tx --output json` 결과 또는 같은 형태의 tx observation JSON을 읽어 `shielded_transfer` event, output commitment, disclosure digest, nullifier spent evidence를 payroll operation별 reconcile evidence로 변환합니다. `-apply`를 주면 스캔한 evidence를 즉시 durable reservation state에 반영합니다. `settle-transfer-batch`는 실제 `transfer-batch` tx 결과, message별 nullifier/output/disclosure evidence, recipient note scan delta를 검증한 뒤 durable reservation state를 settle합니다.
+`build-input-from-notes`는 `list-notes --json` 결과에서 spendable note를 읽어 자산 ID가 템플릿 denom과 일치하는 노트로 `treasury_notes`를 채웁니다. `scan-evidence`는 `clairveild query tx --output json` 결과 또는 같은 형태의 tx observation JSON을 읽어 `shielded_transfer` event, output commitment, disclosure digest, nullifier spent evidence를 payroll operation별 reconcile evidence로 변환합니다. `-apply`를 주면 스캔한 evidence를 즉시 durable reservation state에 반영합니다. `settle-transfer-batch`는 실제 `transfer-batch` tx 결과, message별 nullifier/output/disclosure evidence, 지급별 신규 수신 노트를 검증합니다. 노트의 수취인·자산·금액이 계획과 일치하고 노트에서 계산한 commitment가 해당 거래 출력과 일치해야 예약이 확정됩니다.
 
 `seed-localnet-notes`는 localnet rehearsal helper입니다. localnet genesis commitment와 local wallet cache에 payroll용 amount note와 zero dummy note를 기록해 큰 restart/retry rehearsal에서 deposit 준비 시간을 줄입니다. Production note preparation 기능이 아니며 staging/testnet에서는 실제 deposit, split/merge, approval 기반 preparation flow를 사용해야 합니다.
 

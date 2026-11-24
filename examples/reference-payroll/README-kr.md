@@ -72,7 +72,7 @@ final-report.json:
 
 ## One-proof와 legacy 경로
 
-이 demo는 급여 상태 전이를 시뮬레이션한다. 실제 다중 메시지 지급에서 `clairveild tx privacy transfer-batch`는 각각 2x2 증명을 가진 V2 `MsgTransfer` 여러 개를 Cosmos 거래 하나에 담아 제출한다. 제출 후 `clairveil-payroll settle-transfer-batch`가 거래 결과와 수취 노트 증거를 계획과 대조하고 예약 상태를 갱신한다.
+이 demo는 급여 상태 전이를 시뮬레이션한다. 실제 다중 메시지 지급에서 `clairveild tx privacy transfer-batch`는 각각 2x2 증명을 가진 V2 `MsgTransfer` 여러 개를 Cosmos 거래 하나에 담아 제출한다. 제출 후 `clairveil-payroll settle-transfer-batch`가 거래 결과와 수취 노트 증거를 계획과 대조하고 예약 상태를 갱신한다. V2 지급에서 각 항목의 `audit_disclosure_digest`는 해당 메시지의 `AuditAuthorization.envelope` 바이트에 SHA-256을 적용한 소문자 16진수 값이다.
 
 Payroll batch integration과 `/v1/proofs/batch-transfer` route는 legacy-only이며 현행 V2 workflow가 아니다. Current V2는 `clairveil.privacy.v2.MsgBatchTransfer`와 공통 `POST /v2/prover/audit-field` route를 사용한다. [legacy reference 경계](../../docs/clairveil-getting-started-kr.md#8-legacy-batchjoinsplit16x32-reference)를 참고한다.
 

@@ -5,6 +5,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"runtime"
 	"testing"
 
 	privacyaudit "github.com/DELIGHT-LABS/clairveil/x/privacy/client/sdk/audit"
@@ -50,6 +51,9 @@ func TestKeyringFailureReportPreservesCompletedCollection(t *testing.T) {
 func TestReadKeyringRequiresOwnerOnlyFileAndMatchesKeyID(t *testing.T) {
 	rawSecret := [32]byte{31: 7}
 	secret, err := privacycrypto.ImportAuditSecretKeyBE32(rawSecret[:])
+	if errors.Is(err, privacycrypto.ErrUnsupportedSecretProfile) {
+		t.Skipf("native audit profile unavailable: %v", err)
+	}
 	require.NoError(t, err)
 	key, err := privacycrypto.AuditKeyFromSecret(secret)
 	if err != nil {
@@ -71,6 +75,11 @@ func TestReadKeyringRejectsSymlinksAndOutOfBoundsFiles(t *testing.T) {
 	dir := t.TempDir()
 	path := filepath.Join(dir, "keys.json")
 	require.NoError(t, os.WriteFile(path, []byte("{}"), 0o600))
+	if runtime.GOOS == "windows" {
+		_, err := readKeyring(path)
+		require.ErrorIs(t, err, privacycrypto.ErrUnsupportedSecretProfile)
+		return
+	}
 	link := filepath.Join(dir, "keys-link.json")
 	require.NoError(t, os.Symlink(path, link))
 	_, err := readKeyring(link)

@@ -2,6 +2,7 @@ package cli
 
 import (
 	"context"
+	"crypto/sha256"
 	"encoding/hex"
 	"fmt"
 	"math/big"
@@ -324,6 +325,11 @@ func transferBatchOutputItems(coins []sdk.Coin, msgs []sdk.Msg) ([]transferBatch
 		item := transferBatchItemOutput{Amount: coins[i].String()}
 		switch transferMsg := msg.(type) {
 		case *privacyv2.MsgTransfer:
+			// V2 audit evidence identifies the proof-bound envelope on the signed message.
+			if auth := transferMsg.Audit; auth != nil && len(auth.Envelope) > 0 {
+				digest := sha256.Sum256(auth.Envelope)
+				item.AuditDisclosureDigest = hex.EncodeToString(digest[:])
+			}
 			item.Nullifiers = hexList(transferMsg.Nullifiers)
 			if len(transferMsg.Outputs) > 0 && transferMsg.Outputs[0] != nil {
 				item.OutputCommitment = hex.EncodeToString(transferMsg.Outputs[0].Commitment)

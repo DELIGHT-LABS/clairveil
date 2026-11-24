@@ -134,6 +134,12 @@ func TestPrivacyScanV2RejectsLeavingAReportedPartialEvent(t *testing.T) {
 	page.Outputs = append(page.Outputs, second)
 	page.NextCursor = outputCursor(second)
 	require.ErrorContains(t, ValidatePrivacyScanPage(&privacytypes.QueryPrivacyScanRequest{}, page), "incomplete output event")
+
+	page.Outputs = []*privacytypes.PrivacyScanOutputV2{second}
+	require.ErrorContains(t, ValidatePrivacyScanPage(&privacytypes.QueryPrivacyScanRequest{}, page), "skips an output-bearing summary")
+	page.Outputs = []*privacytypes.PrivacyScanOutputV2{first}
+	page.NextCursor = outputCursor(first)
+	require.NoError(t, ValidatePrivacyScanPage(&privacytypes.QueryPrivacyScanRequest{}, page))
 }
 
 func TestPrivacyScanV2RejectsOutputGapFromNilStartCursor(t *testing.T) {

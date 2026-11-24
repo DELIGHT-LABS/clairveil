@@ -104,7 +104,7 @@ clairveil-auditor \
   --audit-artifacts /absolute/path/to/reviewed-artifacts
 ```
 
-The keyring must be a `0600` version-1 JSON file containing `{key_id, secret_key}` lowercase 32-byte hex pairs. Configuration, nonce, initial height, public key history, and circuit identity are queried automatically. The report separates `collection_complete` from `provenance_complete`, and reports both `last_processed_block` and the last privacy execution position. A missing block/result, execution event, epoch key, decryptable envelope, or deposit root is `AUDIT_INCOMPLETE`; it is never emitted as an empty lineage or zero balance. Reusing the same cache resumes after the last atomically stored block, including empty blocks.
+The native audit keyring is supported on Linux and macOS. It must be a `0600` version-1 JSON file containing `{key_id, secret_key}` lowercase 32-byte hex pairs. Configuration, nonce, initial height, public key history, and circuit identity are queried automatically. The report separates `collection_complete` from `provenance_complete`, and reports both `last_processed_block` and the last privacy execution position. A missing block/result, execution event, epoch key, decryptable envelope, or deposit root is `AUDIT_INCOMPLETE`; it is never emitted as an empty lineage or zero balance. Reusing the same cache resumes after the last atomically stored block, including empty blocks.
 
 The report retains note linkage through `RootDeposits`, including zero-value inputs. `FundingRootDeposits` separately identifies funding origins propagated through positive inputs. For example, a positive output consuming A worth 10 and B worth 0 has linkage roots A/B but funding root A only. Zero-value outputs have no funding roots. `DepositFunder` retains deposit endpoint metadata, so an address on a zero deposit is not a principal provider. Missing zero-value deposit/input records still produce `AUDIT_INCOMPLETE`; an empty funding-root set does not excuse missing history.
 
@@ -158,6 +158,8 @@ Main flags:
 | --- | --- |
 | `--json` | Print a machine-readable note list |
 | `--rescan-wallet` | Clear local note cache and rescan from genesis |
+
+When the RPC serves genesis in chunks, the wallet accepts up to 256 chunks and 256 MiB of decoded data.
 
 The local wallet cache is written with restrictive permissions, but it does not replace production wallet encryption.
 
@@ -498,7 +500,7 @@ clairveil-payroll seed-localnet-notes -genesis home/config/genesis.json -wallet-
 clairveil-payroll export-report -plan plan.json -state .clairveil-payroll/reservation-state.json -out payroll-report.json
 ```
 
-`build-input-from-notes` reads spendable notes from `list-notes --json` output and fills the payroll input `treasury_notes`. `scan-evidence` reads `clairveild query tx --output json` output or the equivalent TxObservation JSON, converts `shielded_transfer` events, output commitments, disclosure digests, and nullifier evidence into payroll reconcile evidence, and applies it to durable state when `-apply` is set. `settle-transfer-batch` verifies the actual `transfer-batch` tx result, per-message nullifier/output/disclosure evidence, and recipient note scan delta before settling the durable reservation state.
+`build-input-from-notes` reads spendable notes from `list-notes --json` output and fills `treasury_notes` with notes whose asset ID matches the template denom. `scan-evidence` reads `clairveild query tx --output json` output or the equivalent TxObservation JSON, converts `shielded_transfer` events, output commitments, disclosure digests, and nullifier evidence into payroll reconcile evidence, and applies it to durable state when `-apply` is set. `settle-transfer-batch` verifies the actual `transfer-batch` tx result, per-message nullifier/output/disclosure evidence, and a newly received note for each payment. The note must match the planned recipient, asset, amount, and the output commitment in that transaction before reservations are settled.
 
 `seed-localnet-notes` is a localnet rehearsal helper. It writes payroll amount notes and zero dummy notes into localnet genesis commitments and the local wallet cache so large restart/retry rehearsals do not spend time preparing deposit txs. It is not a production note-preparation feature.
 

@@ -75,8 +75,7 @@ func (w BatchProofWorker) Process(ctx context.Context, operationID string, paylo
 	if payload == nil {
 		return nil, fmt.Errorf("prepared batch payload is required")
 	}
-	now := w.now()
-	if err := privacybatchtransfer.ValidatePreparedBatchTransferPayloadMetadataAt(payload, now); err != nil {
+	if err := privacybatchtransfer.ValidatePreparedBatchTransferPayloadMetadataAt(payload, w.now()); err != nil {
 		return nil, err
 	}
 	graph, err := w.Store.GetBatchOperation(ctx, operationID)
@@ -86,8 +85,8 @@ func (w BatchProofWorker) Process(ctx context.Context, operationID string, paylo
 	if graph.Operation.PreparedPayloadHash != payload.PayloadHash {
 		return nil, fmt.Errorf("durable batch operation does not match the prepared payload")
 	}
-	if graph.Operation.Status == privacyreservation.OperationStatusProving && !graph.Operation.LeaseUntil.After(now) {
-		if err := w.recoverExpiredProvingOperation(ctx, operationID, now); err != nil {
+	if graph.Operation.Status == privacyreservation.OperationStatusProving && !graph.Operation.LeaseUntil.After(w.now()) {
+		if err := w.recoverExpiredProvingOperation(ctx, operationID, w.now()); err != nil {
 			return nil, err
 		}
 		graph, err = w.Store.GetBatchOperation(ctx, operationID)
@@ -106,11 +105,12 @@ func (w BatchProofWorker) Process(ctx context.Context, operationID string, paylo
 	if err != nil {
 		return nil, err
 	}
+	now := w.now()
 	lease, err := w.Store.AcquireBatchOperationLease(ctx, operationID, w.LeaseOwner, leaseToken, now.Add(ttl), now)
 	if err != nil {
 		return nil, err
 	}
-	if _, err := w.Store.CompareAndSetBatchOperationStatus(ctx, operationID, lease.LeaseToken, privacyreservation.OperationStatusPlanned, privacyreservation.OperationStatusProving, now); err != nil {
+	if _, err := w.Store.CompareAndSetBatchOperationStatus(ctx, operationID, lease.LeaseToken, privacyreservation.OperationStatusPlanned, privacyreservation.OperationStatusProving, w.now()); err != nil {
 		_, releaseErr := w.Store.ReleaseBatchOperationLease(context.Background(), operationID, lease.LeaseToken, w.now())
 		if releaseErr != nil && !errors.Is(releaseErr, privacyreservation.ErrLeaseMismatch) {
 			return nil, errors.Join(err, fmt.Errorf("release batch proof lease after claim failure: %w", releaseErr))
