@@ -13,6 +13,10 @@ import (
 const disclosurePubKeyHexLength = 64
 
 func ValidateDisclosurePolicy(policy PayrollDisclosurePolicy) error {
+	return validateItemDisclosurePolicy(policy, "")
+}
+
+func validateItemDisclosurePolicy(policy PayrollDisclosurePolicy, legacyAuditDigest string) error {
 	policy = normalizeDisclosurePolicy(policy)
 	if err := validateUserPrivacyPolicy(policy.UserPrivacyPolicy); err != nil {
 		return err
@@ -47,6 +51,14 @@ func ValidateDisclosurePolicy(policy PayrollDisclosurePolicy) error {
 	}
 	if digest := policy.ExpectedAuditDisclosureDigest; digest != "" && !ValidAuditDisclosureDigest(digest) {
 		return fmt.Errorf("%w: expected_audit_disclosure_digest must encode 32 bytes of hex", ErrInvalidPayrollInput)
+	}
+	if legacyAuditDigest != "" {
+		if !ValidAuditDisclosureDigest(legacyAuditDigest) {
+			return fmt.Errorf("%w: expected_disclosure_digest must encode 32 bytes of hex", ErrInvalidPayrollInput)
+		}
+		if policy.ExpectedAuditDisclosureDigest != "" && !strings.EqualFold(legacyAuditDigest, policy.ExpectedAuditDisclosureDigest) {
+			return fmt.Errorf("%w: expected_disclosure_digest conflicts with expected_audit_disclosure_digest", ErrInvalidPayrollInput)
+		}
 	}
 	if err := validateOptionalDigestHex(policy.ExpectedSelfViewDisclosureDigest, "expected_self_view_disclosure_digest"); err != nil {
 		return err

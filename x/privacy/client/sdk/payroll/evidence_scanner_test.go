@@ -198,9 +198,13 @@ func TestEvidenceScannerMatchesLaterChunkByNullifier(t *testing.T) {
 		}},
 	}
 
-	report, err := (EvidenceScanner{Store: store}).ScanTransferBatch(ctx, plan, tx, []NullifierStatus{
-		{Nullifier: "lookup-large", Used: true}, {Nullifier: "lookup-second", Used: true},
-	})
+	scanner := EvidenceScanner{Store: store}
+	statuses := []NullifierStatus{{Nullifier: "lookup-large", Used: true}, {Nullifier: "lookup-second", Used: true}}
+	report, err := scanner.ScanTransferBatch(ctx, plan, TxObservation{TxHash: tx.TxHash}, statuses)
+	require.NoError(t, err)
+	require.Empty(t, report.Evidence)
+
+	report, err = scanner.ScanTransferBatch(ctx, plan, tx, statuses)
 	require.NoError(t, err)
 	require.Len(t, report.Evidence, 1)
 	require.Equal(t, "reservation-2", report.Evidence[0].ReservationID)
@@ -365,17 +369,17 @@ func TestEvidenceScannerEmitsFailedEvidenceWithoutEvents(t *testing.T) {
 	require.NoError(t, err)
 	markPayrollPlanSubmittedForScannerTest(t, ctx, reservationService, confirmed.Items[0], "FAILED_TX")
 
-	report, err := (EvidenceScanner{Store: store}).ScanTransferBatch(ctx, *confirmed, TxObservation{
-		TxHash: "FAILED_TX",
-		Height: 42,
-		Code:   7,
-		RawLog: "out of gas",
-	}, nil)
+	scanner := EvidenceScanner{Store: store}
+	tx := TxObservation{TxHash: "FAILED_TX", Height: 42, Code: 7, RawLog: "out of gas"}
+	report, err := scanner.ScanTransferBatch(ctx, *confirmed, tx, nil)
 	require.NoError(t, err)
 	require.True(t, report.TxFailed)
-	require.Equal(t, 0, report.ObservedEvents)
-	require.Equal(t, 2, report.ScannedReservations)
-	require.Len(t, report.Evidence, 2)
+	require.Empty(t, report.Evidence)
+
+	report, err = scanner.ScanTransferBatch(ctx, *confirmed, tx, []NullifierStatus{{Nullifier: "lookup-large", Used: false}})
+	require.NoError(t, err)
+	require.Len(t, report.Evidence, 1)
+	require.Equal(t, confirmed.Items[0].InputNotes[0].ReservationID, report.Evidence[0].ReservationID)
 	for _, item := range report.Evidence {
 		require.True(t, item.Evidence.TxKnown)
 		require.True(t, item.Evidence.TxFailed)

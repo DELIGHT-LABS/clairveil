@@ -52,12 +52,22 @@ func (s Service) Reconcile(ctx context.Context, reservationID string, evidence O
 	}
 	if IsTerminalReservationStatus(reservation.Status) {
 		operationStatus := currentOperationStatus(operation)
-		requiresReview, reason := terminalReservationReview(reservation.Status, operationStatus)
+		requiresReview, reason := terminalReservationReview(reservation.Status, operation)
 		return &ReconcileResult{
 			ReservationStatus: reservation.Status,
 			OperationStatus:   operationStatus,
 			RequiresReview:    requiresReview,
 			Reason:            reason,
+		}, nil
+	}
+	// Older scanner reports can contain a spent input and the submitted hash before any payment event.
+	if !evidence.TxFailed && evidence.NullifierSpent && evidence.OutputCommitment == "" &&
+		firstNonEmpty(evidence.AuditDisclosureDigest, evidence.DisclosureDigest) == "" && txEvidenceMatchesOperation(operation, evidence) {
+		return &ReconcileResult{
+			ReservationStatus: reservation.Status,
+			OperationStatus:   operation.Status,
+			RequiresReview:    reservation.Status == StatusManualReview || operationStatusRequiresReview(operation.Status),
+			Reason:            "awaiting payment evidence for the submitted transaction",
 		}, nil
 	}
 	txKnown := evidence.TxKnown || evidence.TxSucceeded || evidence.TxFailed
@@ -164,12 +174,16 @@ func failedTxReconcileTarget(operation *PayrollOperation) (ReservationStatus, Op
 	return StatusFailed, OperationStatusFailed
 }
 
-func terminalReservationReview(reservationStatus ReservationStatus, operationStatus OperationStatus) (bool, string) {
+func terminalReservationReview(reservationStatus ReservationStatus, operation *PayrollOperation) (bool, string) {
+	operationStatus := currentOperationStatus(operation)
 	if operationStatusRequiresReview(operationStatus) {
 		return true, "terminal operation requires review"
 	}
 	if reservationStatus == StatusConfirmedSpent && operationStatus != OperationStatusSucceeded {
 		return true, "terminal spent reservation has no successful operation evidence"
+	}
+	if reservationStatus == StatusConfirmedSpent && !operation.HasStoredPaymentEvidence() {
+		return true, "stored operation is missing payment evidence"
 	}
 	if reservationStatus == StatusFailed && operationStatus == OperationStatusSucceeded {
 		return true, "terminal failed reservation has successful operation evidence"
@@ -221,6 +235,13 @@ func NormalizeAuditDigest(value string) string {
 // ExpectedAuditDigest also reads the original single-disclosure field in older operations.
 func (operation PayrollOperation) ExpectedAuditDigest() string {
 	return NormalizeAuditDigest(firstNonEmpty(operation.ExpectedAuditDisclosureDigest, operation.ExpectedDisclosureDigest))
+}
+
+// HasStoredPaymentEvidence reports whether a completed payment retains its required evidence.
+func (operation PayrollOperation) HasStoredPaymentEvidence() bool {
+	return strings.TrimSpace(operation.ExpectedOutputCommitment) != "" &&
+		ValidAuditDigest(operation.ExpectedAuditDigest()) &&
+		(strings.TrimSpace(operation.TxHash) != "" || strings.TrimSpace(operation.TxBytesHash) != "" || strings.TrimSpace(operation.SignDocHash) != "")
 }
 
 func operationMatchesEvidence(operation *PayrollOperation, evidence OperationEvidence) bool {

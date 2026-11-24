@@ -39,6 +39,17 @@ func TestValidateInputRejectsAllPrivateExpectedUserDisclosureDigest(t *testing.T
 	require.Contains(t, err.Error(), "expected_user_disclosure_digest")
 }
 
+func TestValidateInputChecksAuditDigestAlias(t *testing.T) {
+	input := testPayrollInput()
+	input.DefaultDisclosurePolicy.ExpectedAuditDisclosureDigest = strings.Repeat("ab", 32)
+	input.Items[0].ExpectedDisclosureDigest = "old-label"
+	require.ErrorContains(t, ValidateInput(input), "must encode 32 bytes")
+	input.Items[0].ExpectedDisclosureDigest = strings.Repeat("cd", 32)
+	require.ErrorContains(t, ValidateInput(input), "conflicts")
+	input.Items[0].ExpectedDisclosureDigest = strings.Repeat("AB", 32)
+	require.NoError(t, ValidateInput(input))
+}
+
 func TestServiceCreatePlanCarriesDefaultDisclosurePolicy(t *testing.T) {
 	ctx := context.Background()
 	input := testPayrollInput()

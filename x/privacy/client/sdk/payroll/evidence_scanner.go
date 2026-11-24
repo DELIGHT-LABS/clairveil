@@ -40,6 +40,22 @@ type NullifierStatus struct {
 	Used      bool   `json:"used"`
 }
 
+// UnmarshalJSON requires an explicit result for every reported nullifier.
+func (s *NullifierStatus) UnmarshalJSON(data []byte) error {
+	var result struct {
+		Nullifier string `json:"nullifier"`
+		Used      *bool  `json:"used"`
+	}
+	if err := json.Unmarshal(data, &result); err != nil {
+		return err
+	}
+	if result.Used == nil {
+		return fmt.Errorf("nullifier status requires used")
+	}
+	*s = NullifierStatus{Nullifier: result.Nullifier, Used: *result.Used}
+	return nil
+}
+
 type ScannedOperationEvidence struct {
 	ReservationID string                               `json:"reservation_id"`
 	OperationID   string                               `json:"operation_id,omitempty"`
@@ -127,9 +143,11 @@ func (s EvidenceScanner) ScanTransferBatch(ctx context.Context, plan PayrollPlan
 		}
 		attrs, hasEvent := transferEventAttributesForItem(itemIndex, transferEvents, usedEvents, eventsHaveNullifiers, matchers)
 		spent := make([]bool, len(reservations))
+		known := make([]bool, len(reservations))
 		hasExplicitStatus := false
 		for i, match := range matchers {
-			if used, known := observedNullifierStatus(match, spentByNullifier); known {
+			if used, ok := observedNullifierStatus(match, spentByNullifier); ok {
+				known[i] = true
 				hasExplicitStatus = true
 				spent[i] = used
 			} else {
@@ -151,7 +169,10 @@ func (s EvidenceScanner) ScanTransferBatch(ctx context.Context, plan PayrollPlan
 		}
 		for i := range reservations {
 			reservation := &reservations[i]
-			if (!hasEvent || !eventsHaveNullifiers) && !receiptAppliesWithoutInputMatch(tx, reservation, operation) {
+			if hasFailedTxEvidence && !known[i] {
+				continue
+			}
+			if (hasFailedTxEvidence || !hasEvent || !eventsHaveNullifiers) && !receiptAppliesWithoutInputMatch(tx, reservation, operation, hasEvent) {
 				// A wallet-wide spent flag does not identify the spending transaction.
 				// A successful receipt can still prove that a particular input was spent.
 				if !report.TxSucceeded || !spent[i] || !slices.ContainsFunc(transferEvents, func(event ChainEvent) bool {
@@ -242,14 +263,15 @@ func observedNullifierStatus(match func(string) bool, statuses map[string]bool) 
 	return false, false
 }
 
-func receiptAppliesWithoutInputMatch(tx TxObservation, reservation *privacyreservation.NoteReservation, operation *privacyreservation.PayrollOperation) bool {
+func receiptAppliesWithoutInputMatch(tx TxObservation, reservation *privacyreservation.NoteReservation, operation *privacyreservation.PayrollOperation, hasEvent bool) bool {
 	hash := normalizedTxIdentity(tx.TxHash)
 	hasStoredHash := false
 	for _, stored := range []string{reservation.TxHash, reservation.TxBytesHash, operation.TxHash, operation.TxBytesHash} {
 		if candidate := normalizedTxIdentity(stored); candidate != "" {
 			hasStoredHash = true
 			if candidate == hash {
-				return true
+				// A matching success receipt may arrive before its payment event.
+				return tx.Code != 0 || hasEvent
 			}
 		}
 	}

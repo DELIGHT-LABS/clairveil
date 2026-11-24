@@ -237,7 +237,7 @@ func TestRunStatusAndReconcileCommandsUseDurableState(t *testing.T) {
 		RecipientHash:            confirmed.Items[0].ExpectedRecipientHash,
 		AmountHash:               confirmed.Items[0].ExpectedAmountHash,
 		Denom:                    "uclair",
-		NullifierSpent:           true,
+		NullifierSpent:           new(true),
 		BatchItemIndex:           0,
 		BatchItemIndexKnown:      true,
 		TxSucceeded:              true,
@@ -523,18 +523,16 @@ func testSettleTransferBatchCommandConfirmsDurableState(t *testing.T, keyed bool
 	writeJSONForTest(t, beforePath, listNotesFile{Notes: []listNotesFileNote{}})
 	writeJSONForTest(t, afterPath, listNotesFile{Notes: []listNotesFileNote{testRecipientScanNote(t)}})
 
-	require.NoError(t, runSettleTransferBatch(append([]string{
-		"-plan", planPath,
-		"-state", statePath,
-		"-tx", txPath,
-		"-recipient-before", beforePath,
-		"-recipient-after", afterPath,
-		"-out", settlePath,
-	}, lookupFlag...)))
-	settleBytes, err := os.ReadFile(settlePath)
-	require.NoError(t, err)
 	var settle settleTransferBatchReport
-	require.NoError(t, json.Unmarshal(settleBytes, &settle))
+	settlePayment := func() {
+		t.Helper()
+		require.NoError(t, runSettleTransferBatch(append([]string{
+			"-plan", planPath, "-state", statePath, "-tx", txPath,
+			"-recipient-before", beforePath, "-recipient-after", afterPath, "-out", settlePath,
+		}, lookupFlag...)))
+		require.NoError(t, readJSONFile(settlePath, &settle))
+	}
+	settlePayment()
 	require.Equal(t, "LIVE_TX_HASH", settle.TxHash)
 	require.Equal(t, 2, settle.TotalReservations)
 	require.Equal(t, 0, settle.RequiresReview)
@@ -547,17 +545,7 @@ func testSettleTransferBatchCommandConfirmsDurableState(t *testing.T, keyed bool
 	require.Equal(t, privacypayroll.PlanStatusConfirmed, exported.Status)
 	require.Equal(t, privacypayroll.ItemStatusConfirmed, exported.Items[0].Status)
 
-	require.NoError(t, runSettleTransferBatch(append([]string{
-		"-plan", planPath,
-		"-state", statePath,
-		"-tx", txPath,
-		"-recipient-before", beforePath,
-		"-recipient-after", afterPath,
-		"-out", settlePath,
-	}, lookupFlag...)))
-	settleBytes, err = os.ReadFile(settlePath)
-	require.NoError(t, err)
-	require.NoError(t, json.Unmarshal(settleBytes, &settle))
+	settlePayment()
 	require.Equal(t, 2, settle.TotalReservations)
 	require.Equal(t, 0, settle.RequiresReview)
 
@@ -568,6 +556,8 @@ func testSettleTransferBatchCommandConfirmsDurableState(t *testing.T, keyed bool
 		require.NoError(t, err)
 		snapshot.Operations[0].ExpectedAuditDisclosureDigest = "legacy-invalid"
 		writeJSONForTest(t, statePath, snapshot)
+		settlePayment()
+		require.Equal(t, 2, settle.RequiresReview)
 		require.NoError(t, runExportReport([]string{"-plan", planPath, "-state", statePath, "-out", exportPath}))
 		require.NoError(t, readJSONFile(exportPath, &exported))
 		require.Equal(t, privacypayroll.ItemStatusManualReview, exported.Items[0].Status)
@@ -632,7 +622,7 @@ func TestRecipientNoteDeltaBindsRecipientAndOutput(t *testing.T) {
 	require.ErrorContains(t, check(), "missing new recipient note")
 	writeJSONForTest(t, before, listNotesFile{})
 	writeJSONForTest(t, after, snapshot)
-	require.ErrorContains(t, check(), "missing new recipient note")
+	require.NoError(t, check())
 	snapshot.Notes[0].Status = "spendable"
 	snapshot.Notes[0].Note.Randomness = "2"
 	writeJSONForTest(t, after, snapshot)

@@ -53,7 +53,7 @@ func ValidateInput(input PayrollInput) error {
 		if item.Denom != "" && item.Denom != input.Denom {
 			return fmt.Errorf("%w: item %s denom %s does not match payroll denom %s", ErrInvalidPayrollInput, item.ItemID, item.Denom, input.Denom)
 		}
-		if err := ValidateDisclosurePolicy(effectiveDisclosurePolicy(input.DefaultDisclosurePolicy, item.DisclosurePolicy, item.DisclosurePolicySet)); err != nil {
+		if err := validateItemDisclosurePolicy(item.DisclosurePolicy, item.ExpectedDisclosureDigest); err != nil {
 			return fmt.Errorf("item %s disclosure policy: %w", item.ItemID, err)
 		}
 	}

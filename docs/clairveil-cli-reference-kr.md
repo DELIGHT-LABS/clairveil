@@ -500,6 +500,8 @@ clairveil-payroll export-report -plan plan.json -state .clairveil-payroll/reserv
 
 `build-input-from-notes`는 `list-notes --json` 결과에서 spendable note를 읽어 자산 ID가 템플릿 denom과 일치하는 노트로 `treasury_notes`를 채웁니다. `scan-evidence`는 `clairveild query tx --output json` 결과 또는 같은 형태의 tx observation JSON을 읽어 `shielded_transfer` event, output commitment, disclosure digest, nullifier spent evidence를 payroll operation별 reconcile evidence로 변환합니다. `-apply`를 주면 스캔한 evidence를 즉시 durable reservation state에 반영합니다. V2에서는 조회한 거래 본문도 필요합니다. 스캐너는 이벤트의 메시지 인덱스로 서명된 메시지에서 두 입력 nullifier, 수취인 출력, 감사 envelope를 읽습니다. 제출 거래 식별자, 예상 commitment, 예상 감사 digest 중 하나라도 저장되어 있지 않은 지급은 건너뜁니다. `settle-transfer-batch`는 실제 `transfer-batch` tx 결과, message별 nullifier/output/disclosure evidence, 지급별 신규 수신 노트를 검증합니다. 노트의 수취인·자산·금액이 계획과 일치하고 노트에서 계산한 commitment가 해당 거래 출력과 일치해야 예약이 확정됩니다.
 
+제출 해시가 일치하는 성공 관측에 지급 이벤트가 없으면 전체 영수증으로 다시 정산할 수 있습니다. 실패 영수증은 정산할 입력마다 `-nullifiers`에 `used` 값을 명시해야 합니다. 조회 결과가 없는 입력의 예약은 유지됩니다. 수취인이 이미 사용해 `spent`로 표시된 노트도 지급의 수취 근거로 사용할 수 있습니다.
+
 `seed-localnet-notes`는 localnet rehearsal helper입니다. localnet genesis commitment와 local wallet cache에 payroll용 amount note와 zero dummy note를 기록해 큰 restart/retry rehearsal에서 deposit 준비 시간을 줄입니다. Production note preparation 기능이 아니며 staging/testnet에서는 실제 deposit, split/merge, approval 기반 preparation flow를 사용해야 합니다.
 
 `prepare-notes`와 `plan`은 `-store-dir .clairveil-payroll`을 받아 file-backed reference artifact store에도 결과를 저장할 수 있습니다. `run`, `scan-evidence`, `reconcile`, `settle-transfer-batch`는 durable reservation state 파일을 사용합니다. 간결한 실행 예제는 [reference payroll example](../examples/reference-payroll/README-kr.md)에 있습니다.

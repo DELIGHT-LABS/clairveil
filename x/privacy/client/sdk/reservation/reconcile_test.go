@@ -637,7 +637,7 @@ func TestServiceReconcileReturnsTerminalReservationForUnknownEvidence(t *testing
 		Operation: &PayrollOperation{
 			OperationID:              "op-a",
 			ExpectedOutputCommitment: "commitment-a",
-			ExpectedDisclosureDigest: "digest-a",
+			ExpectedDisclosureDigest: strings.Repeat("ab", 32),
 			ExpectedRecipientHash:    "recipient-a",
 			ExpectedAmountHash:       "amount-a",
 			ExpectedDenom:            "uclair",
@@ -654,7 +654,7 @@ func TestServiceReconcileReturnsTerminalReservationForUnknownEvidence(t *testing
 		NullifierSpent:      true,
 		TxHash:              "txhash",
 		OutputCommitment:    "commitment-a",
-		DisclosureDigest:    "digest-a",
+		DisclosureDigest:    strings.Repeat("ab", 32),
 		RecipientHash:       "recipient-a",
 		AmountHash:          "amount-a",
 		Denom:               "uclair",

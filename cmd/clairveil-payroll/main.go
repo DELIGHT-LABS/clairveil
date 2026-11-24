@@ -114,7 +114,7 @@ type reconcileEvidenceItemFile struct {
 	Denom                    string `json:"denom,omitempty"`
 	BatchItemIndex           int    `json:"batch_item_index,omitempty"`
 	BatchItemIndexKnown      bool   `json:"batch_item_index_known,omitempty"`
-	NullifierSpent           bool   `json:"nullifier_spent,omitempty"`
+	NullifierSpent           *bool  `json:"nullifier_spent,omitempty"`
 	TxSucceeded              bool   `json:"tx_succeeded,omitempty"`
 	TxFailed                 bool   `json:"tx_failed,omitempty"`
 	TxKnown                  bool   `json:"tx_known,omitempty"`
@@ -853,7 +853,7 @@ func (e reconcileEvidenceItemFile) toSDK() privacyreservation.OperationEvidence 
 		Denom:                    e.Denom,
 		BatchItemIndex:           e.BatchItemIndex,
 		BatchItemIndexKnown:      e.BatchItemIndexKnown,
-		NullifierSpent:           e.NullifierSpent,
+		NullifierSpent:           e.NullifierSpent != nil && *e.NullifierSpent,
 		TxSucceeded:              e.TxSucceeded,
 		TxFailed:                 e.TxFailed,
 		TxKnown:                  e.TxKnown,
@@ -876,7 +876,7 @@ func reconcileEvidenceItemFromSDK(reservationID string, evidence privacyreservat
 		Denom:                    evidence.Denom,
 		BatchItemIndex:           evidence.BatchItemIndex,
 		BatchItemIndexKnown:      evidence.BatchItemIndexKnown,
-		NullifierSpent:           evidence.NullifierSpent,
+		NullifierSpent:           &evidence.NullifierSpent,
 		TxSucceeded:              evidence.TxSucceeded,
 		TxFailed:                 evidence.TxFailed,
 		TxKnown:                  evidence.TxKnown,
@@ -884,6 +884,11 @@ func reconcileEvidenceItemFromSDK(reservationID string, evidence privacyreservat
 }
 
 func reconcileEvidenceItems(ctx context.Context, store privacyreservation.Store, evidence []reconcileEvidenceItemFile) (*reconcileReport, error) {
+	for _, item := range evidence {
+		if item.TxFailed && item.NullifierSpent == nil {
+			return nil, fmt.Errorf("failed transaction evidence for %s requires nullifier_spent", item.ReservationID)
+		}
+	}
 	report := &reconcileReport{
 		Total:   len(evidence),
 		Results: make([]reconcileItemReport, 0, len(evidence)),
@@ -986,7 +991,7 @@ func loadConfirmedPlanFromState(snapshot *privacyreservation.DurableFileStoreSna
 		switch operation.Status {
 		case privacyreservation.OperationStatusSucceeded:
 			switch {
-			case allSpent && !hasStoredPaymentEvidence(operation):
+			case allSpent && !operation.HasStoredPaymentEvidence():
 				itemStatus = privacypayroll.ItemStatusManualReview
 				item.FailureReason = "stored operation is missing payment evidence"
 			case allSpent && operation.ExpectedEmployeeIDHash == "":
@@ -1032,12 +1037,6 @@ func loadConfirmedPlanFromState(snapshot *privacyreservation.DurableFileStoreSna
 	}
 	plan.Status = privacypayroll.PlanStatusConfirmed
 	return &plan, true, nil
-}
-
-func hasStoredPaymentEvidence(operation privacyreservation.PayrollOperation) bool {
-	return strings.TrimSpace(operation.ExpectedOutputCommitment) != "" &&
-		privacypayroll.ValidAuditDisclosureDigest(operation.ExpectedAuditDigest()) &&
-		(strings.TrimSpace(operation.TxHash) != "" || strings.TrimSpace(operation.TxBytesHash) != "" || strings.TrimSpace(operation.SignDocHash) != "")
 }
 
 func planItemMatchesOperation(item privacypayroll.PayrollPlanItem, planDenom string, itemIndex int, operation privacyreservation.PayrollOperation) bool {
@@ -1276,7 +1275,8 @@ func verifyRecipientNoteDeltas(items []privacypayroll.PayrollPlanItem, tx transf
 		_, alreadyPresent := beforeNotes[commitment]
 		amount := payrollItemAmountString(item)
 		asset := notejson.DecimalField(privacytypes.ComputeSecretAssetIDV1(item.Denom))
-		if !found || alreadyPresent || strings.TrimSpace(note.Status) != "spendable" || note.Amount != amount || note.Note.Asset != asset {
+		status := strings.TrimSpace(note.Status)
+		if !found || alreadyPresent || (status != "spendable" && status != "spent") || note.Amount != amount || note.Note.Asset != asset {
 			return nil, fmt.Errorf("missing new recipient note matching item %d of tx %s", i, tx.TxHash)
 		}
 		delete(afterNotes, commitment) // Each output can settle only one payment.

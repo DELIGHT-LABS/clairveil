@@ -164,7 +164,7 @@ func validatePlanItemForConfirmation(item PayrollPlanItem) error {
 	if !finalPayrollOutputsWithinBound(total, item.Amount) {
 		return fmt.Errorf("%w: item %s input notes do not fund the transfer within shielded output bounds", ErrInvalidPayrollInput, item.ItemID)
 	}
-	return nil
+	return validateItemDisclosurePolicy(item.DisclosurePolicy, item.ExpectedDisclosureDigest)
 }
 
 func (s Service) ReplanItems(input PayrollInput, treasuryNotes []TreasuryNote, failedItems map[string]struct{}) (*PayrollPlan, error) {
