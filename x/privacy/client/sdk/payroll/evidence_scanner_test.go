@@ -1,6 +1,7 @@
 package payroll
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -273,6 +274,39 @@ func TestParseTxObservationJSONAcceptsCosmosTxResponse(t *testing.T) {
 	require.Len(t, tx.Events, 1)
 	require.Equal(t, privacytypes.EventTypeShieldedTransfer, tx.Events[0].Type)
 	require.Equal(t, privacytypes.AttributeKeyCommitment1, tx.Events[0].Attributes[0].Key)
+}
+
+func TestCompactTransferEventUsesIndexedSignedMessage(t *testing.T) {
+	hash := strings.Repeat("ab", 32)
+	field := bytes.Repeat([]byte{1}, 32)
+	event := ChainEvent{Type: privacytypes.EventTypeShieldedTransfer, Attributes: []ChainEventAttribute{
+		{"message_index", "1"}, {"execution_id", strings.Repeat("cd", 32)}, {"tx_hash", hash},
+	}}
+	msg := map[string]any{"@type": "/clairveil.privacy.v2.MsgTransfer", "nullifiers": [][]byte{field, bytes.Repeat([]byte{4}, 32)},
+		"outputs": []any{map[string]any{"commitment": field, "user_disclosure_digest": []byte{2}, "self_full_disclosure_digest": []byte{3}}, map[string]any{}},
+		"audit":   map[string]any{"envelope": []byte("abc")}}
+	response := map[string]any{"txhash": strings.ToUpper(hash), "events": []ChainEvent{event}}
+	body := map[string]any{"body": map[string]any{"messages": []any{map[string]any{"@type": "other"}, msg}}}
+	raw, err := json.Marshal(map[string]any{"tx_response": response, "tx": body})
+	require.NoError(t, err)
+	tx, err := ParseTxObservationJSON(raw)
+	require.NoError(t, err)
+	events, err := shieldedTransferEvents(tx)
+	require.NoError(t, err)
+	require.Len(t, events, 1)
+	attrs := eventAttributes(events[0])
+	require.Equal(t, strings.Repeat("01", 32), attrs[privacytypes.AttributeKeyCommitment1])
+	require.Equal(t, strings.Repeat("01", 32), attrs[privacytypes.AttributeKeyNullifier1])
+	require.Equal(t, strings.Repeat("04", 32), attrs[privacytypes.AttributeKeyNullifier2])
+	require.Equal(t, "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad", attrs[privacytypes.AttributeKeyAuditDisclosureDigest])
+	require.Equal(t, "02", attrs[privacytypes.AttributeKeyUserDisclosureDigest])
+	require.Equal(t, "03", attrs[privacytypes.AttributeKeySelfViewDisclosureDigest])
+	tx.Events[0].Attributes[0].Value = "0"
+	_, err = shieldedTransferEvents(tx)
+	require.ErrorContains(t, err, "expected V2 MsgTransfer")
+	tx.Tx = nil
+	_, err = shieldedTransferEvents(tx)
+	require.ErrorContains(t, err, "queried transaction body")
 }
 
 func TestEvidenceScannerUsesExplicitNullifierStatuses(t *testing.T) {

@@ -112,7 +112,7 @@ func TestTypedScannerResumesPartialCursorAtSameHeight(t *testing.T) {
 	outputs, used := typedOwnedBatchOutputs(t, rootSeed, 2)
 	after := &privacytypes.PrivacyScanCursorV1{Height: 10, GlobalSequence: 7}
 	last := &privacytypes.PrivacyScanCursorV1{Height: 10, GlobalSequence: 7, OutputIndex: 1}
-	summaries := []*privacytypes.PrivacyScanSummaryV2{{Height: 10, GlobalSequence: 7, OutputCount: 2}}
+	summaries := []*privacytypes.PrivacyScanSummaryV2{{Height: 10, GlobalSequence: 7, OutputCount: 2, TxHash: outputs[0].TxHash}}
 	page := &privacytypes.QueryPrivacyScanResponse{Outputs: outputs[:1], Summaries: summaries, NextCursor: after,
 		ScanSchemaVersion: privacytypes.PrivacyScanSchemaVersionV2}
 	source := &typedPrivacyScanSource{latest: 10, responses: []*privacytypes.QueryPrivacyScanResponse{page}}
@@ -123,12 +123,31 @@ func TestTypedScannerResumesPartialCursorAtSameHeight(t *testing.T) {
 	require.ErrorContains(t, err, "incomplete output event")
 	require.Zero(t, input.Wallet.LastHeight)
 
-	input.Wallet.LastHeight, input.Wallet.LastSequence = after.Height, after.GlobalSequence
+	page.HasMore = true
+	changed := *summaries[0]
+	outputs[1].TxHash[0] = 1
+	changed.TxHash = outputs[1].TxHash
+	second := &privacytypes.QueryPrivacyScanResponse{Outputs: outputs[1:], Summaries: []*privacytypes.PrivacyScanSummaryV2{&changed},
+		NextCursor: last, ScanSchemaVersion: privacytypes.PrivacyScanSchemaVersionV2}
+	source.responses = []*privacytypes.QueryPrivacyScanResponse{page, second}
+	_, err = SyncNotes(t.Context(), source, checker, nil, input)
+	require.ErrorContains(t, err, "previously announced")
+	require.Zero(t, input.Wallet.LastHeight)
+	require.Empty(t, input.Wallet.Notes)
+
+	outputs[1].TxHash = outputs[0].TxHash
+	second.Summaries = summaries
+	source.responses = []*privacytypes.QueryPrivacyScanResponse{page, second}
+	full, err := SyncNotes(t.Context(), source, checker, nil, input)
+	require.NoError(t, err)
+	require.Len(t, full.Notes, 2)
+
+	input.Wallet = &LocalWalletData{Network: testScanNetwork.Identity, LastHeight: after.Height, LastSequence: after.GlobalSequence}
 	source.responses = []*privacytypes.QueryPrivacyScanResponse{{Outputs: outputs[1:], Summaries: summaries, NextCursor: last,
 		ScanSchemaVersion: privacytypes.PrivacyScanSchemaVersionV2}}
 	result, err := SyncNotes(context.Background(), source, checker, nil, input)
 	require.NoError(t, err)
-	require.Equal(t, after, source.requests[1])
+	require.Equal(t, after, source.requests[len(source.requests)-1])
 	require.Equal(t, uint32(1), result.Wallet.LastOutputIndex)
 	require.Len(t, result.Notes, 1)
 }

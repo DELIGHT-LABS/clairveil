@@ -45,15 +45,22 @@ func ValidateDisclosurePolicy(policy PayrollDisclosurePolicy) error {
 	if err := validateOptionalDigestHex(policy.ExpectedUserDisclosureDigest, "expected_user_disclosure_digest"); err != nil {
 		return err
 	}
-	if digest := policy.ExpectedAuditDisclosureDigest; digest != "" {
-		if _, err := hex.DecodeString(digest); len(digest) != 2*sha256.Size || err != nil {
-			return fmt.Errorf("%w: expected_audit_disclosure_digest must encode 32 bytes of hex", ErrInvalidPayrollInput)
-		}
+	if digest := policy.ExpectedAuditDisclosureDigest; digest != "" && !ValidAuditDisclosureDigest(digest) {
+		return fmt.Errorf("%w: expected_audit_disclosure_digest must encode 32 bytes of hex", ErrInvalidPayrollInput)
 	}
 	if err := validateOptionalDigestHex(policy.ExpectedSelfViewDisclosureDigest, "expected_self_view_disclosure_digest"); err != nil {
 		return err
 	}
 	return nil
+}
+
+// ValidAuditDisclosureDigest reports whether digest encodes a SHA-256 envelope hash.
+func ValidAuditDisclosureDigest(digest string) bool {
+	if len(digest) != 2*sha256.Size {
+		return false
+	}
+	_, err := hex.DecodeString(digest)
+	return err == nil
 }
 
 func validateUserPrivacyPolicy(policy uint32) error {

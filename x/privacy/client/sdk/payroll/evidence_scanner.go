@@ -3,6 +3,8 @@ package payroll
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"strconv"
@@ -10,14 +12,16 @@ import (
 
 	privacyreservation "github.com/DELIGHT-LABS/clairveil/x/privacy/client/sdk/reservation"
 	privacytypes "github.com/DELIGHT-LABS/clairveil/x/privacy/types"
+	privacyv2 "github.com/DELIGHT-LABS/clairveil/x/privacy/types/v2"
 )
 
 type TxObservation struct {
-	TxHash string       `json:"tx_hash,omitempty"`
-	Height int64        `json:"height,omitempty"`
-	Code   uint32       `json:"code,omitempty"`
-	RawLog string       `json:"raw_log,omitempty"`
-	Events []ChainEvent `json:"events,omitempty"`
+	Tx     json.RawMessage `json:"tx,omitempty"`
+	TxHash string          `json:"tx_hash,omitempty"`
+	Height int64           `json:"height,omitempty"`
+	Code   uint32          `json:"code,omitempty"`
+	RawLog string          `json:"raw_log,omitempty"`
+	Events []ChainEvent    `json:"events,omitempty"`
 }
 
 type ChainEvent struct {
@@ -65,7 +69,10 @@ func (s EvidenceScanner) ScanTransferBatch(ctx context.Context, plan PayrollPlan
 	plan = normalizePayrollPlan(plan)
 	tx = normalizeTxObservation(tx)
 	spentByNullifier := nullifierStatusMap(nullifiers)
-	transferEvents := shieldedTransferEvents(tx.Events)
+	transferEvents, err := shieldedTransferEvents(tx)
+	if err != nil {
+		return nil, err
+	}
 	report := &EvidenceScanReport{
 		TxHash:         tx.TxHash,
 		TxKnown:        tx.TxHash != "" || tx.RawLog != "" || tx.Height != 0 || len(tx.Events) > 0,
@@ -134,6 +141,13 @@ func (s EvidenceScanner) ScanTransferBatch(ctx context.Context, plan PayrollPlan
 		operation, err := s.Store.GetOperation(ctx, item.OperationID)
 		if err != nil {
 			return nil, err
+		}
+		if attrs["execution_id"] != "" {
+			audit := firstNonEmptyString(operation.ExpectedAuditDisclosureDigest, operation.ExpectedDisclosureDigest)
+			if operation.ExpectedOutputCommitment == "" || audit == "" || (operation.TxHash == "" && operation.TxBytesHash == "") {
+				report.Warnings = append(report.Warnings, fmt.Sprintf("operation %s lacks submitted payment evidence", item.OperationID))
+				continue
+			}
 		}
 		for i := range reservations {
 			reservation := &reservations[i]
@@ -260,6 +274,17 @@ func ParseTxObservationJSON(bz []byte) (TxObservation, error) {
 		Height: firstMapInt64(source, "height"),
 		Events: parseChainEvents(source["events"]),
 	}
+	signed := raw["tx"]
+	if signed == nil {
+		signed = source["tx"]
+	}
+	if signed != nil {
+		var err error
+		tx.Tx, err = json.Marshal(signed)
+		if err != nil {
+			return TxObservation{}, err
+		}
+	}
 	// Cosmos and TxObservation omit their default success code.
 	if value, exists := source["code"]; exists {
 		var code string
@@ -323,19 +348,82 @@ func parseChainEvents(value any) []ChainEvent {
 	return events
 }
 
-func shieldedTransferEvents(events []ChainEvent) []ChainEvent {
-	out := make([]ChainEvent, 0, len(events))
-	for _, event := range events {
-		if event.Type == privacytypes.EventTypeShieldedTransfer {
+func shieldedTransferEvents(tx TxObservation) ([]ChainEvent, error) {
+	out := make([]ChainEvent, 0, len(tx.Events))
+	var signed struct {
+		Body struct {
+			Messages []json.RawMessage `json:"messages"`
+		} `json:"body"`
+	}
+	used := make(map[uint64]bool)
+	for _, event := range tx.Events {
+		attrs := eventAttributes(event)
+		legacy := attrs[privacytypes.AttributeKeyCommitment1] != "" || attrs[privacytypes.AttributeKeyNullifier1] != ""
+		if legacy && attrs["execution_id"] == "" {
 			out = append(out, event)
 			continue
 		}
-		attrs := eventAttributes(event)
-		if attrs[privacytypes.AttributeKeyCommitment1] != "" || attrs[privacytypes.AttributeKeyNullifier1] != "" {
-			out = append(out, event)
+		if event.Type != privacytypes.EventTypeShieldedTransfer || tx.Code != 0 {
+			continue
 		}
+		// V2 events locate the signed message that carries payment evidence.
+		if signed.Body.Messages == nil {
+			if err := json.Unmarshal(tx.Tx, &signed); err != nil {
+				return nil, fmt.Errorf("V2 transfer evidence requires the queried transaction body: %w", err)
+			}
+		}
+		index, err := strconv.ParseUint(attrs["message_index"], 10, 32)
+		if err != nil || index >= uint64(len(signed.Body.Messages)) || used[index] {
+			return nil, fmt.Errorf("invalid or repeated V2 transfer message_index %q", attrs["message_index"])
+		}
+		if msgIndex, ok := attrs["msg_index"]; ok && msgIndex != attrs["message_index"] {
+			return nil, fmt.Errorf("inconsistent V2 transfer message index")
+		}
+		if _, err := hex.DecodeString(tx.TxHash); err != nil || len(tx.TxHash) != 2*sha256.Size || !strings.EqualFold(attrs["tx_hash"], tx.TxHash) || attrs["execution_id"] == "" {
+			return nil, fmt.Errorf("V2 transfer event does not identify the queried transaction")
+		}
+		used[index] = true
+		event.Attributes, err = v2TransferAttributes(signed.Body.Messages[index], attrs["execution_id"])
+		if err != nil {
+			return nil, fmt.Errorf("V2 transfer message %d: %w", index, err)
+		}
+		out = append(out, event)
 	}
-	return out
+	return out, nil
+}
+
+func v2TransferAttributes(raw json.RawMessage, executionID string) ([]ChainEventAttribute, error) {
+	var msg struct {
+		Type       string                    `json:"@type"`
+		Nullifiers [][]byte                  `json:"nullifiers"`
+		Outputs    []*privacyv2.OutputEffect `json:"outputs"`
+		Audit      struct {
+			Envelope []byte `json:"envelope"`
+		} `json:"audit"`
+	}
+	if err := json.Unmarshal(raw, &msg); err != nil {
+		return nil, err
+	}
+	if msg.Type != "/clairveil.privacy.v2.MsgTransfer" {
+		return nil, fmt.Errorf("expected V2 MsgTransfer, got %q", msg.Type)
+	}
+	if len(msg.Nullifiers) != 2 || len(msg.Nullifiers[0]) != 32 || len(msg.Nullifiers[1]) != 32 {
+		return nil, fmt.Errorf("expected two 32-byte transfer nullifiers")
+	}
+	if len(msg.Outputs) != 2 || msg.Outputs[0] == nil || len(msg.Outputs[0].Commitment) != 32 || len(msg.Audit.Envelope) == 0 {
+		return nil, fmt.Errorf("missing V2 payment evidence")
+	}
+	payment := msg.Outputs[0]
+	digest := sha256.Sum256(msg.Audit.Envelope)
+	return []ChainEventAttribute{
+		{"execution_id", executionID},
+		{privacytypes.AttributeKeyNullifier1, hex.EncodeToString(msg.Nullifiers[0])},
+		{privacytypes.AttributeKeyNullifier2, hex.EncodeToString(msg.Nullifiers[1])},
+		{privacytypes.AttributeKeyCommitment1, hex.EncodeToString(payment.Commitment)},
+		{privacytypes.AttributeKeyAuditDisclosureDigest, hex.EncodeToString(digest[:])},
+		{privacytypes.AttributeKeyUserDisclosureDigest, hex.EncodeToString(payment.UserDisclosureDigest)},
+		{privacytypes.AttributeKeySelfViewDisclosureDigest, hex.EncodeToString(payment.SelfFullDisclosureDigest)},
+	}, nil
 }
 
 func eventAttributes(event ChainEvent) map[string]string {

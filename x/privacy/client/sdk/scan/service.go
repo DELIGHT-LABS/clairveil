@@ -372,15 +372,18 @@ func syncNewNotesFromPrivacyScanV2(ctx context.Context, source PrivacyScanV2Sour
 	return len(newlyFound), changed, nil
 }
 
-// A byte-limited page may report a summary before any of its outputs fit.
+// Keep the summary until the cursor has consumed its final output.
 func nextAnnouncedScanSummaries(prior []*privacytypes.PrivacyScanSummaryV2, page *privacytypes.QueryPrivacyScanResponse) ([]*privacytypes.PrivacyScanSummaryV2, error) {
 	var upcoming []*privacytypes.PrivacyScanSummaryV2
 	for _, summary := range page.Summaries {
 		if len(prior) > 0 && proto.Equal(prior[0], summary) {
 			prior = prior[1:]
 		}
-		position := &privacytypes.PrivacyScanCursorV1{Height: summary.Height, GlobalSequence: summary.GlobalSequence}
-		if summary.OutputCount > 0 && compareScanCursor(position, page.NextCursor) > 0 {
+		if summary.OutputCount == 0 {
+			continue
+		}
+		lastOutput := &privacytypes.PrivacyScanCursorV1{Height: summary.Height, GlobalSequence: summary.GlobalSequence, OutputIndex: summary.OutputCount - 1}
+		if compareScanCursor(lastOutput, page.NextCursor) > 0 {
 			upcoming = append(upcoming, proto.Clone(summary).(*privacytypes.PrivacyScanSummaryV2))
 		}
 	}

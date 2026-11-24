@@ -13,6 +13,7 @@ import (
 	"path/filepath"
 	"strings"
 
+	"github.com/DELIGHT-LABS/clairveil/internal/notejson"
 	privatefile "github.com/DELIGHT-LABS/clairveil/internal/privatefile"
 	privacyamount "github.com/DELIGHT-LABS/clairveil/x/privacy/amount"
 	privacyscan "github.com/DELIGHT-LABS/clairveil/x/privacy/client/sdk/scan"
@@ -311,6 +312,7 @@ func writeSeededListNotes(path string, notes []privacyscan.SecretFoundNote) erro
 			Index:     i + 1,
 			Status:    "spendable",
 			Amount:    note.Note.Amount.String(),
+			Note:      notejson.FromSecret(note.Note),
 			Nullifier: note.Nullifier,
 			TxHash:    note.TxHash,
 			Height:    note.Height,

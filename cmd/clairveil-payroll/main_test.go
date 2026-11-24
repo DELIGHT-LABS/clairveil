@@ -415,7 +415,7 @@ func TestSelectPlanItemsForSettlementSupportsChunkRanges(t *testing.T) {
 			Amount:                "2uclair",
 			Nullifiers:            []string{"lookup-2"},
 			OutputCommitment:      "commitment-2",
-			AuditDisclosureDigest: "audit-2",
+			AuditDisclosureDigest: testAuditDigest,
 		}},
 	})
 	require.NoError(t, err)
@@ -462,7 +462,7 @@ func TestSettleTransferBatchRequiresRecipientDeltaEvidence(t *testing.T) {
 	require.NoError(t, err)
 	var confirmed privacypayroll.PayrollPlan
 	require.NoError(t, json.Unmarshal(confirmedBytes, &confirmed))
-	writeJSONForTest(t, txPath, settlementTxResultForItem("LIVE_TX_HASH", confirmed.Items[0], testRecipientCommitment, "settle-audit"))
+	writeJSONForTest(t, txPath, settlementTxResultForItem("LIVE_TX_HASH", confirmed.Items[0], testRecipientCommitment, testAuditDigest))
 
 	err = runSettleTransferBatch([]string{
 		"-plan", planPath,
@@ -517,7 +517,7 @@ func testSettleTransferBatchCommandConfirmsDurableState(t *testing.T, keyed bool
 	if keyed {
 		txPath = "../../x/privacy/client/cli/testdata/transfer_batch_v2.json"
 	} else {
-		writeJSONForTest(t, txPath, settlementTxResultForItem("LIVE_TX_HASH", confirmed.Items[0], testRecipientCommitment, "settle-audit"))
+		writeJSONForTest(t, txPath, settlementTxResultForItem("LIVE_TX_HASH", confirmed.Items[0], testRecipientCommitment, testAuditDigest))
 	}
 	writeJSONForTest(t, beforePath, listNotesFile{Notes: []listNotesFileNote{}})
 	writeJSONForTest(t, afterPath, listNotesFile{Notes: []listNotesFileNote{testRecipientScanNote(t)}})
@@ -580,7 +580,7 @@ func TestSettleTransferBatchRejectsRecipientDeltaFromDifferentTx(t *testing.T) {
 	var confirmed privacypayroll.PayrollPlan
 	require.NoError(t, json.Unmarshal(confirmedBytes, &confirmed))
 
-	writeJSONForTest(t, txPath, settlementTxResultForItem("LIVE_TX_HASH", confirmed.Items[0], testRecipientCommitment, "settle-audit"))
+	writeJSONForTest(t, txPath, settlementTxResultForItem("LIVE_TX_HASH", confirmed.Items[0], testRecipientCommitment, testAuditDigest))
 	writeJSONForTest(t, beforePath, listNotesFile{Notes: []listNotesFileNote{}})
 	writeJSONForTest(t, afterPath, listNotesFile{Notes: []listNotesFileNote{{Index: 1, Status: "spendable", Amount: "70", Nullifier: "recipient-note", TxHash: "OTHER_TX_HASH"}}})
 
@@ -626,7 +626,7 @@ func TestRecipientNoteDeltaBindsRecipientAndOutput(t *testing.T) {
 	require.ErrorContains(t, check(), "missing new recipient note")
 }
 
-func TestSettleTransferBatchRejectsMismatchedNullifierEvidence(t *testing.T) {
+func TestSettleTransferBatchRejectsInvalidEvidenceBeforeSettlement(t *testing.T) {
 	dir := t.TempDir()
 	inputPath := filepath.Join(dir, "payroll.json")
 	planPath := filepath.Join(dir, "plan.json")
@@ -642,17 +642,18 @@ func TestSettleTransferBatchRejectsMismatchedNullifierEvidence(t *testing.T) {
 	require.NoError(t, err)
 	var confirmed privacypayroll.PayrollPlan
 	require.NoError(t, json.Unmarshal(confirmedBytes, &confirmed))
-	tx := settlementTxResultForItem("LIVE_TX_HASH", confirmed.Items[0], testRecipientCommitment, "settle-audit")
+	tx := settlementTxResultForItem("LIVE_TX_HASH", confirmed.Items[0], testRecipientCommitment, testAuditDigest)
+	args := []string{"-plan", planPath, "-state", statePath, "-tx", txPath}
+	for _, invalid := range []string{"", "ab", strings.Repeat("g", 64)} {
+		tx.Items[0].AuditDisclosureDigest = invalid
+		writeJSONForTest(t, txPath, tx)
+		require.ErrorContains(t, runSettleTransferBatch(args), "audit_disclosure_digest")
+	}
+	tx.Items[0].AuditDisclosureDigest = testAuditDigest
 	tx.Items[0].Nullifiers = []string{"different-nullifier"}
 	writeJSONForTest(t, txPath, tx)
 
-	err = runSettleTransferBatch([]string{
-		"-plan", planPath,
-		"-state", statePath,
-		"-tx", txPath,
-	})
-	require.Error(t, err)
-	require.Contains(t, err.Error(), "missing nullifier evidence")
+	require.ErrorContains(t, runSettleTransferBatch(args), "missing nullifier evidence")
 
 	store, err := privacyreservation.OpenDurableFileStore(statePath)
 	require.NoError(t, err)
@@ -690,7 +691,7 @@ func TestSettleTransferBatchResumesProofReadyAndSubmittedState(t *testing.T) {
 			require.NoError(t, err)
 			var confirmed privacypayroll.PayrollPlan
 			require.NoError(t, json.Unmarshal(confirmedBytes, &confirmed))
-			tx := settlementTxResultForItem("LIVE_TX_HASH", confirmed.Items[0], testRecipientCommitment, "settle-audit")
+			tx := settlementTxResultForItem("LIVE_TX_HASH", confirmed.Items[0], testRecipientCommitment, testAuditDigest)
 			writeJSONForTest(t, txPath, tx)
 			markConfirmedPlanProofReadyForSettlement(t, statePath, confirmed, tx, tc.submit)
 			writeJSONForTest(t, beforePath, listNotesFile{Notes: []listNotesFileNote{}})
@@ -734,7 +735,7 @@ func TestSettleTransferBatchRollsBackProvingOnProofReadyFailure(t *testing.T) {
 	require.NoError(t, err)
 	var confirmed privacypayroll.PayrollPlan
 	require.NoError(t, json.Unmarshal(confirmedBytes, &confirmed))
-	writeJSONForTest(t, txPath, settlementTxResultForItem("LIVE_TX_HASH", confirmed.Items[0], testRecipientCommitment, "settle-audit"))
+	writeJSONForTest(t, txPath, settlementTxResultForItem("LIVE_TX_HASH", confirmed.Items[0], testRecipientCommitment, testAuditDigest))
 	writeJSONForTest(t, beforePath, listNotesFile{Notes: []listNotesFileNote{}})
 	writeJSONForTest(t, afterPath, listNotesFile{Notes: []listNotesFileNote{testRecipientScanNote(t)}})
 
@@ -765,6 +766,8 @@ func TestParsePrivacyPolicyLabels(t *testing.T) {
 
 // Commitment of the 70uclair list-notes fixture, also used by the V2 CLI output fixture.
 const testRecipientCommitment = "01c1bb34030f965ddccfab587587a5a05859f5e060c5d66eeb0b828ecb73dfb4"
+
+const testAuditDigest = "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
 
 func testRecipientScanNote(t *testing.T) listNotesFileNote {
 	t.Helper()

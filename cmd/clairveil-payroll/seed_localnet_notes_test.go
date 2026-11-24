@@ -60,6 +60,16 @@ func TestSeedLocalnetNotesWritesGenesisWalletAndNotesOut(t *testing.T) {
 	require.Len(t, notes.Notes, 4)
 	require.Equal(t, "7", notes.Notes[0].Amount)
 	require.Equal(t, "0", notes.Notes[1].Amount)
+	templatePath, inputPath := filepath.Join(dir, "template.json"), filepath.Join(dir, "input.json")
+	writePayrollInput(t, templatePath, validPrepareNotesPayload())
+	require.NoError(t, runBuildInputFromNotes([]string{"-template", templatePath, "-notes", notesPath, "-out", inputPath}))
+	var input prepareNotesFile
+	require.NoError(t, readJSONFile(inputPath, &input))
+	require.Len(t, input.TreasuryNotes, 4)
+	for i, want := range []string{"7", "0", "7", "0"} {
+		require.Equal(t, want, input.TreasuryNotes[i].Amount)
+		require.Equal(t, notes.Notes[i].Nullifier, input.TreasuryNotes[i].NullifierLookupKey)
+	}
 
 	var report seedLocalnetNotesReport
 	require.NoError(t, readJSONFile(reportPath, &report))

@@ -1468,7 +1468,7 @@ func settlementEvidenceForItem(item privacypayroll.PayrollPlanItem, txItemIndex 
 	if err := validateTransferBatchItemEvidence(item, txItem, txItemIndex); err != nil {
 		return privacyreservation.OperationEvidence{}, err
 	}
-	auditDigest := strings.TrimSpace(txItem.AuditDisclosureDigest)
+	auditDigest := strings.ToLower(strings.TrimSpace(txItem.AuditDisclosureDigest))
 	return privacyreservation.OperationEvidence{
 		TxHash:                   tx.TxHash,
 		OutputCommitment:         strings.TrimSpace(txItem.OutputCommitment),
@@ -1494,8 +1494,8 @@ func validateTransferBatchItemEvidence(item privacypayroll.PayrollPlanItem, txIt
 	if strings.TrimSpace(txItem.OutputCommitment) == "" {
 		return fmt.Errorf("transfer-batch item %d is missing output_commitment evidence", txItemIndex)
 	}
-	if strings.TrimSpace(txItem.AuditDisclosureDigest) == "" {
-		return fmt.Errorf("transfer-batch item %d is missing audit_disclosure_digest evidence", txItemIndex)
+	if !privacypayroll.ValidAuditDisclosureDigest(strings.TrimSpace(txItem.AuditDisclosureDigest)) {
+		return fmt.Errorf("transfer-batch item %d audit_disclosure_digest must encode 32 bytes of hex", txItemIndex)
 	}
 	if !hasSettlementNullifier(txItem.Nullifiers) {
 		return fmt.Errorf("transfer-batch item %d is missing nullifier evidence", txItemIndex)
