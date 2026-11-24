@@ -7,6 +7,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
+	"slices"
 	"strconv"
 	"strings"
 
@@ -143,16 +144,21 @@ func (s EvidenceScanner) ScanTransferBatch(ctx context.Context, plan PayrollPlan
 			return nil, err
 		}
 		if attrs["execution_id"] != "" {
-			audit := firstNonEmptyString(operation.ExpectedAuditDisclosureDigest, operation.ExpectedDisclosureDigest)
-			if operation.ExpectedOutputCommitment == "" || audit == "" || (operation.TxHash == "" && operation.TxBytesHash == "") {
+			if operation.ExpectedOutputCommitment == "" || operation.ExpectedAuditDigest() == "" || (operation.TxHash == "" && operation.TxBytesHash == "") {
 				report.Warnings = append(report.Warnings, fmt.Sprintf("operation %s lacks submitted payment evidence", item.OperationID))
 				continue
 			}
 		}
 		for i := range reservations {
 			reservation := &reservations[i]
-			if !hasEvent && hasFailedTxEvidence && !reservationOrOperationTxMatchesObservation(reservation, operation, tx) {
-				continue
+			if (!hasEvent || !eventsHaveNullifiers) && !receiptAppliesWithoutInputMatch(tx, reservation, operation) {
+				// A wallet-wide spent flag does not identify the spending transaction.
+				// A successful receipt can still prove that a particular input was spent.
+				if !report.TxSucceeded || !spent[i] || !slices.ContainsFunc(transferEvents, func(event ChainEvent) bool {
+					return matchesTransferNullifier(matchers[i], eventAttributes(event))
+				}) {
+					continue
+				}
 			}
 			evidence := privacyreservation.OperationEvidence{
 				TxHash:                   tx.TxHash,
@@ -236,18 +242,19 @@ func observedNullifierStatus(match func(string) bool, statuses map[string]bool) 
 	return false, false
 }
 
-func reservationOrOperationTxMatchesObservation(reservation *privacyreservation.NoteReservation, operation *privacyreservation.PayrollOperation, tx TxObservation) bool {
-	txHash := normalizedTxIdentity(tx.TxHash)
-	if txHash == "" {
-		return false
+func receiptAppliesWithoutInputMatch(tx TxObservation, reservation *privacyreservation.NoteReservation, operation *privacyreservation.PayrollOperation) bool {
+	hash := normalizedTxIdentity(tx.TxHash)
+	hasStoredHash := false
+	for _, stored := range []string{reservation.TxHash, reservation.TxBytesHash, operation.TxHash, operation.TxBytesHash} {
+		if candidate := normalizedTxIdentity(stored); candidate != "" {
+			hasStoredHash = true
+			if candidate == hash {
+				return true
+			}
+		}
 	}
-	if reservation != nil && normalizedTxIdentity(reservation.TxHash) == txHash {
-		return true
-	}
-	if operation != nil && normalizedTxIdentity(operation.TxHash) == txHash {
-		return true
-	}
-	return false
+	// Without a receipt or a stored hash, standalone nullifier observations still apply.
+	return tx.Code == 0 && (hash == "" || (!hasStoredHash && len(tx.Events) == 0))
 }
 
 func ParseTxObservationJSON(bz []byte) (TxObservation, error) {

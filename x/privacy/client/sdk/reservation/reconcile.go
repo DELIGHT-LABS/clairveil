@@ -2,6 +2,8 @@ package reservation
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"fmt"
 	"strings"
 )
@@ -198,6 +200,29 @@ func (s Service) reconcileReservationOperation(ctx context.Context, reservation 
 	return updatedReservation, operationStatus, nil
 }
 
+// ValidAuditDigest reports whether value encodes a 32-byte envelope hash.
+func ValidAuditDigest(value string) bool {
+	if len(value) != 2*sha256.Size {
+		return false
+	}
+	_, err := hex.DecodeString(value)
+	return err == nil
+}
+
+// NormalizeAuditDigest canonicalizes hexadecimal hashes while preserving legacy opaque values.
+func NormalizeAuditDigest(value string) string {
+	value = strings.TrimSpace(value)
+	if ValidAuditDigest(value) {
+		return strings.ToLower(value)
+	}
+	return value
+}
+
+// ExpectedAuditDigest also reads the original single-disclosure field in older operations.
+func (operation PayrollOperation) ExpectedAuditDigest() string {
+	return NormalizeAuditDigest(firstNonEmpty(operation.ExpectedAuditDisclosureDigest, operation.ExpectedDisclosureDigest))
+}
+
 func operationMatchesEvidence(operation *PayrollOperation, evidence OperationEvidence) bool {
 	if operation == nil || evidence.TxFailed {
 		return false
@@ -208,9 +233,8 @@ func operationMatchesEvidence(operation *PayrollOperation, evidence OperationEvi
 	if !matchRequired(operation.ExpectedOutputCommitment, evidence.OutputCommitment) {
 		return false
 	}
-	expectedAuditDigest := firstNonEmpty(operation.ExpectedAuditDisclosureDigest, operation.ExpectedDisclosureDigest)
-	actualAuditDigest := firstNonEmpty(evidence.AuditDisclosureDigest, evidence.DisclosureDigest)
-	if !matchRequired(expectedAuditDigest, actualAuditDigest) {
+	actualAuditDigest := NormalizeAuditDigest(firstNonEmpty(evidence.AuditDisclosureDigest, evidence.DisclosureDigest))
+	if !matchRequired(operation.ExpectedAuditDigest(), actualAuditDigest) {
 		return false
 	}
 	if operation.ExpectedUserDisclosureDigest != "" && !matchRequired(operation.ExpectedUserDisclosureDigest, evidence.UserDisclosureDigest) {

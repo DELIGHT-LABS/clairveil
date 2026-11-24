@@ -1036,7 +1036,7 @@ func loadConfirmedPlanFromState(snapshot *privacyreservation.DurableFileStoreSna
 
 func hasStoredPaymentEvidence(operation privacyreservation.PayrollOperation) bool {
 	return strings.TrimSpace(operation.ExpectedOutputCommitment) != "" &&
-		(strings.TrimSpace(operation.ExpectedAuditDisclosureDigest) != "" || strings.TrimSpace(operation.ExpectedDisclosureDigest) != "") &&
+		privacypayroll.ValidAuditDisclosureDigest(operation.ExpectedAuditDigest()) &&
 		(strings.TrimSpace(operation.TxHash) != "" || strings.TrimSpace(operation.TxBytesHash) != "" || strings.TrimSpace(operation.SignDocHash) != "")
 }
 
@@ -1064,13 +1064,9 @@ func planItemMatchesOperation(item privacypayroll.PayrollPlanItem, planDenom str
 	if auditDigest == "" {
 		auditDigest = strings.TrimSpace(item.ExpectedDisclosureDigest)
 	}
-	storedAuditDigest := operation.ExpectedAuditDisclosureDigest
-	if storedAuditDigest == "" {
-		storedAuditDigest = operation.ExpectedDisclosureDigest
-	}
 	for _, pair := range [][2]string{
 		{item.ExpectedOutputCommitment, operation.ExpectedOutputCommitment},
-		{auditDigest, storedAuditDigest},
+		{privacyreservation.NormalizeAuditDigest(auditDigest), operation.ExpectedAuditDigest()},
 		{item.DisclosurePolicy.ExpectedUserDisclosureDigest, operation.ExpectedUserDisclosureDigest},
 		{item.DisclosurePolicy.ExpectedSelfViewDisclosureDigest, operation.ExpectedSelfViewDisclosureDigest},
 	} {

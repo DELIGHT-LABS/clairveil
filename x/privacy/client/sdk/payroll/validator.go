@@ -5,6 +5,7 @@ import (
 	"math/big"
 	"strings"
 
+	privacyreservation "github.com/DELIGHT-LABS/clairveil/x/privacy/client/sdk/reservation"
 	privacytypes "github.com/DELIGHT-LABS/clairveil/x/privacy/types"
 )
 
@@ -80,6 +81,6 @@ func normalizePayrollItemInput(item PayrollItemInput, defaultDisclosure PayrollD
 	item.DisclosurePolicy = effectiveDisclosurePolicy(defaultDisclosure, item.DisclosurePolicy, item.DisclosurePolicySet)
 	item.DisclosurePolicySet = true
 	item.ExpectedOutputCommitment = strings.TrimSpace(item.ExpectedOutputCommitment)
-	item.ExpectedDisclosureDigest = strings.TrimSpace(item.ExpectedDisclosureDigest)
+	item.ExpectedDisclosureDigest = privacyreservation.NormalizeAuditDigest(item.ExpectedDisclosureDigest)
 	return item
 }

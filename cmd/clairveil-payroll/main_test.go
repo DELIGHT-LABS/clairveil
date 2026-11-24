@@ -494,6 +494,7 @@ func testSettleTransferBatchCommandConfirmsDurableState(t *testing.T, keyed bool
 	payload.TreasuryNotes[0].Amount = "70"
 	var lookupFlag []string
 	if keyed {
+		payload.Items[0].ExpectedDisclosureDigest = strings.ToUpper(testAuditDigest)
 		raw := []string{"1234", "abcd"}
 		key := []byte("fixture-index-key")
 		for i := range payload.TreasuryNotes {
@@ -559,6 +560,18 @@ func testSettleTransferBatchCommandConfirmsDurableState(t *testing.T, keyed bool
 	require.NoError(t, json.Unmarshal(settleBytes, &settle))
 	require.Equal(t, 2, settle.TotalReservations)
 	require.Equal(t, 0, settle.RequiresReview)
+
+	if !keyed {
+		store, err := privacyreservation.OpenDurableFileStore(statePath)
+		require.NoError(t, err)
+		snapshot, err := store.Snapshot(t.Context())
+		require.NoError(t, err)
+		snapshot.Operations[0].ExpectedAuditDisclosureDigest = "legacy-invalid"
+		writeJSONForTest(t, statePath, snapshot)
+		require.NoError(t, runExportReport([]string{"-plan", planPath, "-state", statePath, "-out", exportPath}))
+		require.NoError(t, readJSONFile(exportPath, &exported))
+		require.Equal(t, privacypayroll.ItemStatusManualReview, exported.Items[0].Status)
+	}
 }
 
 func TestSettleTransferBatchRejectsRecipientDeltaFromDifferentTx(t *testing.T) {

@@ -3,6 +3,7 @@ package reservation
 import (
 	"context"
 	"errors"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -155,7 +156,7 @@ func TestServiceReconcileMatchesTxHashEvidenceAgainstStoredTxBytesHash(t *testin
 		Operation: &PayrollOperation{
 			OperationID:              "op-a",
 			ExpectedOutputCommitment: "commitment-a",
-			ExpectedDisclosureDigest: "digest-a",
+			ExpectedDisclosureDigest: strings.Repeat("AB", 32),
 			ExpectedRecipientHash:    "recipient-a",
 			ExpectedAmountHash:       "amount-a",
 			ExpectedDenom:            "uclair",
@@ -173,7 +174,7 @@ func TestServiceReconcileMatchesTxHashEvidenceAgainstStoredTxBytesHash(t *testin
 		NullifierSpent:      true,
 		TxHash:              "abcdef",
 		OutputCommitment:    "commitment-a",
-		DisclosureDigest:    "digest-a",
+		DisclosureDigest:    strings.Repeat("ab", 32),
 		RecipientHash:       "recipient-a",
 		AmountHash:          "amount-a",
 		Denom:               "uclair",

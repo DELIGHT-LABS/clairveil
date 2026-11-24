@@ -162,6 +162,8 @@ func TestEvidenceScannerMatchesLaterChunkByNullifier(t *testing.T) {
 		_, err := reservationService.Reserve(ctx, input)
 		require.NoError(t, err)
 	}
+	markReservationSubmittedForScannerTest(t, ctx, reservationService, "reservation-1", "op-1", "EARLIER_TX")
+	markReservationSubmittedForScannerTest(t, ctx, reservationService, "reservation-2", "op-2", "TXHASH")
 	plan := PayrollPlan{Items: []PayrollPlanItem{
 		{
 			ItemID:      "item-1",
@@ -196,7 +198,9 @@ func TestEvidenceScannerMatchesLaterChunkByNullifier(t *testing.T) {
 		}},
 	}
 
-	report, err := (EvidenceScanner{Store: store}).ScanTransferBatch(ctx, plan, tx, nil)
+	report, err := (EvidenceScanner{Store: store}).ScanTransferBatch(ctx, plan, tx, []NullifierStatus{
+		{Nullifier: "lookup-large", Used: true}, {Nullifier: "lookup-second", Used: true},
+	})
 	require.NoError(t, err)
 	require.Len(t, report.Evidence, 1)
 	require.Equal(t, "reservation-2", report.Evidence[0].ReservationID)
@@ -246,6 +250,15 @@ func TestEvidenceScannerRequiresAllItemNullifiersForEventMatch(t *testing.T) {
 	require.NoError(t, err)
 	require.Len(t, report.Evidence, 0)
 	require.Equal(t, 0, report.ScannedReservations)
+
+	report, err = (EvidenceScanner{Store: store}).ScanTransferBatch(ctx, plan, tx, []NullifierStatus{
+		{Nullifier: "lookup-large", Used: true}, {Nullifier: "lookup-zero", Used: true},
+	})
+	require.NoError(t, err)
+	require.Len(t, report.Evidence, 1)
+	require.Equal(t, "reservation-large", report.Evidence[0].ReservationID)
+	require.True(t, report.Evidence[0].Evidence.NullifierSpent)
+	require.False(t, report.Evidence[0].Evidence.TxSucceeded)
 }
 
 func TestParseTxObservationJSONAcceptsCosmosTxResponse(t *testing.T) {
@@ -394,7 +407,10 @@ func TestEvidenceScannerLimitsFailedEvidenceWithoutEventsToMatchingTx(t *testing
 		_, err := reservationService.Reserve(ctx, input)
 		require.NoError(t, err)
 	}
-	markReservationSubmittedForScannerTest(t, ctx, reservationService, "reservation-1", "op-1", "FAILED_TX")
+	ref := markReservationProofReadyForScannerTest(t, ctx, reservationService, "reservation-1")
+	_, _, err := reservationService.MarkBroadcastUnknownBatch(ctx, []privacyreservation.SubmittedReservationRef{ref}, []string{"op-1"},
+		privacyreservation.BroadcastAttemptUpdate{TxBytesHash: "failed_tx"})
+	require.NoError(t, err)
 	markReservationSubmittedForScannerTest(t, ctx, reservationService, "reservation-2", "op-2", "OTHER_TX")
 	plan := PayrollPlan{Items: []PayrollPlanItem{
 		{

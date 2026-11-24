@@ -423,7 +423,7 @@ func (s *MemoryStore) MarkReservationsProofReady(_ context.Context, refs []Submi
 		} else {
 			existing.ExpectedOutputCommitment = updated
 		}
-		if updated, err := mergeExpectedProofReadyValue("expected_disclosure_digest", existing.ExpectedDisclosureDigest, operationUpdate.ExpectedDisclosureDigest); err != nil {
+		if updated, err := mergeExpectedAuditDigest("expected_disclosure_digest", existing.ExpectedDisclosureDigest, operationUpdate.ExpectedDisclosureDigest); err != nil {
 			return nil, nil, err
 		} else {
 			existing.ExpectedDisclosureDigest = updated
@@ -433,7 +433,7 @@ func (s *MemoryStore) MarkReservationsProofReady(_ context.Context, refs []Submi
 		} else {
 			existing.ExpectedUserDisclosureDigest = updated
 		}
-		if updated, err := mergeExpectedProofReadyValue("expected_audit_disclosure_digest", existing.ExpectedAuditDisclosureDigest, operationUpdate.ExpectedAuditDisclosureDigest); err != nil {
+		if updated, err := mergeExpectedAuditDigest("expected_audit_disclosure_digest", existing.ExpectedAuditDisclosureDigest, operationUpdate.ExpectedAuditDisclosureDigest); err != nil {
 			return nil, nil, err
 		} else {
 			existing.ExpectedAuditDisclosureDigest = updated
@@ -728,6 +728,10 @@ func clearReservationLeaseFields(reservation *NoteReservation) {
 	reservation.LeaseToken = ""
 	reservation.LeaseUntil = time.Time{}
 	reservation.LastHeartbeatAt = time.Time{}
+}
+
+func mergeExpectedAuditDigest(fieldName, existing, incoming string) (string, error) {
+	return mergeExpectedProofReadyValue(fieldName, NormalizeAuditDigest(existing), NormalizeAuditDigest(incoming))
 }
 
 func mergeExpectedProofReadyValue(fieldName string, existing string, incoming string) (string, error) {

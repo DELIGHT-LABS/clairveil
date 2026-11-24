@@ -1,12 +1,12 @@
 package payroll
 
 import (
-	"crypto/sha256"
 	"encoding/hex"
 	"fmt"
 	"strings"
 
 	privacyfield "github.com/DELIGHT-LABS/clairveil/x/privacy/client/sdk/field"
+	privacyreservation "github.com/DELIGHT-LABS/clairveil/x/privacy/client/sdk/reservation"
 	privacytypes "github.com/DELIGHT-LABS/clairveil/x/privacy/types"
 )
 
@@ -56,11 +56,7 @@ func ValidateDisclosurePolicy(policy PayrollDisclosurePolicy) error {
 
 // ValidAuditDisclosureDigest reports whether digest encodes a SHA-256 envelope hash.
 func ValidAuditDisclosureDigest(digest string) bool {
-	if len(digest) != 2*sha256.Size {
-		return false
-	}
-	_, err := hex.DecodeString(digest)
-	return err == nil
+	return privacyreservation.ValidAuditDigest(digest)
 }
 
 func validateUserPrivacyPolicy(policy uint32) error {
