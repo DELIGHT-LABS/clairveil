@@ -6,8 +6,10 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"iter"
 	"os"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strings"
 	"syscall"
@@ -708,7 +710,28 @@ func readDurableFileStoreSnapshot(path string) (DurableFileStoreSnapshot, error)
 	if snapshotHasBatchData(snapshot) && snapshot.BatchSchemaVersion != BatchOperationSchemaVersionV1 {
 		return DurableFileStoreSnapshot{}, fmt.Errorf("%w: unsupported batch operation schema version %q", ErrInvalidReservation, snapshot.BatchSchemaVersion)
 	}
+	pending := pendingInputOperations(slices.Values(snapshot.Reservations))
+	for i := range snapshot.Operations {
+		restorePartialFailure(&snapshot.Operations[i], pending)
+	}
 	return snapshot, nil
+}
+
+// Older ledgers marked the whole payment failed after observing one unspent input.
+func pendingInputOperations(reservations iter.Seq[NoteReservation]) map[string]bool {
+	pending := make(map[string]bool)
+	for input := range reservations {
+		if input.Status == StatusSubmitted || input.Status == StatusUnknown {
+			pending[input.OperationID] = true
+		}
+	}
+	return pending
+}
+
+func restorePartialFailure(operation *PayrollOperation, pending map[string]bool) {
+	if operation.Status == OperationStatusFailed && pending[operation.OperationID] {
+		operation.Status = OperationStatusSubmitted
+	}
 }
 
 func durableSnapshotsEquivalent(left DurableFileStoreSnapshot, right DurableFileStoreSnapshot) bool {

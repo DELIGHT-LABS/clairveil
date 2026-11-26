@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"encoding/json"
 	"fmt"
+	"maps"
 	"sort"
 	"strings"
 	"time"
@@ -424,6 +425,7 @@ func (s *SQLStore) loadMemoryTx(ctx context.Context, tx *sql.Tx) (*MemoryStore, 
 	if err != nil {
 		return nil, err
 	}
+	pending := pendingInputOperations(maps.Values(memory.reservations))
 	for operationRows.Next() {
 		var payload string
 		if err := operationRows.Scan(&payload); err != nil {
@@ -439,6 +441,7 @@ func (s *SQLStore) loadMemoryTx(ctx context.Context, tx *sql.Tx) (*MemoryStore, 
 			_ = operationRows.Close()
 			return nil, fmt.Errorf("%w: operation_id is required", ErrInvalidReservation)
 		}
+		restorePartialFailure(&operation, pending)
 		memory.operations[operation.OperationID] = cloneOperation(operation)
 	}
 	if err := operationRows.Close(); err != nil {

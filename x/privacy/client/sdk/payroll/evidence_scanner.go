@@ -7,6 +7,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
+	"os"
 	"slices"
 	"strconv"
 	"strings"
@@ -56,6 +57,28 @@ func (s *NullifierStatus) UnmarshalJSON(data []byte) error {
 	return nil
 }
 
+// ReadNullifierStatuses reads a saved lookup list or a wrapped statuses array.
+func ReadNullifierStatuses(path string) ([]NullifierStatus, error) {
+	if strings.TrimSpace(path) == "" {
+		return nil, nil
+	}
+	bz, err := os.ReadFile(path)
+	if err != nil {
+		return nil, err
+	}
+	var wrapped struct {
+		Statuses []NullifierStatus `json:"statuses"`
+	}
+	if err := json.Unmarshal(bz, &wrapped); err == nil && wrapped.Statuses != nil {
+		return wrapped.Statuses, nil
+	}
+	var statuses []NullifierStatus
+	if err := json.Unmarshal(bz, &statuses); err == nil && statuses != nil {
+		return statuses, nil
+	}
+	return nil, fmt.Errorf("nullifier status file is empty or invalid")
+}
+
 type ScannedOperationEvidence struct {
 	ReservationID string                               `json:"reservation_id"`
 	OperationID   string                               `json:"operation_id,omitempty"`
@@ -83,9 +106,17 @@ func (s EvidenceScanner) ScanTransferBatch(ctx context.Context, plan PayrollPlan
 	if s.Store == nil {
 		return nil, fmt.Errorf("reservation store is required")
 	}
+	for _, item := range plan.Items {
+		if err := item.ValidateDisclosurePolicy(); err != nil {
+			return nil, fmt.Errorf("payroll item %s: %w", item.ItemID, err)
+		}
+	}
 	plan = normalizePayrollPlan(plan)
 	tx = normalizeTxObservation(tx)
-	spentByNullifier := nullifierStatusMap(nullifiers)
+	spentByNullifier, err := nullifierStatusMap(nullifiers)
+	if err != nil {
+		return nil, err
+	}
 	transferEvents, err := shieldedTransferEvents(tx)
 	if err != nil {
 		return nil, err
@@ -169,7 +200,7 @@ func (s EvidenceScanner) ScanTransferBatch(ctx context.Context, plan PayrollPlan
 		}
 		for i := range reservations {
 			reservation := &reservations[i]
-			if hasFailedTxEvidence && !known[i] {
+			if (hasFailedTxEvidence || !hasEvent) && !known[i] {
 				continue
 			}
 			if (hasFailedTxEvidence || !hasEvent || !eventsHaveNullifiers) && !receiptAppliesWithoutInputMatch(tx, reservation, operation, hasEvent) {
@@ -194,6 +225,7 @@ func (s EvidenceScanner) ScanTransferBatch(ctx context.Context, plan PayrollPlan
 				BatchItemIndex:           itemIndex,
 				BatchItemIndexKnown:      true,
 				NullifierSpent:           spent[i],
+				NullifierStatusKnown:     known[i] || spent[i],
 				TxSucceeded:              report.TxSucceeded && hasEvent,
 				TxFailed:                 hasFailedTxEvidence,
 				TxKnown:                  report.TxKnown && (hasEvent || hasFailedTxEvidence),
@@ -467,16 +499,19 @@ func eventAttributes(event ChainEvent) map[string]string {
 	return attrs
 }
 
-func nullifierStatusMap(statuses []NullifierStatus) map[string]bool {
+func nullifierStatusMap(statuses []NullifierStatus) (map[string]bool, error) {
 	out := make(map[string]bool, len(statuses))
 	for _, status := range statuses {
 		nullifier := normalizeEvidenceHex(status.Nullifier)
 		if nullifier == "" {
 			continue
 		}
+		if previous, exists := out[nullifier]; exists && previous != status.Used {
+			return nil, fmt.Errorf("conflicting duplicate nullifier status")
+		}
 		out[nullifier] = status.Used
 	}
-	return out
+	return out, nil
 }
 
 func normalizeEvidenceHex(value string) string {

@@ -371,6 +371,8 @@ func TestEvidenceScannerEmitsFailedEvidenceWithoutEvents(t *testing.T) {
 
 	scanner := EvidenceScanner{Store: store}
 	tx := TxObservation{TxHash: "FAILED_TX", Height: 42, Code: 7, RawLog: "out of gas"}
+	_, err = scanner.ScanTransferBatch(ctx, *confirmed, tx, []NullifierStatus{{Nullifier: "lookup-large", Used: true}, {Nullifier: "LOOKUP-LARGE", Used: false}})
+	require.ErrorContains(t, err, "conflicting duplicate nullifier status")
 	report, err := scanner.ScanTransferBatch(ctx, *confirmed, tx, nil)
 	require.NoError(t, err)
 	require.True(t, report.TxFailed)
@@ -391,7 +393,7 @@ func TestEvidenceScannerEmitsFailedEvidenceWithoutEvents(t *testing.T) {
 	}
 	operation, err := store.GetOperation(ctx, confirmed.Items[0].OperationID)
 	require.NoError(t, err)
-	require.Equal(t, privacyreservation.OperationStatusFailed, operation.Status)
+	require.Equal(t, privacyreservation.OperationStatusSubmitted, operation.Status)
 }
 
 func TestEvidenceScannerLimitsFailedEvidenceWithoutEventsToMatchingTx(t *testing.T) {
@@ -544,7 +546,6 @@ func TestEvidenceScannerUsesStoredNullifierKeyVersions(t *testing.T) {
 
 	report, err = scanner.ScanTransferBatch(ctx, *confirmed, TxObservation{}, []NullifierStatus{{Nullifier: "ABCD", Used: true}})
 	require.NoError(t, err)
-	require.Len(t, report.Evidence, 2)
+	require.Len(t, report.Evidence, 1)
 	require.True(t, report.Evidence[0].Evidence.NullifierSpent)
-	require.False(t, report.Evidence[1].Evidence.NullifierSpent)
 }

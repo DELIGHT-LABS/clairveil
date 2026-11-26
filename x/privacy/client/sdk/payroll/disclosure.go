@@ -16,6 +16,11 @@ func ValidateDisclosurePolicy(policy PayrollDisclosurePolicy) error {
 	return validateItemDisclosurePolicy(policy, "")
 }
 
+// ValidateDisclosurePolicy checks both audit digest fields, including on resumed plans.
+func (item PayrollPlanItem) ValidateDisclosurePolicy() error {
+	return validateItemDisclosurePolicy(item.DisclosurePolicy, strings.TrimSpace(item.ExpectedDisclosureDigest))
+}
+
 func validateItemDisclosurePolicy(policy PayrollDisclosurePolicy, legacyAuditDigest string) error {
 	policy = normalizeDisclosurePolicy(policy)
 	if err := validateUserPrivacyPolicy(policy.UserPrivacyPolicy); err != nil {

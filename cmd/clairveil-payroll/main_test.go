@@ -354,6 +354,14 @@ func TestScanEvidenceCommandAppliesTxObservation(t *testing.T) {
 	var confirmed privacypayroll.PayrollPlan
 	require.NoError(t, json.Unmarshal(confirmedBytes, &confirmed))
 	markConfirmedPlanSubmitted(t, statePath, confirmed)
+	writeJSONForTest(t, txPath, map[string]any{"txhash": "txhash", "height": "10", "code": 0})
+	require.NoError(t, runScanEvidence([]string{"-plan", planPath, "-state", statePath, "-tx-query", txPath, "-out", scanPath}))
+	reconcilePath := filepath.Join(dir, "deferred.json")
+	require.NoError(t, runReconcile([]string{"-state", statePath, "-evidence", scanPath, "-out", reconcilePath}))
+	var empty reconcileReport
+	require.NoError(t, readJSONFile(reconcilePath, &empty))
+	require.Empty(t, empty.Results)
+
 	writeJSONForTest(t, txPath, map[string]any{
 		"tx_response": map[string]any{
 			"txhash": "txhash",
@@ -554,6 +562,26 @@ func testSettleTransferBatchCommandConfirmsDurableState(t *testing.T, keyed bool
 		require.NoError(t, err)
 		snapshot, err := store.Snapshot(t.Context())
 		require.NoError(t, err)
+		partial := reconcileEvidenceItemFile{ReservationID: snapshot.Reservations[1].ReservationID, TxHash: "LIVE_TX_HASH", BatchItemIndexKnown: true, TxSucceeded: true}
+		dispute := partial
+		dispute.ReservationID = snapshot.Reservations[0].ReservationID
+		dispute.AuditDisclosureDigest = strings.Repeat("12", 32)
+		for _, rows := range [][]reconcileEvidenceItemFile{{partial, dispute}, {dispute, partial}} {
+			writeJSONForTest(t, statePath, snapshot)
+			for range 2 {
+				report, err := reconcileEvidenceItems(t.Context(), store, rows)
+				require.NoError(t, err)
+				require.Equal(t, 2, report.RequiresReview)
+			}
+		}
+		snapshot.Reservations[1].Status = privacyreservation.StatusSubmitted
+		writeJSONForTest(t, statePath, snapshot)
+		_, err = reconcileEvidenceItems(t.Context(), store, []reconcileEvidenceItemFile{dispute})
+		require.NoError(t, err)
+		require.NoError(t, runExportReport([]string{"-plan", planPath, "-state", statePath, "-out", exportPath}))
+		require.NoError(t, readJSONFile(exportPath, &exported))
+		require.Equal(t, privacypayroll.ItemStatusManualReview, exported.Items[0].Status)
+		snapshot.Reservations[1].Status = privacyreservation.StatusConfirmedSpent
 		snapshot.Operations[0].ExpectedAuditDisclosureDigest = "legacy-invalid"
 		writeJSONForTest(t, statePath, snapshot)
 		settlePayment()

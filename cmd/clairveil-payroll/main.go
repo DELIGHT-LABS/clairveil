@@ -531,7 +531,7 @@ func runScanEvidence(args []string) error {
 	if err != nil {
 		return err
 	}
-	nullifiers, err := readNullifierStatuses(nullifiersPath)
+	nullifiers, err := privacypayroll.ReadNullifierStatuses(nullifiersPath)
 	if err != nil {
 		return err
 	}
@@ -656,13 +656,12 @@ func runSettleTransferBatch(args []string) error {
 		if err != nil {
 			return err
 		}
-		for _, result := range results {
-			report.TotalReservations++
-			if result.RequiresReview {
-				report.RequiresReview++
-			}
-			report.Results = append(report.Results, result)
-		}
+		report.Results = append(report.Results, results...)
+	}
+	report.TotalReservations = len(report.Results)
+	report.RequiresReview, err = countSettlementReviews(ctx, store, report.Results)
+	if err != nil {
+		return err
 	}
 	return writeJSONOutput(outPath, report)
 }
@@ -793,15 +792,15 @@ func readReconcileEvidence(path string) ([]reconcileEvidenceItemFile, error) {
 		return nil, err
 	}
 	var payload reconcileEvidenceFile
-	if err := json.Unmarshal(bz, &payload); err == nil && len(payload.Evidence) > 0 {
+	if err := json.Unmarshal(bz, &payload); err == nil && payload.Evidence != nil {
 		return payload.Evidence, nil
 	}
 	var items []reconcileEvidenceItemFile
 	if err := json.Unmarshal(bz, &items); err != nil {
 		return nil, err
 	}
-	if len(items) == 0 {
-		return nil, fmt.Errorf("reconcile evidence is empty")
+	if items == nil {
+		return nil, fmt.Errorf("reconcile evidence must contain an array")
 	}
 	return items, nil
 }
@@ -815,27 +814,6 @@ func readTxObservation(path string) (privacypayroll.TxObservation, error) {
 		return privacypayroll.TxObservation{}, err
 	}
 	return privacypayroll.ParseTxObservationJSON(bz)
-}
-
-func readNullifierStatuses(path string) ([]privacypayroll.NullifierStatus, error) {
-	if strings.TrimSpace(path) == "" {
-		return nil, nil
-	}
-	bz, err := os.ReadFile(path)
-	if err != nil {
-		return nil, err
-	}
-	var wrapped struct {
-		Statuses []privacypayroll.NullifierStatus `json:"statuses"`
-	}
-	if err := json.Unmarshal(bz, &wrapped); err == nil && len(wrapped.Statuses) > 0 {
-		return wrapped.Statuses, nil
-	}
-	var statuses []privacypayroll.NullifierStatus
-	if err := json.Unmarshal(bz, &statuses); err == nil && len(statuses) > 0 {
-		return statuses, nil
-	}
-	return nil, fmt.Errorf("nullifier status file is empty or invalid")
 }
 
 func (e reconcileEvidenceItemFile) toSDK() privacyreservation.OperationEvidence {
@@ -854,6 +832,7 @@ func (e reconcileEvidenceItemFile) toSDK() privacyreservation.OperationEvidence 
 		BatchItemIndex:           e.BatchItemIndex,
 		BatchItemIndexKnown:      e.BatchItemIndexKnown,
 		NullifierSpent:           e.NullifierSpent != nil && *e.NullifierSpent,
+		NullifierStatusKnown:     e.NullifierSpent != nil,
 		TxSucceeded:              e.TxSucceeded,
 		TxFailed:                 e.TxFailed,
 		TxKnown:                  e.TxKnown,
@@ -861,6 +840,10 @@ func (e reconcileEvidenceItemFile) toSDK() privacyreservation.OperationEvidence 
 }
 
 func reconcileEvidenceItemFromSDK(reservationID string, evidence privacyreservation.OperationEvidence) reconcileEvidenceItemFile {
+	var spent *bool
+	if evidence.NullifierStatusKnown || evidence.NullifierSpent {
+		spent = &evidence.NullifierSpent
+	}
 	return reconcileEvidenceItemFile{
 		ReservationID:            reservationID,
 		TxHash:                   evidence.TxHash,
@@ -876,17 +859,17 @@ func reconcileEvidenceItemFromSDK(reservationID string, evidence privacyreservat
 		Denom:                    evidence.Denom,
 		BatchItemIndex:           evidence.BatchItemIndex,
 		BatchItemIndexKnown:      evidence.BatchItemIndexKnown,
-		NullifierSpent:           &evidence.NullifierSpent,
+		NullifierSpent:           spent,
 		TxSucceeded:              evidence.TxSucceeded,
 		TxFailed:                 evidence.TxFailed,
 		TxKnown:                  evidence.TxKnown,
 	}
 }
 
-func reconcileEvidenceItems(ctx context.Context, store privacyreservation.Store, evidence []reconcileEvidenceItemFile) (*reconcileReport, error) {
+func reconcileEvidenceItems(ctx context.Context, store *privacyreservation.DurableFileStore, evidence []reconcileEvidenceItemFile) (*reconcileReport, error) {
 	for _, item := range evidence {
-		if item.TxFailed && item.NullifierSpent == nil {
-			return nil, fmt.Errorf("failed transaction evidence for %s requires nullifier_spent", item.ReservationID)
+		if err := item.toSDK().Validate(); err != nil {
+			return nil, fmt.Errorf("evidence for %s: %w", item.ReservationID, err)
 		}
 	}
 	report := &reconcileReport{
@@ -901,9 +884,6 @@ func reconcileEvidenceItems(ctx context.Context, store privacyreservation.Store,
 		if err != nil {
 			return nil, err
 		}
-		if result.RequiresReview {
-			report.RequiresReview++
-		}
 		report.Results = append(report.Results, reconcileItemReport{
 			ReservationID:     item.ReservationID,
 			ReservationStatus: result.ReservationStatus,
@@ -912,8 +892,51 @@ func reconcileEvidenceItems(ctx context.Context, store privacyreservation.Store,
 			Reason:            result.Reason,
 		})
 	}
-	return report, nil
+	var err error
+	report.RequiresReview, err = countSettlementReviews(ctx, store, report.Results)
+	return report, err
 }
+
+func countSettlementReviews(ctx context.Context, store *privacyreservation.DurableFileStore, results []reconcileItemReport) (int, error) {
+	if len(results) == 0 {
+		return 0, nil
+	}
+	snapshot, err := store.Snapshot(ctx)
+	if err != nil {
+		return 0, err
+	}
+	disputed := make(map[string]string)
+	for _, operation := range snapshot.Operations {
+		if operation.PaymentEvidenceConflict {
+			disputed[operation.OperationID] = operation.PaymentReviewReason()
+		}
+	}
+	inputReviews := make(map[string]string)
+	if len(disputed) > 0 {
+		for _, reservation := range snapshot.Reservations {
+			if reason, ok := disputed[reservation.OperationID]; ok {
+				inputReviews[reservation.ReservationID] = reason
+			}
+		}
+	}
+	count := 0
+	for i := range results {
+		result := &results[i]
+		if reason := inputReviews[result.ReservationID]; reason != "" {
+			result.RequiresReview = true
+			result.Reason = reason
+		} else if snapshot.PayrollMode == "" && result.ReservationStatus == privacyreservation.StatusConfirmedSpent && !result.RequiresReview {
+			result.RequiresReview = true
+			result.Reason = unclassifiedPaymentReason
+		}
+		if result.RequiresReview {
+			count++
+		}
+	}
+	return count, nil
+}
+
+const unclassifiedPaymentReason = "unclassified payroll state requires payment verification"
 
 func writeJSONOutput(path string, value any) error {
 	bz, err := json.MarshalIndent(value, "", "  ")
@@ -991,14 +1014,12 @@ func loadConfirmedPlanFromState(snapshot *privacyreservation.DurableFileStoreSna
 		switch operation.Status {
 		case privacyreservation.OperationStatusSucceeded:
 			switch {
-			case allSpent && !operation.HasStoredPaymentEvidence():
-				itemStatus = privacypayroll.ItemStatusManualReview
-				item.FailureReason = "stored operation is missing payment evidence"
-			case allSpent && operation.ExpectedEmployeeIDHash == "":
-				itemStatus = privacypayroll.ItemStatusManualReview
-				item.FailureReason = "stored operation does not bind the employee"
 			case allSpent:
 				itemStatus = privacypayroll.ItemStatusConfirmed
+				if reason := operation.PaymentReviewReason(); reason != "" {
+					itemStatus = privacypayroll.ItemStatusManualReview
+					item.FailureReason = reason
+				}
 			default:
 				if itemStatus != privacypayroll.ItemStatusSubmitted {
 					itemStatus = privacypayroll.ItemStatusManualReview
@@ -1012,13 +1033,24 @@ func loadConfirmedPlanFromState(snapshot *privacyreservation.DurableFileStoreSna
 			itemStatus = mergeItemStatus(itemStatus, privacypayroll.ItemStatusFailed)
 		case privacyreservation.OperationStatusReplanRequired:
 			itemStatus = mergeItemStatus(itemStatus, privacypayroll.ItemStatusReplanRequired)
+		case privacyreservation.OperationStatusSubmitted:
+			if itemStatus == privacypayroll.ItemStatusFailed {
+				itemStatus = privacypayroll.ItemStatusSubmitted
+				item.FailureReason = "operation has unreconciled inputs"
+			}
 		case privacyreservation.OperationStatusUnknown:
+			if itemStatus == privacypayroll.ItemStatusFailed {
+				itemStatus = privacypayroll.ItemStatusSubmitted
+			}
 			itemStatus = mergeItemStatus(itemStatus, privacypayroll.ItemStatusSubmitted)
 			item.FailureReason = "transaction outcome unknown"
 		}
-		if snapshot.PayrollMode == "" && (anySpent || operation.Status == privacyreservation.OperationStatusSucceeded) {
+		if operation.PaymentEvidenceConflict {
 			itemStatus = privacypayroll.ItemStatusManualReview
-			item.FailureReason = "unclassified payroll state requires payment verification"
+			item.FailureReason = operation.PaymentReviewReason()
+		} else if snapshot.PayrollMode == "" && (anySpent || operation.Status == privacyreservation.OperationStatusSucceeded) {
+			itemStatus = privacypayroll.ItemStatusManualReview
+			item.FailureReason = unclassifiedPaymentReason
 		}
 		if unknownInput && item.FailureReason == "" {
 			item.FailureReason = "input transaction outcome unknown"
@@ -1040,6 +1072,12 @@ func loadConfirmedPlanFromState(snapshot *privacyreservation.DurableFileStoreSna
 }
 
 func planItemMatchesOperation(item privacypayroll.PayrollPlanItem, planDenom string, itemIndex int, operation privacyreservation.PayrollOperation) bool {
+	if err := item.ValidateDisclosurePolicy(); err != nil {
+		return false
+	}
+	if operation.Status != privacyreservation.OperationStatusSucceeded && operation.ExpectedAuditDigest() == "" && (operation.ExpectedAuditDisclosureDigest != "" || operation.ExpectedDisclosureDigest != "") {
+		return false
+	}
 	denom := strings.TrimSpace(item.Denom)
 	if denom == "" {
 		denom = strings.TrimSpace(planDenom)
@@ -1404,10 +1442,10 @@ func settleTransferBatchItem(ctx context.Context, service privacyreservation.Ser
 			ref := privacyreservation.SubmittedReservationRef{ReservationID: reservationID, LeaseToken: lease.Token}
 			refs = append(refs, ref)
 			submissionRefs = append(submissionRefs, ref)
-		case privacyreservation.StatusSubmitted, privacyreservation.StatusUnknown:
+		case privacyreservation.StatusSubmitted, privacyreservation.StatusUnknown, privacyreservation.StatusManualReview:
 			refs = append(refs, privacyreservation.SubmittedReservationRef{ReservationID: reservationID})
 		default:
-			return nil, fmt.Errorf("reservation %s has status %s; settle-transfer-batch can only resume Reserved, Proving, ProofReady, Submitted, Unknown, or ConfirmedSpent", reservationID, reservation.Status)
+			return nil, fmt.Errorf("reservation %s has status %s; settle-transfer-batch can only resume Reserved, Proving, ProofReady, Submitted, Unknown, ManualReview, or ConfirmedSpent", reservationID, reservation.Status)
 		}
 	}
 	if len(refs) == 0 {

@@ -68,6 +68,7 @@ type PayrollOperation struct {
 	ExpectedSelfViewDisclosureDigest string
 	ExpectedRecipientHash            string
 	ExpectedEmployeeIDHash           string `json:",omitempty"`
+	PaymentEvidenceConflict          bool   `json:",omitempty"`
 	EncryptedExpectedRecipient       []byte
 	EncryptedExpectedAmount          []byte
 	ExpectedAmountHash               string

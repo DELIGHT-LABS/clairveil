@@ -227,7 +227,7 @@ func (e fileEvidenceExecutor) ScanSubmitted(ctx context.Context, group privacypa
 	if err != nil {
 		return nil, "", err
 	}
-	nullifiers, err := readNullifierStatuses(e.nullifiersPath)
+	nullifiers, err := privacypayroll.ReadNullifierStatuses(e.nullifiersPath)
 	if err != nil {
 		return nil, "", err
 	}
@@ -259,27 +259,6 @@ func readTxObservation(path string) (privacypayroll.TxObservation, error) {
 		return privacypayroll.TxObservation{}, err
 	}
 	return privacypayroll.ParseTxObservationJSON(bz)
-}
-
-func readNullifierStatuses(path string) ([]privacypayroll.NullifierStatus, error) {
-	if strings.TrimSpace(path) == "" {
-		return nil, nil
-	}
-	bz, err := os.ReadFile(path)
-	if err != nil {
-		return nil, err
-	}
-	var wrapped struct {
-		Statuses []privacypayroll.NullifierStatus `json:"statuses"`
-	}
-	if err := json.Unmarshal(bz, &wrapped); err == nil && len(wrapped.Statuses) > 0 {
-		return wrapped.Statuses, nil
-	}
-	var statuses []privacypayroll.NullifierStatus
-	if err := json.Unmarshal(bz, &statuses); err == nil && len(statuses) > 0 {
-		return statuses, nil
-	}
-	return nil, fmt.Errorf("nullifier status file is empty or invalid")
 }
 
 func writeJSON(path string, value any) error {

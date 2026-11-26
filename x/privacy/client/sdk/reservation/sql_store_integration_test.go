@@ -310,13 +310,16 @@ func TestReconcileCASPreservesSiblingTerminalOperationAcrossAdapters(t *testing.
 	} {
 		t.Run(adapter.name, func(t *testing.T) {
 			for _, tc := range []struct {
-				first, stale OperationStatus
-				wantSecond   ReservationStatus
+				first, stale, final OperationStatus
+				wantSecond          ReservationStatus
 			}{
-				{OperationStatusConflictSpent, OperationStatusSucceeded, StatusConfirmedSpent},
-				{OperationStatusSucceeded, OperationStatusConflictSpent, StatusManualReview},
+				{OperationStatusConflictSpent, OperationStatusSucceeded, OperationStatusConflictSpent, StatusConfirmedSpent},
+				{OperationStatusSucceeded, OperationStatusConflictSpent, OperationStatusSucceeded, StatusManualReview},
+				{OperationStatusFailed, OperationStatusConflictSpent, OperationStatusConflictSpent, StatusConfirmedSpent},
+				{OperationStatusConflictSpent, OperationStatusFailed, OperationStatusConflictSpent, StatusFailed},
+				{OperationStatusFailed, OperationStatusFailed, OperationStatusFailed, StatusFailed},
 			} {
-				t.Run(string(tc.first), func(t *testing.T) {
+				t.Run(string(tc.first)+"-"+string(tc.stale), func(t *testing.T) {
 					ctx := context.Background()
 					store := adapter.newStore(t)
 					svc := Service{Store: store, Now: fixedNow}
@@ -332,16 +335,26 @@ func TestReconcileCASPreservesSiblingTerminalOperationAcrossAdapters(t *testing.
 					require.NoError(t, err)
 					first := *stale
 					first.Status = tc.first
-					_, _, err = store.CompareAndSetReservationStatusWithOperation(ctx, "r1", StatusSubmitted, StatusConfirmedSpent, &first, fixedNow())
+					inputStatus := func(target OperationStatus) ReservationStatus {
+						if target == OperationStatusFailed {
+							return StatusFailed
+						}
+						return StatusConfirmedSpent
+					}
+					firstInput, partial, err := store.CompareAndSetReservationStatusWithOperation(ctx, "r1", StatusSubmitted, inputStatus(first.Status), &first, fixedNow())
 					require.NoError(t, err)
+					require.Equal(t, inputStatus(first.Status), firstInput.Status)
+					if tc.first == OperationStatusFailed {
+						require.Equal(t, OperationStatusSubmitted, partial.Status)
+					}
 					stale.Status = tc.stale
-					second, returned, err := store.CompareAndSetReservationStatusWithOperation(ctx, "r2", StatusSubmitted, StatusConfirmedSpent, stale, fixedNow())
+					second, returned, err := store.CompareAndSetReservationStatusWithOperation(ctx, "r2", StatusSubmitted, inputStatus(stale.Status), stale, fixedNow())
 					require.NoError(t, err)
 					require.Equal(t, tc.wantSecond, second.Status)
-					require.Equal(t, tc.first, returned.Status)
+					require.Equal(t, tc.final, returned.Status)
 					persisted, err := store.GetOperation(ctx, "op-a")
 					require.NoError(t, err)
-					require.Equal(t, tc.first, persisted.Status)
+					require.Equal(t, tc.final, persisted.Status)
 				})
 			}
 		})

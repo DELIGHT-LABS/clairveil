@@ -175,6 +175,19 @@ func (s *MemoryStore) CompareAndSetReservationStatusWithOperation(_ context.Cont
 	if reservation.Status != from {
 		return nil, nil, ErrCompareAndSetFailed
 	}
+	// A receipt can dispute a completed payment without reopening its inputs.
+	// Merge only the review flag so a concurrent sibling cannot overwrite evidence.
+	if from == to && IsTerminalReservationStatus(from) && operation != nil && operation.PaymentEvidenceConflict {
+		existing, ok := s.operations[reservation.OperationID]
+		if !ok || existing.OperationID != operation.OperationID || existing.Status != operation.Status {
+			return nil, nil, ErrCompareAndSetFailed
+		}
+		existing.PaymentEvidenceConflict = true
+		existing.UpdatedAt = now
+		s.operations[existing.OperationID] = existing
+		updated, unchanged := cloneOperation(existing), cloneReservation(reservation)
+		return &unchanged, &updated, nil
+	}
 	if !CanTransitionReservation(from, to) {
 		return nil, nil, ErrInvalidTransition
 	}
@@ -192,7 +205,29 @@ func (s *MemoryStore) CompareAndSetReservationStatusWithOperation(_ context.Cont
 			return nil, nil, fmt.Errorf("%w: reservation %s belongs to operation %s", ErrInvalidReservation, reservationID, reservation.OperationID)
 		}
 		cloned := cloneOperation(*operation)
-		if IsTerminalOperationStatus(existing.Status) {
+		if to == StatusFailed && operation.Status == OperationStatusFailed && existing.Status != OperationStatusSucceeded {
+			// An unspent input can be released independently. Close the payment
+			// only after every linked input has been accounted for.
+			cloned = cloneOperation(existing)
+			if existing.Status != OperationStatusConflictSpent {
+				allFailed := true
+				for id, sibling := range s.reservations {
+					if id != reservationID && sibling.OperationID == existing.OperationID && sibling.Status != StatusFailed {
+						allFailed = false
+						break
+					}
+				}
+				if allFailed {
+					cloned.Status = OperationStatusFailed
+					cloned.UpdatedAt = now
+				}
+			}
+		} else if existing.Status == OperationStatusFailed && operation.Status == OperationStatusConflictSpent && to == StatusConfirmedSpent {
+			// Older stores could mark a multi-input operation failed after its first input.
+			cloned = cloneOperation(existing)
+			cloned.Status = OperationStatusConflictSpent
+			cloned.UpdatedAt = now
+		} else if IsTerminalOperationStatus(existing.Status) {
 			// Contradictory evidence still needs review on the input whose
 			// reconciliation arrived after the terminal operation result.
 			if existing.Status != operation.Status &&
@@ -442,6 +477,9 @@ func (s *MemoryStore) MarkReservationsProofReady(_ context.Context, refs []Submi
 			return nil, nil, err
 		} else {
 			existing.ExpectedSelfViewDisclosureDigest = updated
+		}
+		if firstNonEmpty(existing.ExpectedAuditDisclosureDigest, existing.ExpectedDisclosureDigest) != "" && existing.ExpectedAuditDigest() == "" {
+			return nil, nil, fmt.Errorf("%w: conflicting expected audit digests", ErrInvalidReservation)
 		}
 		existing.Status = OperationStatusProofReady
 		existing.UpdatedAt = now

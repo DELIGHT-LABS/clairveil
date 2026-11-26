@@ -5,6 +5,7 @@ import (
 	"errors"
 	"math/big"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -115,8 +116,8 @@ func TestLiveDaemonDoesNotReuseAnotherWorkersProofReadyLease(t *testing.T) {
 	_, _, err = reservationService.MarkProofReadyBatch(ctx, refs, privacyreservation.ProofReadyOperationUpdate{
 		OperationID:                   confirmed.Items[0].OperationID,
 		ExpectedOutputCommitment:      "commitment-a",
-		ExpectedDisclosureDigest:      "digest-a",
-		ExpectedAuditDisclosureDigest: "digest-a",
+		ExpectedDisclosureDigest:      strings.Repeat("ab", 32),
+		ExpectedAuditDisclosureDigest: strings.Repeat("ab", 32),
 	})
 	require.NoError(t, err)
 
@@ -166,8 +167,8 @@ func TestLiveDaemonClearsAcquiredProofReadyLeasesWhenBroadcastSkips(t *testing.T
 	_, _, err = reservationService.MarkProofReadyBatch(ctx, refs, privacyreservation.ProofReadyOperationUpdate{
 		OperationID:                   confirmed.Items[0].OperationID,
 		ExpectedOutputCommitment:      "commitment-a",
-		ExpectedDisclosureDigest:      "digest-a",
-		ExpectedAuditDisclosureDigest: "digest-a",
+		ExpectedDisclosureDigest:      strings.Repeat("ab", 32),
+		ExpectedAuditDisclosureDigest: strings.Repeat("ab", 32),
 	})
 	require.NoError(t, err)
 	for _, ref := range refs {
@@ -377,8 +378,8 @@ func (e rejectingBroadcastExecutor) ScanSubmitted(context.Context, LiveOperation
 func (e testLiveExecutor) BuildProofReady(context.Context, LiveOperationGroup) (privacyreservation.ProofReadyOperationUpdate, string, error) {
 	return privacyreservation.ProofReadyOperationUpdate{
 		ExpectedOutputCommitment:      "commitment-a",
-		ExpectedDisclosureDigest:      "digest-a",
-		ExpectedAuditDisclosureDigest: "digest-a",
+		ExpectedDisclosureDigest:      strings.Repeat("ab", 32),
+		ExpectedAuditDisclosureDigest: strings.Repeat("ab", 32),
 	}, "test proof", nil
 }
 
@@ -394,8 +395,8 @@ func (e testLiveExecutor) ScanSubmitted(_ context.Context, group LiveOperationGr
 			TxBytesHash:           "tx-bytes",
 			SignDocHash:           "sign-doc",
 			OutputCommitment:      "commitment-a",
-			DisclosureDigest:      "digest-a",
-			AuditDisclosureDigest: "digest-a",
+			DisclosureDigest:      strings.Repeat("ab", 32),
+			AuditDisclosureDigest: strings.Repeat("ab", 32),
 			RecipientHash:         e.item.ExpectedRecipientHash,
 			AmountHash:            e.item.ExpectedAmountHash,
 			Denom:                 e.item.Denom,

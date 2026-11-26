@@ -231,11 +231,12 @@ func (d ReferenceDaemon) simulateProofAndSubmit(ctx context.Context, group refer
 		}
 		refs = append(refs, privacyreservation.SubmittedReservationRef{ReservationID: reservation.ReservationID, LeaseToken: lease.Token})
 	}
+	auditDigest := expectedOrSimulated(group.Operation.ExpectedAuditDigest(), "audit-disclosure", group.Operation.OperationID)
 	proofReadyUpdate := privacyreservation.ProofReadyOperationUpdate{
 		OperationID:                      group.Operation.OperationID,
 		ExpectedOutputCommitment:         expectedOrSimulated(group.Operation.ExpectedOutputCommitment, "commitment", group.Operation.OperationID),
-		ExpectedDisclosureDigest:         expectedOrSimulated(group.Operation.ExpectedDisclosureDigest, "audit-disclosure", group.Operation.OperationID),
-		ExpectedAuditDisclosureDigest:    expectedOrSimulated(firstNonEmpty(group.Operation.ExpectedAuditDisclosureDigest, group.Operation.ExpectedDisclosureDigest), "audit-disclosure", group.Operation.OperationID),
+		ExpectedDisclosureDigest:         auditDigest,
+		ExpectedAuditDisclosureDigest:    auditDigest,
 		ExpectedUserDisclosureDigest:     group.Operation.ExpectedUserDisclosureDigest,
 		ExpectedSelfViewDisclosureDigest: group.Operation.ExpectedSelfViewDisclosureDigest,
 	}

@@ -124,7 +124,7 @@ func TestServiceReconcileRequiresAuditDigestForOperationSuccess(t *testing.T) {
 	}
 	submitReservationForReconcile(t, ctx, svc, "r1")
 
-	result, err := svc.Reconcile(ctx, "r1", OperationEvidence{
+	evidence := OperationEvidence{
 		NullifierSpent:       true,
 		TxHash:               "txhash",
 		OutputCommitment:     "commitment-a",
@@ -134,15 +134,18 @@ func TestServiceReconcileRequiresAuditDigestForOperationSuccess(t *testing.T) {
 		Denom:                "uclair",
 		BatchItemIndex:       0,
 		BatchItemIndexKnown:  true,
-	})
+	}
+	result, err := svc.Reconcile(ctx, "r1", evidence)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !result.RequiresReview {
-		t.Fatalf("expected review when user digest matches but audit digest is missing")
+	if result.RequiresReview || result.OperationStatus != OperationStatusSubmitted || result.ReservationStatus != StatusSubmitted {
+		t.Fatalf("partial evidence must keep the payment pending: %+v", result)
 	}
-	if result.OperationStatus != OperationStatusConflictSpent {
-		t.Fatalf("expected conflict spent, got %s", result.OperationStatus)
+	evidence.AuditDisclosureDigest = "audit-digest-a"
+	result, err = svc.Reconcile(ctx, "r1", evidence)
+	if err != nil || result.OperationStatus != OperationStatusSucceeded {
+		t.Fatalf("complete evidence must settle the payment: %+v, %v", result, err)
 	}
 }
 
@@ -252,7 +255,15 @@ func TestServiceReconcileTreatsFailedEvidenceAsKnown(t *testing.T) {
 	}
 	submitReservationForReconcile(t, ctx, svc, "r1")
 
-	result, err := svc.Reconcile(ctx, "r1", OperationEvidence{TxFailed: true, TxHash: "txhash"})
+	_, err = svc.Reconcile(ctx, "r1", OperationEvidence{TxFailed: true, TxHash: "txhash"})
+	if !errors.Is(err, ErrInvalidReservation) {
+		t.Fatalf("expected missing nullifier status to be rejected, got %v", err)
+	}
+	pending, err := store.GetReservation(ctx, "r1")
+	if err != nil || pending.Status != StatusSubmitted {
+		t.Fatalf("missing lookup changed reservation: %+v, %v", pending, err)
+	}
+	result, err := svc.Reconcile(ctx, "r1", OperationEvidence{TxFailed: true, TxHash: "txhash", NullifierStatusKnown: true})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -378,7 +389,7 @@ func TestServiceReconcileRequiresMatchingTxEvidenceForFailure(t *testing.T) {
 	}
 	submitReservationForReconcile(t, ctx, svc, "r1")
 
-	result, err := svc.Reconcile(ctx, "r1", OperationEvidence{TxFailed: true, TxHash: "other-tx"})
+	result, err := svc.Reconcile(ctx, "r1", OperationEvidence{TxFailed: true, TxHash: "other-tx", NullifierStatusKnown: true})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -593,8 +604,9 @@ func TestServiceReconcileKeepsReviewForFailedReservationWithSucceededOperation(t
 	}
 
 	failed, err := svc.Reconcile(ctx, "r2", OperationEvidence{
-		TxFailed: true,
-		TxHash:   "txhash",
+		TxFailed:             true,
+		NullifierStatusKnown: true,
+		TxHash:               "txhash",
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -746,7 +758,7 @@ func TestServiceReconcileRequiresBatchItemIndexEvidence(t *testing.T) {
 	}
 	submitReservationForReconcile(t, ctx, svc, "r1")
 
-	result, err := svc.Reconcile(ctx, "r1", OperationEvidence{
+	evidence := OperationEvidence{
 		NullifierSpent:   true,
 		TxHash:           "txhash",
 		OutputCommitment: "commitment-a",
@@ -754,15 +766,18 @@ func TestServiceReconcileRequiresBatchItemIndexEvidence(t *testing.T) {
 		RecipientHash:    "recipient-a",
 		AmountHash:       "amount-a",
 		Denom:            "uclair",
-	})
+	}
+	result, err := svc.Reconcile(ctx, "r1", evidence)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !result.RequiresReview {
-		t.Fatalf("expected missing batch index evidence to require review")
+	if result.RequiresReview || result.OperationStatus != OperationStatusSubmitted || result.ReservationStatus != StatusSubmitted {
+		t.Fatalf("partial evidence must keep the payment pending: %+v", result)
 	}
-	if result.OperationStatus != OperationStatusConflictSpent {
-		t.Fatalf("expected conflict spent, got %s", result.OperationStatus)
+	evidence.BatchItemIndexKnown = true
+	result, err = svc.Reconcile(ctx, "r1", evidence)
+	if err != nil || result.OperationStatus != OperationStatusSucceeded {
+		t.Fatalf("complete evidence must settle the payment: %+v, %v", result, err)
 	}
 }
 

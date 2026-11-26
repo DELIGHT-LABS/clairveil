@@ -3,6 +3,7 @@ package payroll
 import (
 	"context"
 	"math/big"
+	"strings"
 	"testing"
 	"time"
 
@@ -28,6 +29,8 @@ func TestReferenceDaemonRunOnceCompletesSimulatedPayrollOperation(t *testing.T) 
 		testTreasuryNote("zero", "uclair", 0, false, ""),
 	})
 	require.NoError(t, err)
+	// Older plans could specify the audit hash only in the disclosure policy.
+	plan.Items[0].DisclosurePolicy.ExpectedAuditDisclosureDigest = strings.Repeat("ab", 32)
 	confirmed, err := svc.ConfirmPlan(ctx, *plan)
 	require.NoError(t, err)
 
@@ -54,7 +57,7 @@ func TestReferenceDaemonRunOnceCompletesSimulatedPayrollOperation(t *testing.T) 
 	require.NoError(t, err)
 	require.Equal(t, privacyreservation.OperationStatusSucceeded, operation.Status)
 	require.NotEmpty(t, operation.ExpectedOutputCommitment)
-	require.NotEmpty(t, operation.ExpectedDisclosureDigest)
+	require.Equal(t, plan.Items[0].DisclosurePolicy.ExpectedAuditDisclosureDigest, operation.ExpectedDisclosureDigest)
 	for _, input := range graph.Inputs {
 		reservation, err := store.GetReservation(ctx, input.ReservationID)
 		require.NoError(t, err)
