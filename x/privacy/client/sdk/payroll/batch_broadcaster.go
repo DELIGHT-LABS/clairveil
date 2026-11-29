@@ -48,24 +48,7 @@ func (w BatchBroadcastWorker) SubmitChunk(ctx context.Context, chunk MessageChun
 	broadcast, err := broadcastWithSubmissionLeaseHeartbeat(ctx, w.Reservation, refs, w.LeaseTTL, func(broadcastCtx context.Context) (*BroadcastResult, error) {
 		return w.Broadcaster.BroadcastMessages(broadcastCtx, messages...)
 	})
-	if err != nil {
-		if broadcast != nil {
-			err = errors.Join(err, markProofResultsBroadcastUnknown(ctx, w.Reservation, refs, operationIDs, broadcast, err))
-		}
-		return broadcast, err
-	}
-	if broadcast == nil {
-		return nil, fmt.Errorf("message broadcaster returned nil result")
-	}
-	if broadcast.Code != 0 {
-		txErr := broadcastCodeError(broadcast)
-		return broadcast, errors.Join(txErr, markProofResultsBroadcastUnknown(ctx, w.Reservation, refs, operationIDs, broadcast, txErr))
-	}
-
-	if err := markProofResultsSubmitted(ctx, w.Reservation, refs, operationIDs, broadcast); err != nil {
-		return broadcast, err
-	}
-	return broadcast, nil
+	return broadcast, recordProofBroadcast(ctx, w.Reservation, refs, operationIDs, w.LeaseTTL, broadcast, err)
 }
 
 func messagesForSubmission(chunk MessageChunk) ([]sdk.Msg, error) {
@@ -117,6 +100,9 @@ func preflightSubmissionState(ctx context.Context, reservation privacyreservatio
 }
 
 func broadcastWithSubmissionLeaseHeartbeat(ctx context.Context, reservation privacyreservation.Service, refs []privacyreservation.SubmittedReservationRef, ttl time.Duration, broadcast func(context.Context) (*BroadcastResult, error)) (*BroadcastResult, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
 	if len(refs) == 0 {
 		return broadcast(ctx)
 	}
@@ -134,6 +120,11 @@ func broadcastWithSubmissionLeaseHeartbeat(ctx context.Context, reservation priv
 			select {
 			case <-ticker.C:
 				if err := heartbeatSubmissionLeases(heartbeatCtx, reservation, refs, ttl); err != nil {
+					// Stopping an in-flight heartbeat can cancel its store call.
+					// The result write still validates all lease tokens.
+					if heartbeatCtx.Err() != nil {
+						return
+					}
 					select {
 					case heartbeatErr <- err:
 					default:
@@ -310,6 +301,31 @@ func validateSubmissionLinks(ctx context.Context, store privacyreservation.Store
 	return nil
 }
 
+func submissionRecordContext(ctx context.Context, ttl time.Duration) (context.Context, context.CancelFunc) {
+	// Once a broadcaster returns a result, finish recording it even during shutdown.
+	return context.WithTimeout(context.WithoutCancel(ctx), submissionLeaseTTL(ttl))
+}
+
+func recordProofBroadcast(ctx context.Context, reservation privacyreservation.Service, refs []privacyreservation.SubmittedReservationRef, operationIDs []string, ttl time.Duration, broadcast *BroadcastResult, broadcastErr error) error {
+	if broadcast == nil {
+		if broadcastErr != nil {
+			return broadcastErr
+		}
+		return fmt.Errorf("message broadcaster returned nil result")
+	}
+
+	recordCtx, cancel := submissionRecordContext(ctx, ttl)
+	defer cancel()
+	if broadcastErr == nil && broadcast.Code != 0 {
+		broadcastErr = broadcastCodeError(broadcast)
+	}
+	if broadcastErr != nil {
+		_, _, recordErr := markProofResultsBroadcastUnknown(recordCtx, reservation, refs, operationIDs, broadcast, broadcastErr)
+		return errors.Join(broadcastErr, recordErr)
+	}
+	return markProofResultsSubmitted(recordCtx, reservation, refs, operationIDs, broadcast)
+}
+
 func markProofResultsSubmitted(ctx context.Context, reservation privacyreservation.Service, refs []privacyreservation.SubmittedReservationRef, operationIDs []string, broadcast *BroadcastResult) error {
 	_, _, err := reservation.MarkSubmittedBatch(ctx, refs, operationIDs, privacyreservation.SubmittedReservationUpdate{
 		TxHash:          broadcast.TxHash,
@@ -324,22 +340,18 @@ func broadcastCodeError(broadcast *BroadcastResult) error {
 	return fmt.Errorf("tx failed with code %d: %s", broadcast.Code, broadcast.RawLog)
 }
 
-func markProofResultsBroadcastUnknown(ctx context.Context, reservation privacyreservation.Service, refs []privacyreservation.SubmittedReservationRef, operationIDs []string, broadcast *BroadcastResult, broadcastErr error) error {
-	if broadcast == nil {
-		return nil
-	}
+func markProofResultsBroadcastUnknown(ctx context.Context, reservation privacyreservation.Service, refs []privacyreservation.SubmittedReservationRef, operationIDs []string, broadcast *BroadcastResult, broadcastErr error) ([]privacyreservation.NoteReservation, []privacyreservation.PayrollOperation, error) {
 	lastError := ""
 	if broadcastErr != nil {
 		lastError = broadcastErr.Error()
 	}
-	_, _, err := reservation.MarkBroadcastUnknownBatch(ctx, refs, operationIDs, privacyreservation.BroadcastAttemptUpdate{
+	return reservation.MarkBroadcastUnknownBatch(ctx, refs, operationIDs, privacyreservation.BroadcastAttemptUpdate{
 		TxHash:             broadcast.TxHash,
 		TxBytesHash:        broadcast.TxBytesHash,
 		SignDocHash:        broadcast.SignDocHash,
 		AccountSequence:    broadcast.AccountSequence,
 		LastBroadcastError: lastError,
 	})
-	return err
 }
 
 type submissionRef struct {

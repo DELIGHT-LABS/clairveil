@@ -3,6 +3,8 @@ package payroll
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"math/big"
@@ -145,124 +147,264 @@ func TestEvidenceScannerSkipsItemsWithoutObservedEvents(t *testing.T) {
 	require.Equal(t, "op-1", report.Evidence[0].OperationID)
 }
 
-func TestEvidenceScannerMatchesLaterChunkByNullifier(t *testing.T) {
+func TestEvidenceScannerMatchesLaterChunk(t *testing.T) {
 	ctx := context.Background()
 	store := privacyreservation.NewMemoryStore()
 	reservationService := privacyreservation.Service{Store: store, Now: testNow}
-	for _, input := range []privacyreservation.ReserveInput{
-		{
-			Reservation: privacyreservation.NoteReservation{ReservationID: "reservation-1", OwnerKeyID: "owner-a", NullifierLookupKey: "lookup-large", OperationID: "op-1"},
-			Operation:   &privacyreservation.PayrollOperation{OperationID: "op-1", ItemID: "item-1", Status: privacyreservation.OperationStatusPlanned},
-		},
-		{
-			Reservation: privacyreservation.NoteReservation{ReservationID: "reservation-2", OwnerKeyID: "owner-a", NullifierLookupKey: "lookup-second", OperationID: "op-2"},
-			Operation:   &privacyreservation.PayrollOperation{OperationID: "op-2", ItemID: "item-2", Status: privacyreservation.OperationStatusPlanned},
-		},
-	} {
-		_, err := reservationService.Reserve(ctx, input)
-		require.NoError(t, err)
-	}
-	markReservationSubmittedForScannerTest(t, ctx, reservationService, "reservation-1", "op-1", "EARLIER_TX")
-	markReservationSubmittedForScannerTest(t, ctx, reservationService, "reservation-2", "op-2", "TXHASH")
-	plan := PayrollPlan{Items: []PayrollPlanItem{
-		{
-			ItemID:      "item-1",
-			OperationID: "op-1",
-			Denom:       "uclair",
-			InputNotes: []TreasuryNote{{
-				NoteID:             "large",
-				ReservationID:      "reservation-1",
-				NullifierLookupKey: "lookup-large",
-			}},
-		},
-		{
-			ItemID:      "item-2",
-			OperationID: "op-2",
-			Denom:       "uclair",
-			InputNotes: []TreasuryNote{{
-				NoteID:             "second",
-				ReservationID:      "reservation-2",
-				NullifierLookupKey: "lookup-second",
-			}},
-		},
-	}}
-	tx := TxObservation{
-		TxHash: "TXHASH",
-		Code:   0,
-		Events: []ChainEvent{{
-			Type: privacytypes.EventTypeShieldedTransfer,
-			Attributes: []ChainEventAttribute{
-				{Key: privacytypes.AttributeKeyNullifier1, Value: "lookup-second"},
-				{Key: privacytypes.AttributeKeyCommitment1, Value: "commitment-b"},
-			},
-		}},
-	}
-
 	scanner := EvidenceScanner{Store: store}
-	statuses := []NullifierStatus{{Nullifier: "lookup-large", Used: true}, {Nullifier: "lookup-second", Used: true}}
-	report, err := scanner.ScanTransferBatch(ctx, plan, TxObservation{TxHash: tx.TxHash}, statuses)
-	require.NoError(t, err)
-	require.Empty(t, report.Evidence)
+	hashes := []string{"early_tx", "later_tx", "later_tx"}
+	commitments := []string{"commitment-a", strings.Repeat("ab", 32), "commitment-c"}
+	var plan PayrollPlan
+	var legacyEvents []ChainEvent
+	for i, commitment := range commitments {
+		id := fmt.Sprint(i)
+		note := TreasuryNote{NoteID: id, ReservationID: "reservation-" + id, NullifierLookupKey: "lookup-" + id}
+		item := PayrollPlanItem{ItemID: id, OperationID: "op-" + id, Denom: "uclair", InputNotes: []TreasuryNote{note}}
+		expected := commitment
+		if i == 1 {
+			expected = strings.ToUpper(expected)
+		}
+		_, err := reservationService.Reserve(ctx, privacyreservation.ReserveInput{
+			Reservation: privacyreservation.NoteReservation{
+				ReservationID: note.ReservationID, OperationID: item.OperationID, OwnerKeyID: "owner", NullifierLookupKey: note.NullifierLookupKey,
+			},
+			Operation: &privacyreservation.PayrollOperation{
+				OperationID: item.OperationID, ItemID: item.ItemID, Status: privacyreservation.OperationStatusPlanned,
+				BatchItemIndex: i, BatchItemIndexKnown: true, ExpectedOutputCommitment: expected,
+			},
+		})
+		require.NoError(t, err)
+		if i == 0 {
+			markReservationSubmittedForScannerTest(t, ctx, reservationService, note.ReservationID, item.OperationID, hashes[i])
+		} else {
+			ref := markReservationProofReadyForScannerTest(t, ctx, reservationService, note.ReservationID)
+			_, _, err := reservationService.MarkSubmittedBatch(ctx, []privacyreservation.SubmittedReservationRef{ref}, []string{item.OperationID},
+				privacyreservation.SubmittedReservationUpdate{TxBytesHash: strings.ToUpper(hashes[i])})
+			require.NoError(t, err)
+		}
+		plan.Items = append(plan.Items, item)
+		legacyEvents = append(legacyEvents, ChainEvent{Type: privacytypes.EventTypeShieldedTransfer, Attributes: []ChainEventAttribute{
+			{privacytypes.AttributeKeyCommitment1, commitment},
+		}})
+	}
 
-	report, err = scanner.ScanTransferBatch(ctx, plan, tx, statuses)
-	require.NoError(t, err)
-	require.Len(t, report.Evidence, 1)
-	require.Equal(t, "reservation-2", report.Evidence[0].ReservationID)
-	require.Equal(t, "op-2", report.Evidence[0].OperationID)
-	require.Equal(t, 1, report.Evidence[0].Evidence.BatchItemIndex)
-	require.Equal(t, "commitment-b", report.Evidence[0].Evidence.OutputCommitment)
+	t.Run("nullifier evidence", func(t *testing.T) {
+		statuses := []NullifierStatus{{Nullifier: "lookup-0", Used: true}, {Nullifier: "lookup-1", Used: true}}
+		report, err := scanner.ScanTransferBatch(ctx, plan, TxObservation{TxHash: hashes[1]}, statuses)
+		require.NoError(t, err)
+		require.Empty(t, report.Evidence)
+
+		event := legacyEvents[1]
+		event.Attributes = append(event.Attributes, ChainEventAttribute{privacytypes.AttributeKeyNullifier1, "lookup-1"})
+		report, err = scanner.ScanTransferBatch(ctx, plan, TxObservation{TxHash: hashes[1], Events: []ChainEvent{event}}, statuses)
+		require.NoError(t, err)
+		require.Len(t, report.Evidence, 1)
+		require.Equal(t, "reservation-1", report.Evidence[0].ReservationID)
+		require.Equal(t, "op-1", report.Evidence[0].OperationID)
+		require.Equal(t, 1, report.Evidence[0].Evidence.BatchItemIndex)
+		require.Equal(t, commitments[1], report.Evidence[0].Evidence.OutputCommitment)
+	})
+
+	for _, tc := range []struct {
+		name    string
+		plan    PayrollPlan
+		hash    string
+		events  []ChainEvent
+		indices []int
+	}{
+		{"first legacy chunk", plan, hashes[0], legacyEvents[:1], []int{0}},
+		{"later legacy chunk", plan, hashes[1], legacyEvents[1:], []int{1, 2}},
+		{"later chunk plan slice", PayrollPlan{Items: plan.Items[1:]}, hashes[1], legacyEvents[1:], []int{1, 2}},
+		{"incomplete receipt", plan, hashes[1], legacyEvents[1:2], nil},
+		{"incomplete plan and receipt", PayrollPlan{Items: plan.Items[1:2]}, hashes[1], legacyEvents[1:2], nil},
+		{"reordered receipt", plan, hashes[1], []ChainEvent{legacyEvents[2], legacyEvents[1]}, nil},
+		{"unrelated hash", plan, "other_tx", legacyEvents[:1], nil},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			report, err := scanner.ScanTransferBatch(ctx, tc.plan, TxObservation{TxHash: tc.hash, Events: tc.events}, nil)
+			require.NoError(t, err)
+			require.Len(t, report.Evidence, len(tc.indices))
+			for i, index := range tc.indices {
+				row := report.Evidence[i]
+				require.Equal(t, plan.Items[index].InputNotes[0].ReservationID, row.ReservationID)
+				require.Equal(t, commitments[index], row.Evidence.OutputCommitment)
+				require.True(t, row.Evidence.BatchItemIndexKnown)
+				require.Equal(t, index, row.Evidence.BatchItemIndex)
+				require.True(t, row.Evidence.TxSucceeded)
+			}
+		})
+	}
 }
 
 func TestEvidenceScannerRequiresAllItemNullifiersForEventMatch(t *testing.T) {
 	ctx := context.Background()
-	store := privacyreservation.NewMemoryStore()
-	reservationService := privacyreservation.Service{Store: store, Now: testNow}
-	for _, input := range []privacyreservation.ReserveInput{
-		{
-			Reservation: privacyreservation.NoteReservation{ReservationID: "reservation-large", OwnerKeyID: "owner-a", NullifierLookupKey: "lookup-large", OperationID: "op-1"},
-			Operation:   &privacyreservation.PayrollOperation{OperationID: "op-1", ItemID: "item-1", Status: privacyreservation.OperationStatusPlanned},
-		},
-		{
-			Reservation: privacyreservation.NoteReservation{ReservationID: "reservation-zero", OwnerKeyID: "owner-a", NullifierLookupKey: "lookup-zero", OperationID: "op-1"},
-		},
-	} {
-		_, err := reservationService.Reserve(ctx, input)
-		require.NoError(t, err)
+	inputs := [][]byte{bytes.Repeat([]byte{1}, 32), bytes.Repeat([]byte{2}, 32)}
+	otherInput := bytes.Repeat([]byte{4}, 32)
+	submittedHash, otherHash := strings.Repeat("ab", 32), strings.Repeat("cd", 32)
+	payment := bytes.Repeat([]byte{3}, 32)
+	envelope := []byte("audit envelope")
+	digest := sha256.Sum256(envelope)
+	item := PayrollPlanItem{ItemID: "item-1", OperationID: "op-1", Denom: "uclair", ExpectedRecipientHash: "recipient", ExpectedAmountHash: "amount"}
+	for i, input := range inputs {
+		id := fmt.Sprintf("reservation-%d", i)
+		item.InputNotes = append(item.InputNotes, TreasuryNote{NoteID: id, ReservationID: id, NullifierLookupKey: hex.EncodeToString(input)})
 	}
-	plan := PayrollPlan{Items: []PayrollPlanItem{{
-		ItemID:      "item-1",
-		OperationID: "op-1",
-		Denom:       "uclair",
-		InputNotes: []TreasuryNote{
-			{NoteID: "large", ReservationID: "reservation-large", NullifierLookupKey: "lookup-large"},
-			{NoteID: "zero", ReservationID: "reservation-zero", NullifierLookupKey: "lookup-zero"},
-		},
-	}}}
-	tx := TxObservation{
-		TxHash: "TXHASH",
-		Code:   0,
-		Events: []ChainEvent{{
-			Type: privacytypes.EventTypeShieldedTransfer,
-			Attributes: []ChainEventAttribute{
-				{Key: privacytypes.AttributeKeyNullifier1, Value: "lookup-large"},
-				{Key: privacytypes.AttributeKeyCommitment1, Value: "commitment-a"},
+	firstNote := TreasuryNote{NoteID: "first", ReservationID: "reservation-first", NullifierLookupKey: "lookup-first"}
+	first := PayrollPlanItem{ItemID: "first", OperationID: "op-first", Denom: "uclair", InputNotes: []TreasuryNote{firstNote}}
+	plan := PayrollPlan{Items: []PayrollPlanItem{first, item}}
+	sliced := PayrollPlan{Items: plan.Items[1:]}
+	stale := NullifierStatus{Nullifier: item.InputNotes[0].NullifierLookupKey, Used: false}
+	spent := NullifierStatus{Nullifier: stale.Nullifier, Used: true}
+	otherSpent := NullifierStatus{Nullifier: item.InputNotes[1].NullifierLookupKey, Used: true}
+	setup := func(t *testing.T) privacyreservation.Service {
+		t.Helper()
+		service := privacyreservation.Service{Store: privacyreservation.NewMemoryStore(), Now: testNow}
+		_, err := service.Reserve(ctx, privacyreservation.ReserveInput{
+			Reservation: privacyreservation.NoteReservation{
+				ReservationID: firstNote.ReservationID, OwnerKeyID: "owner", NullifierLookupKey: firstNote.NullifierLookupKey, OperationID: first.OperationID,
 			},
-		}},
+			Operation: &privacyreservation.PayrollOperation{OperationID: first.OperationID, ItemID: first.ItemID, Status: privacyreservation.OperationStatusPlanned},
+		})
+		require.NoError(t, err)
+		for i, note := range item.InputNotes {
+			reserve := privacyreservation.ReserveInput{
+				Reservation: privacyreservation.NoteReservation{
+					ReservationID: note.ReservationID, OwnerKeyID: "owner", NullifierLookupKey: note.NullifierLookupKey,
+					NullifierLookupKeyIsRaw: true, OperationID: item.OperationID,
+				},
+			}
+			if i == 0 {
+				reserve.Operation = &privacyreservation.PayrollOperation{
+					OperationID: item.OperationID, ItemID: item.ItemID, Status: privacyreservation.OperationStatusPlanned,
+					ExpectedOutputCommitment: hex.EncodeToString(payment), ExpectedAuditDisclosureDigest: hex.EncodeToString(digest[:]),
+					ExpectedRecipientHash: item.ExpectedRecipientHash, ExpectedAmountHash: item.ExpectedAmountHash, ExpectedDenom: item.Denom,
+					BatchItemIndex: 1, BatchItemIndexKnown: true,
+				}
+			}
+			_, err = service.Reserve(ctx, reserve)
+			require.NoError(t, err)
+		}
+		markPayrollPlanSubmittedForScannerTest(t, ctx, service, item, submittedHash)
+		return service
 	}
 
-	report, err := (EvidenceScanner{Store: store}).ScanTransferBatch(ctx, plan, tx, nil)
-	require.NoError(t, err)
-	require.Len(t, report.Evidence, 0)
-	require.Equal(t, 0, report.ScannedReservations)
+	t.Run("legacy partial receipt", func(t *testing.T) {
+		scanner := EvidenceScanner{Store: setup(t).Store}
+		tx := TxObservation{TxHash: "TXHASH", Events: []ChainEvent{{Type: privacytypes.EventTypeShieldedTransfer, Attributes: []ChainEventAttribute{
+			{privacytypes.AttributeKeyNullifier1, item.InputNotes[0].NullifierLookupKey},
+			{privacytypes.AttributeKeyCommitment1, "commitment-a"},
+		}}}}
+		report, err := scanner.ScanTransferBatch(ctx, plan, tx, nil)
+		require.NoError(t, err)
+		require.Empty(t, report.Evidence)
+		require.Zero(t, report.ScannedReservations)
 
-	report, err = (EvidenceScanner{Store: store}).ScanTransferBatch(ctx, plan, tx, []NullifierStatus{
-		{Nullifier: "lookup-large", Used: true}, {Nullifier: "lookup-zero", Used: true},
+		report, err = scanner.ScanTransferBatch(ctx, plan, tx, []NullifierStatus{stale, otherSpent})
+		require.NoError(t, err)
+		require.Empty(t, report.Evidence)
+
+		report, err = scanner.ScanTransferBatch(ctx, plan, tx, []NullifierStatus{spent, otherSpent})
+		require.NoError(t, err)
+		require.Len(t, report.Evidence, 1)
+		require.Equal(t, item.InputNotes[0].ReservationID, report.Evidence[0].ReservationID)
+		require.True(t, report.Evidence[0].Evidence.NullifierSpent)
+		require.False(t, report.Evidence[0].Evidence.TxSucceeded)
 	})
-	require.NoError(t, err)
-	require.Len(t, report.Evidence, 1)
-	require.Equal(t, "reservation-large", report.Evidence[0].ReservationID)
-	require.True(t, report.Evidence[0].Evidence.NullifierSpent)
-	require.False(t, report.Evidence[0].Evidence.TxSucceeded)
+
+	v2Receipt := func(t *testing.T, hash string, nullifiers [][]byte) TxObservation {
+		t.Helper()
+		msg := map[string]any{
+			"@type":      "/clairveil.privacy.v2.MsgTransfer",
+			"nullifiers": nullifiers,
+			"outputs":    []any{map[string]any{"commitment": payment}, map[string]any{}},
+			"audit":      map[string]any{"envelope": envelope},
+		}
+		body, err := json.Marshal(map[string]any{"body": map[string]any{"messages": []any{msg}}})
+		require.NoError(t, err)
+		return TxObservation{
+			TxHash: hash, Tx: body,
+			Events: []ChainEvent{{Type: privacytypes.EventTypeShieldedTransfer, Attributes: []ChainEventAttribute{
+				{"message_index", "0"}, {"execution_id", strings.Repeat("ef", 32)}, {"tx_hash", hash},
+			}}},
+		}
+	}
+
+	t.Run("same V2 payment with whole and sliced plans", func(t *testing.T) {
+		service := setup(t)
+		scanner := EvidenceScanner{Store: service.Store}
+		tx := v2Receipt(t, submittedHash, inputs)
+		full, err := scanner.ScanTransferBatch(ctx, plan, tx, nil)
+		require.NoError(t, err)
+		require.Len(t, full.Evidence, 2)
+		slice, err := scanner.ScanTransferBatch(ctx, sliced, tx, nil)
+		require.NoError(t, err)
+		require.Equal(t, full.Evidence, slice.Evidence)
+		withStaleStatus, err := scanner.ScanTransferBatch(ctx, sliced, tx, []NullifierStatus{stale})
+		require.NoError(t, err)
+		require.Equal(t, full.Evidence, withStaleStatus.Evidence)
+
+		failed := tx
+		failed.Code = 7
+		report, err := scanner.ScanTransferBatch(ctx, sliced, failed, nil)
+		require.NoError(t, err)
+		require.Empty(t, report.Evidence)
+		report, err = scanner.ScanTransferBatch(ctx, sliced, failed, []NullifierStatus{stale})
+		require.NoError(t, err)
+		require.Len(t, report.Evidence, 1)
+		require.Equal(t, privacyreservation.OperationEvidence{
+			TxHash: submittedHash, TxKnown: true, TxFailed: true, NullifierStatusKnown: true,
+			Denom: item.Denom, RecipientHash: item.ExpectedRecipientHash, AmountHash: item.ExpectedAmountHash,
+			BatchItemIndex: 1, BatchItemIndexKnown: true,
+		}, report.Evidence[0].Evidence)
+
+		unrelated := v2Receipt(t, otherHash, [][]byte{otherInput, bytes.Repeat([]byte{5}, 32)})
+		tx.Events = append(tx.Events, tx.Events[0])
+		for _, candidate := range []PayrollPlan{plan, sliced} {
+			report, err := scanner.ScanTransferBatch(ctx, candidate, unrelated, nil)
+			require.NoError(t, err)
+			require.Empty(t, report.Evidence)
+			_, err = scanner.ScanTransferBatch(ctx, candidate, tx, nil)
+			require.ErrorContains(t, err, "invalid or repeated V2 transfer message_index")
+		}
+		for _, row := range slice.Evidence {
+			require.True(t, row.Evidence.BatchItemIndexKnown)
+			require.Equal(t, 1, row.Evidence.BatchItemIndex)
+			require.True(t, row.Evidence.TxSucceeded)
+			require.True(t, row.Evidence.NullifierSpent)
+			result, err := service.Reconcile(ctx, row.ReservationID, row.Evidence)
+			require.NoError(t, err)
+			require.False(t, result.RequiresReview)
+			require.Equal(t, privacyreservation.StatusConfirmedSpent, result.ReservationStatus)
+		}
+		operation, err := service.Store.GetOperation(ctx, item.OperationID)
+		require.NoError(t, err)
+		require.Equal(t, privacyreservation.OperationStatusSucceeded, operation.Status)
+	})
+
+	t.Run("signed V2 partial receipt", func(t *testing.T) {
+		reservationService := setup(t)
+		scanner := EvidenceScanner{Store: reservationService.Store}
+		tx := v2Receipt(t, otherHash, [][]byte{inputs[0], otherInput})
+		expected := ScannedOperationEvidence{
+			ReservationID: item.InputNotes[0].ReservationID, OperationID: item.OperationID, ItemID: item.ItemID,
+			Evidence: privacyreservation.OperationEvidence{TxHash: otherHash, NullifierSpent: true, NullifierStatusKnown: true},
+		}
+		var row ScannedOperationEvidence
+		for _, statuses := range [][]NullifierStatus{nil, {spent}, {stale}, {otherSpent, stale}} {
+			report, err := scanner.ScanTransferBatch(ctx, plan, tx, statuses)
+			require.NoError(t, err)
+			require.Equal(t, []ScannedOperationEvidence{expected}, report.Evidence)
+			row = report.Evidence[0]
+		}
+		result, err := reservationService.Reconcile(ctx, row.ReservationID, row.Evidence)
+		require.NoError(t, err)
+		require.True(t, result.RequiresReview)
+		require.Equal(t, privacyreservation.StatusConfirmedSpent, result.ReservationStatus)
+		require.Equal(t, privacyreservation.OperationStatusConflictSpent, result.OperationStatus)
+		unspent, err := reservationService.Store.GetReservation(ctx, item.InputNotes[1].ReservationID)
+		require.NoError(t, err)
+		require.Equal(t, privacyreservation.StatusSubmitted, unspent.Status)
+	})
 }
 
 func TestParseTxObservationJSONAcceptsCosmosTxResponse(t *testing.T) {

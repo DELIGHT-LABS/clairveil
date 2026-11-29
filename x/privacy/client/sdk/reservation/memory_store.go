@@ -160,7 +160,7 @@ func (s *MemoryStore) CompareAndSetReservationStatus(_ context.Context, reservat
 	return s.compareAndSetReservationStatusLocked(reservationID, from, to, now)
 }
 
-func (s *MemoryStore) CompareAndSetReservationStatusWithOperation(_ context.Context, reservationID string, from ReservationStatus, to ReservationStatus, operation *PayrollOperation, now time.Time) (*NoteReservation, *PayrollOperation, error) {
+func (s *MemoryStore) CompareAndSetReservationStatusWithOperation(ctx context.Context, reservationID string, from ReservationStatus, to ReservationStatus, operation *PayrollOperation, now time.Time) (*NoteReservation, *PayrollOperation, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.ensureMapsLocked()
@@ -175,11 +175,26 @@ func (s *MemoryStore) CompareAndSetReservationStatusWithOperation(_ context.Cont
 	if reservation.Status != from {
 		return nil, nil, ErrCompareAndSetFailed
 	}
-	// A receipt can dispute a completed payment without reopening its inputs.
-	// Merge only the review flag so a concurrent sibling cannot overwrite evidence.
-	if from == to && IsTerminalReservationStatus(from) && operation != nil && operation.PaymentEvidenceConflict {
+	if snapshot, guarded := ctx.Value(reconcileWriteKey{}).(reconcileWriteSnapshot); guarded {
+		var currentOperation *PayrollOperation
+		if current, ok := s.operations[reservation.OperationID]; ok {
+			currentOperation = &current
+		}
+		if err := snapshot.check(ctx, reservation, currentOperation); err != nil {
+			return nil, nil, err
+		}
+		if operation != nil && currentOperation != nil && operation.OperationID == currentOperation.OperationID {
+			// A reconciliation changes the outcome, preserving other fields
+			// from the version checked under this lock.
+			currentOperation.Status = operation.Status
+			currentOperation.PaymentEvidenceConflict = operation.PaymentEvidenceConflict
+			currentOperation.UpdatedAt = operation.UpdatedAt
+			operation = currentOperation
+		}
+	}
+	if from == to && operation != nil && operation.PaymentEvidenceConflict {
 		existing, ok := s.operations[reservation.OperationID]
-		if !ok || existing.OperationID != operation.OperationID || existing.Status != operation.Status {
+		if !ok || existing.OperationID != operation.OperationID || !samePaymentEvidenceScope(existing, *operation) {
 			return nil, nil, ErrCompareAndSetFailed
 		}
 		existing.PaymentEvidenceConflict = true
@@ -188,7 +203,9 @@ func (s *MemoryStore) CompareAndSetReservationStatusWithOperation(_ context.Cont
 		updated, unchanged := cloneOperation(existing), cloneReservation(reservation)
 		return &unchanged, &updated, nil
 	}
-	if !CanTransitionReservation(from, to) {
+	failedTx := to == StatusFailed && operation != nil && operation.Status == OperationStatusFailed
+	paymentSucceeded := to == StatusConfirmedSpent && operation != nil && operation.Status == OperationStatusSucceeded
+	if !CanTransitionReservation(from, to) && !(failedTx && CanTransitionReservation(from, StatusManualReview)) {
 		return nil, nil, ErrInvalidTransition
 	}
 	var operationUpdate *PayrollOperation
@@ -204,8 +221,17 @@ func (s *MemoryStore) CompareAndSetReservationStatusWithOperation(_ context.Cont
 		if reservation.OperationID != "" && reservation.OperationID != operation.OperationID {
 			return nil, nil, fmt.Errorf("%w: reservation %s belongs to operation %s", ErrInvalidReservation, reservationID, reservation.OperationID)
 		}
+		if existing.PaymentEvidenceConflict {
+			unchanged, updated := cloneReservation(reservation), cloneOperation(existing)
+			return &unchanged, &updated, nil
+		}
 		cloned := cloneOperation(*operation)
-		if to == StatusFailed && operation.Status == OperationStatusFailed && existing.Status != OperationStatusSucceeded {
+		if operation.Status == OperationStatusConflictSpent {
+			// A scoped mismatch disputes a sibling's success if it committed
+			// first. Otherwise ConflictSpent itself records the review.
+			cloned.PaymentEvidenceConflict = false
+		}
+		if failedTx && existing.Status != OperationStatusSucceeded {
 			// An unspent input can be released independently. Close the payment
 			// only after every linked input has been accounted for.
 			cloned = cloneOperation(existing)
@@ -242,10 +268,31 @@ func (s *MemoryStore) CompareAndSetReservationStatusWithOperation(_ context.Cont
 				cloned.ReservationID = reservationID
 			}
 		}
+		disputesPaymentEvidence := operation.Status == OperationStatusConflictSpent &&
+			operation.PaymentEvidenceConflict && existing.PaymentReviewReason() == ""
+		if existing.Status == OperationStatusSucceeded && (failedTx || disputesPaymentEvidence) && samePaymentEvidenceScope(existing, *operation) {
+			cloned.PaymentEvidenceConflict = true
+		}
+		if paymentSucceeded && samePaymentEvidenceScope(existing, *operation) {
+			// A failed sibling records an earlier failed outcome for this
+			// transaction, even while the payment itself is still Submitted.
+			for id, sibling := range s.reservations {
+				if id != reservationID && sibling.OperationID == existing.OperationID && sibling.Status == StatusFailed {
+					cloned.PaymentEvidenceConflict = true
+					break
+				}
+			}
+		}
+		if cloned.PaymentEvidenceConflict {
+			cloned.UpdatedAt = now
+		}
 		operationUpdate = &cloned
 	}
 
 	if redirectedToReview && from == StatusManualReview {
+		if operationUpdate.PaymentEvidenceConflict {
+			s.operations[operationUpdate.OperationID] = *operationUpdate
+		}
 		cloned := cloneReservation(reservation)
 		return &cloned, operationUpdate, nil
 	}
@@ -453,7 +500,8 @@ func (s *MemoryStore) MarkReservationsProofReady(_ context.Context, refs []Submi
 		if err := s.validateReservationOperationLinksLocked(reservations, map[string]struct{}{operationUpdate.OperationID: {}}); err != nil {
 			return nil, nil, err
 		}
-		if updated, err := mergeExpectedProofReadyValue("expected_output_commitment", existing.ExpectedOutputCommitment, operationUpdate.ExpectedOutputCommitment); err != nil {
+		if updated, err := mergeExpectedProofReadyValue("expected_output_commitment",
+			NormalizeOutputCommitment(existing.ExpectedOutputCommitment), NormalizeOutputCommitment(operationUpdate.ExpectedOutputCommitment)); err != nil {
 			return nil, nil, err
 		} else {
 			existing.ExpectedOutputCommitment = updated
@@ -831,9 +879,11 @@ func (s *MemoryStore) UpdateOperation(_ context.Context, operation PayrollOperat
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
-	if _, ok := s.operations[operation.OperationID]; !ok {
+	existing, ok := s.operations[operation.OperationID]
+	if !ok {
 		return nil, ErrOperationNotFound
 	}
+	operation.PaymentEvidenceConflict = existing.PaymentEvidenceConflict || operation.PaymentEvidenceConflict
 	s.operations[operation.OperationID] = cloneOperation(operation)
 	updated := cloneOperation(operation)
 	return &updated, nil

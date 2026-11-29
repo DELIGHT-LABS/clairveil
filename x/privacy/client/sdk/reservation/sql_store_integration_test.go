@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -287,13 +288,13 @@ func resetSQLIntegrationSchema(ctx context.Context, db *sql.DB, dialect SQLDiale
 	return nil
 }
 
-// Capture the operation before its first sibling commits, then apply the
-// second sibling's status update from that stale read through each adapter.
-func TestReconcileCASPreservesSiblingTerminalOperationAcrossAdapters(t *testing.T) {
-	for _, adapter := range []struct {
-		name     string
-		newStore func(*testing.T) Store
-	}{
+type reconcileTestAdapter struct {
+	name     string
+	newStore func(*testing.T) Store
+}
+
+func reconcileTestAdapters() []reconcileTestAdapter {
+	return []reconcileTestAdapter{
 		{"memory", func(*testing.T) Store { return NewMemoryStore() }},
 		{"file", func(t *testing.T) Store {
 			store, err := OpenDurableFileStore(filepath.Join(t.TempDir(), "state.json"))
@@ -307,7 +308,13 @@ func TestReconcileCASPreservesSiblingTerminalOperationAcrossAdapters(t *testing.
 			require.NoError(t, InitSQLStore(context.Background(), db, SQLDialectSQLite))
 			return &SQLStore{DB: db, Dialect: SQLDialectSQLite}
 		}},
-	} {
+	}
+}
+
+// Capture the operation before its first sibling commits, then apply the
+// second sibling's status update from that stale read through each adapter.
+func TestReconcileCASPreservesSiblingTerminalOperationAcrossAdapters(t *testing.T) {
+	for _, adapter := range reconcileTestAdapters() {
 		t.Run(adapter.name, func(t *testing.T) {
 			for _, tc := range []struct {
 				first, stale, final OperationStatus
@@ -316,6 +323,8 @@ func TestReconcileCASPreservesSiblingTerminalOperationAcrossAdapters(t *testing.
 				{OperationStatusConflictSpent, OperationStatusSucceeded, OperationStatusConflictSpent, StatusConfirmedSpent},
 				{OperationStatusSucceeded, OperationStatusConflictSpent, OperationStatusSucceeded, StatusManualReview},
 				{OperationStatusFailed, OperationStatusConflictSpent, OperationStatusConflictSpent, StatusConfirmedSpent},
+				{OperationStatusFailed, OperationStatusSucceeded, OperationStatusSucceeded, StatusConfirmedSpent},
+				{OperationStatusSucceeded, OperationStatusFailed, OperationStatusSucceeded, StatusManualReview},
 				{OperationStatusConflictSpent, OperationStatusFailed, OperationStatusConflictSpent, StatusFailed},
 				{OperationStatusFailed, OperationStatusFailed, OperationStatusFailed, StatusFailed},
 			} {
@@ -348,6 +357,14 @@ func TestReconcileCASPreservesSiblingTerminalOperationAcrossAdapters(t *testing.
 						require.Equal(t, OperationStatusSubmitted, partial.Status)
 					}
 					stale.Status = tc.stale
+					if tc.first == OperationStatusSucceeded && tc.stale == OperationStatusFailed {
+						_, _, err := store.CompareAndSetReservationStatusWithOperation(ctx, "r1", StatusSubmitted, StatusFailed, stale, fixedNow())
+						require.ErrorIs(t, err, ErrCompareAndSetFailed)
+						dispute := *stale
+						dispute.PaymentEvidenceConflict = true
+						_, _, err = store.CompareAndSetReservationStatusWithOperation(ctx, "r1", StatusSubmitted, StatusSubmitted, &dispute, fixedNow())
+						require.ErrorIs(t, err, ErrCompareAndSetFailed)
+					}
 					second, returned, err := store.CompareAndSetReservationStatusWithOperation(ctx, "r2", StatusSubmitted, inputStatus(stale.Status), stale, fixedNow())
 					require.NoError(t, err)
 					require.Equal(t, tc.wantSecond, second.Status)
@@ -355,6 +372,157 @@ func TestReconcileCASPreservesSiblingTerminalOperationAcrossAdapters(t *testing.
 					persisted, err := store.GetOperation(ctx, "op-a")
 					require.NoError(t, err)
 					require.Equal(t, tc.final, persisted.Status)
+					contradictoryOutcomes := (tc.first == OperationStatusFailed && tc.stale == OperationStatusSucceeded) ||
+						(tc.first == OperationStatusSucceeded && tc.stale == OperationStatusFailed)
+					require.Equal(t, contradictoryOutcomes, persisted.PaymentEvidenceConflict)
+				})
+			}
+		})
+	}
+}
+
+func TestReconcileChecksWriteSnapshotAcrossAdapters(t *testing.T) {
+	for _, adapter := range reconcileTestAdapters() {
+		t.Run(adapter.name, func(t *testing.T) {
+			for _, tc := range []struct {
+				name  string
+				retry bool
+			}{
+				{"new-broadcast", false},
+				{"new-broadcast", true},
+				{"lease-takeover", false},
+				{"lease-takeover", true},
+				{"payment-attribution", false},
+				{"partial-output-repin", false},
+				{"embedded-success", false},
+				{"sql-rollback", false},
+			} {
+				if tc.name == "sql-rollback" && adapter.name != "sqlite" {
+					continue
+				}
+				name := tc.name
+				if tc.retry {
+					name += "-on-retry"
+				}
+				t.Run(name, func(t *testing.T) {
+					ctx := context.Background()
+					store := adapter.newStore(t)
+					peer := store
+					if file, ok := store.(*DurableFileStore); ok {
+						reopened, err := OpenDurableFileStore(file.Path())
+						require.NoError(t, err)
+						peer = reopened
+					}
+					worker := Service{Store: peer, Now: fixedNow}
+					evidence := OperationEvidence{
+						TxHash: "txhash", TxSucceeded: true, NullifierSpent: true, BatchItemIndexKnown: true,
+						OutputCommitment: "commitment-a", AuditDisclosureDigest: strings.Repeat("ab", 32),
+						RecipientHash: "recipient-a", AmountHash: "amount-a", Denom: "uclair",
+					}
+					_, err := worker.Reserve(ctx, ReserveInput{
+						Reservation: testReservation("r1", "note-a", "op-a"),
+						Operation: &PayrollOperation{
+							OperationID: "op-a", BatchItemIndexKnown: true,
+							ExpectedOutputCommitment: evidence.OutputCommitment, ExpectedAuditDisclosureDigest: evidence.AuditDisclosureDigest,
+							ExpectedRecipientHash: evidence.RecipientHash, ExpectedAmountHash: evidence.AmountHash, ExpectedDenom: evidence.Denom,
+						},
+					})
+					require.NoError(t, err)
+					submitReservationForReconcile(t, ctx, worker, "r1")
+					if !tc.retry {
+						_, err = worker.Reconcile(ctx, "r1", OperationEvidence{})
+						require.NoError(t, err)
+					}
+
+					var wantNote *NoteReservation
+					var wantOp *PayrollOperation
+					snapshot := func() {
+						wantNote, err = peer.GetReservation(ctx, "r1")
+						require.NoError(t, err)
+						wantOp, err = peer.GetOperation(ctx, "op-a")
+						require.NoError(t, err)
+					}
+					observed := evidence
+					if tc.name == "partial-output-repin" {
+						observed = OperationEvidence{
+							TxHash: evidence.TxHash, TxKnown: true, BatchItemIndexKnown: true,
+							OutputCommitment: "new-commitment",
+						}
+					}
+					reader := Service{Store: struct{ Store }{store}, Now: fixedNow}
+					attempts := 0
+					reader.Store = reconcileCASHookStore{Store: reader.Store, beforeCAS: func() error {
+						attempts++
+						if tc.retry && attempts == 1 {
+							_, err := worker.Reconcile(ctx, "r1", OperationEvidence{})
+							require.NoError(t, err)
+							return nil
+						}
+						switch tc.name {
+						case "new-broadcast":
+							_, err := worker.Transition(ctx, "r1", StatusUnknown, StatusReplanRequired)
+							require.NoError(t, err)
+							_, err = worker.Transition(ctx, "r1", StatusReplanRequired, StatusReserved)
+							require.NoError(t, err)
+							lease := markReservationProofReadyForReconcile(t, ctx, worker, "r1")
+							_, _, err = worker.MarkBroadcastUnknownBatch(ctx, []SubmittedReservationRef{{ReservationID: "r1", LeaseToken: lease.Token}}, nil,
+								BroadcastAttemptUpdate{TxHash: "new-tx", TxBytesHash: "new-bytes", SignDocHash: "new-sign-doc", AccountSequence: 2})
+							require.NoError(t, err)
+						case "lease-takeover":
+							priorWorker := Service{Store: peer, Now: func() time.Time { return fixedNow().Add(-2 * time.Minute) }}
+							_, err := priorWorker.AcquireLeaseForStatus(ctx, "r1", "old-worker", StatusUnknown, time.Minute)
+							require.NoError(t, err)
+							_, err = worker.AcquireLeaseForStatus(ctx, "r1", "new-worker", StatusUnknown, time.Minute)
+							require.NoError(t, err)
+						case "payment-attribution", "partial-output-repin", "embedded-success":
+							op, err := peer.GetOperation(ctx, "op-a")
+							require.NoError(t, err)
+							switch tc.name {
+							case "payment-attribution":
+								op.PayrollID = "linked-payroll"
+							case "partial-output-repin":
+								op.ExpectedOutputCommitment = observed.OutputCommitment
+							case "embedded-success":
+								op.EncryptedExpectedAmount = []byte("new ciphertext")
+							}
+							_, err = peer.UpdateOperation(ctx, *op)
+							require.NoError(t, err)
+						case "sql-rollback":
+							db := store.(*SQLStore).DB
+							_, err := db.ExecContext(ctx, `CREATE TRIGGER fail_scoped_reconcile
+BEFORE INSERT ON note_reservations
+BEGIN
+  SELECT RAISE(ABORT, 'forced reservation persist failure');
+END`)
+							require.NoError(t, err)
+						}
+						snapshot()
+						return nil
+					}}
+
+					result, err := reader.Reconcile(ctx, "r1", observed)
+					switch tc.name {
+					case "embedded-success":
+						require.NoError(t, err)
+						require.Equal(t, StatusConfirmedSpent, result.ReservationStatus)
+						require.Equal(t, OperationStatusSucceeded, result.OperationStatus)
+						wantNote.Status, wantOp.Status = StatusConfirmedSpent, OperationStatusSucceeded
+					case "sql-rollback":
+						require.ErrorContains(t, err, "forced reservation persist failure")
+					default:
+						require.ErrorIs(t, err, ErrCompareAndSetFailed)
+					}
+					wantAttempts := 1
+					if tc.retry {
+						wantAttempts++
+					}
+					require.Equal(t, wantAttempts, attempts)
+					note, err := store.GetReservation(ctx, "r1")
+					require.NoError(t, err)
+					require.Equal(t, wantNote, note)
+					op, err := store.GetOperation(ctx, "op-a")
+					require.NoError(t, err)
+					require.Equal(t, wantOp, op)
 				})
 			}
 		})

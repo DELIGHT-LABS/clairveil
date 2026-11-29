@@ -5,9 +5,12 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"strings"
 	"syscall"
 	"testing"
 	"time"
+
+	"github.com/stretchr/testify/require"
 )
 
 func TestDurableFileStorePersistsReservationOperationAndLease(t *testing.T) {
@@ -325,4 +328,184 @@ func TestDurableFileStoreCancelsWaitingForLocks(t *testing.T) {
 	if _, err := store.Snapshot(ctx); err != nil {
 		t.Fatal(err)
 	}
+}
+
+func TestDurableFileStoreKeepsPaymentConflictAcrossReopen(t *testing.T) {
+	success := OperationEvidence{
+		TxHash: "txhash", TxSucceeded: true, NullifierSpent: true, BatchItemIndexKnown: true,
+		OutputCommitment: strings.Repeat("ab", 32), AuditDisclosureDigest: strings.Repeat("cd", 32),
+		RecipientHash: "recipient-a", AmountHash: "amount-a", Denom: "uclair",
+	}
+	unknown := OperationEvidence{}
+	failure := OperationEvidence{TxHash: "txhash", TxFailed: true, NullifierStatusKnown: true}
+	failureWithOtherIndex := failure
+	failureWithOtherIndex.BatchItemIndex, failureWithOtherIndex.BatchItemIndexKnown = 1, true
+	wrongTx := failure
+	wrongTx.TxHash = "other-tx"
+	wrongIndex := success
+	wrongIndex.BatchItemIndex = 1
+	auditConflict := success
+	auditConflict.AuditDisclosureDigest = strings.Repeat("ef", 32)
+	auditOtherTx := auditConflict
+	auditOtherTx.TxHash = "other-tx"
+	auditOtherIndex := auditConflict
+	auditOtherIndex.BatchItemIndex = 1
+	partialConflict := OperationEvidence{
+		TxHash: "txhash", TxKnown: true, BatchItemIndexKnown: true, OutputCommitment: strings.Repeat("12", 32),
+	}
+	partialWrongIndex := partialConflict
+	partialWrongIndex.BatchItemIndex = 1
+	for _, tc := range []struct {
+		name, secondID   string
+		first, second    OperationEvidence
+		staleRead        bool
+		wantConflictFlag bool
+	}{
+		{"failure-then-success-same-input", "r1", failure, success, false, true},
+		{"success-then-failure-same-input", "r1", success, failure, false, true},
+		{"failure-then-success-sibling", "r2", failure, success, false, true},
+		{"success-then-failure-sibling", "r2", success, failure, false, true},
+		{"tx-wide-failure-with-other-index", "r2", success, failureWithOtherIndex, false, true},
+		{"success-then-sibling-audit-conflict", "r2", success, auditConflict, false, true},
+		{"failure-then-success-with-other-index", "r1", failure, wrongIndex, false, false},
+		{"success-then-failure-with-other-hash", "r2", success, wrongTx, false, false},
+		{"concurrent-failure-first-same-input", "r1", failure, success, true, true},
+		{"concurrent-success-first-same-input", "r1", success, failure, true, true},
+		{"concurrent-failure-first-sibling", "r2", failure, success, true, true},
+		{"concurrent-success-first-sibling", "r2", success, failure, true, true},
+		{"concurrent-success-before-audit-conflict-same-input", "r1", success, auditConflict, true, true},
+		{"concurrent-unknown-then-success-before-audit-conflict", "r1", unknown, auditConflict, true, true},
+		{"concurrent-audit-conflict-before-success-same-input", "r1", auditConflict, success, true, false},
+		{"concurrent-success-before-audit-conflict-sibling", "r2", success, auditConflict, true, true},
+		{"concurrent-audit-conflict-before-success-sibling", "r2", auditConflict, success, true, false},
+		{"concurrent-success-before-audit-other-tx", "r1", success, auditOtherTx, true, false},
+		{"concurrent-success-before-audit-other-index", "r1", success, auditOtherIndex, true, false},
+		{"concurrent-success-before-audit-other-tx-sibling", "r2", success, auditOtherTx, true, false},
+		{"concurrent-success-before-audit-other-index-sibling", "r2", success, auditOtherIndex, true, false},
+		{"concurrent-repeat-success", "r1", success, success, true, false},
+		{"partial-then-success-same-input", "r1", partialConflict, success, false, true},
+		{"success-then-partial-same-input", "r1", success, partialConflict, false, true},
+		{"partial-then-success-sibling", "r2", partialConflict, success, false, true},
+		{"success-then-partial-sibling", "r2", success, partialConflict, false, true},
+		{"success-then-partial-with-other-index", "r1", success, partialWrongIndex, false, false},
+		{"concurrent-success-before-partial-same-input", "r1", success, partialConflict, true, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx := context.Background()
+			path := filepath.Join(t.TempDir(), "state.json")
+			store, err := OpenDurableFileStore(path)
+			require.NoError(t, err)
+			svc := Service{Store: store, Now: fixedNow}
+			secondary := testReservation("r2", "note-b", "op-a")
+			secondary.NullifierLookupKey = "lookup-b"
+			_, err = store.CreateReservationBatch(ctx, []NoteReservation{
+				testReservation("r1", "note-a", "op-a"), secondary,
+			}, []PayrollOperation{{
+				OperationID:              "op-a",
+				ExpectedOutputCommitment: strings.ToUpper(success.OutputCommitment),
+				ExpectedDisclosureDigest: success.AuditDisclosureDigest,
+				ExpectedRecipientHash:    success.RecipientHash,
+				ExpectedAmountHash:       success.AmountHash,
+				ExpectedDenom:            success.Denom,
+				BatchItemIndexKnown:      true,
+				Status:                   OperationStatusPlanned,
+			}})
+			require.NoError(t, err)
+			submitReservationsForReconcile(t, ctx, svc, "r1", "r2")
+
+			applyFirst := func() {
+				initial, err := svc.Reconcile(ctx, "r1", tc.first)
+				require.NoError(t, err)
+				require.Equal(t, tc.first == partialConflict || tc.first == auditConflict, initial.RequiresReview)
+				if tc.first == partialConflict {
+					require.Equal(t, StatusSubmitted, initial.ReservationStatus)
+					require.Equal(t, OperationStatusSubmitted, initial.OperationStatus)
+				}
+				if tc.staleRead && tc.secondID == "r1" && tc.first == success {
+					sibling, err := svc.Reconcile(ctx, "r2", success)
+					require.NoError(t, err)
+					require.Equal(t, StatusConfirmedSpent, sibling.ReservationStatus)
+					require.False(t, sibling.RequiresReview)
+				}
+			}
+			second := svc
+			casAttempts := 0
+			if tc.staleRead {
+				second.Store = reconcileCASHookStore{Store: store, beforeCAS: func() error {
+					casAttempts++
+					if casAttempts == 1 {
+						applyFirst()
+					} else if casAttempts == 2 && tc.first == unknown {
+						for _, id := range []string{"r1", "r2"} {
+							settled, err := svc.Reconcile(ctx, id, success)
+							require.NoError(t, err)
+							require.Equal(t, StatusConfirmedSpent, settled.ReservationStatus)
+							require.False(t, settled.RequiresReview)
+						}
+					}
+					return nil
+				}}
+			} else {
+				applyFirst()
+			}
+			disputed, err := second.Reconcile(ctx, tc.secondID, tc.second)
+			if tc.first == unknown {
+				require.Equal(t, 3, casAttempts)
+			}
+			unrelatedAudit := tc.second == auditOtherTx || tc.second == auditOtherIndex
+			if unrelatedAudit {
+				require.ErrorIs(t, err, ErrCompareAndSetFailed)
+			} else {
+				require.NoError(t, err)
+				repeatSuccess := tc.first == success && tc.second == success
+				require.Equal(t, !repeatSuccess, disputed.RequiresReview)
+				if repeatSuccess || (tc.staleRead && tc.second == auditConflict && tc.secondID == "r1") {
+					require.Equal(t, StatusConfirmedSpent, disputed.ReservationStatus)
+					require.Equal(t, OperationStatusSucceeded, disputed.OperationStatus)
+				}
+			}
+			if tc.second == partialConflict {
+				wantStatus := StatusSubmitted
+				if tc.secondID == "r1" {
+					wantStatus = StatusConfirmedSpent
+				}
+				require.Equal(t, wantStatus, disputed.ReservationStatus)
+				require.Equal(t, OperationStatusSucceeded, disputed.OperationStatus)
+			}
+
+			reopened, err := OpenDurableFileStore(path)
+			require.NoError(t, err)
+			svc.Store = reopened
+			operation, err := reopened.GetOperation(ctx, "op-a")
+			require.NoError(t, err)
+			require.Equal(t, tc.wantConflictFlag, operation.PaymentEvidenceConflict)
+			if tc.first == auditConflict {
+				require.Equal(t, OperationStatusConflictSpent, operation.Status)
+			}
+			for _, id := range []string{"r1", "r2"} {
+				replay := success
+				if tc.first.TxFailed {
+					replay = failure
+				}
+				replayed, err := svc.Reconcile(ctx, id, replay)
+				require.NoError(t, err)
+				require.Equal(t, tc.wantConflictFlag || tc.first == auditConflict, replayed.RequiresReview)
+				if tc.wantConflictFlag {
+					require.Equal(t, conflictingPaymentEvidenceReason, replayed.Reason)
+				}
+			}
+		})
+	}
+}
+
+type reconcileCASHookStore struct {
+	Store
+	beforeCAS func() error
+}
+
+func (s reconcileCASHookStore) CompareAndSetReservationStatusWithOperation(ctx context.Context, id string, from, to ReservationStatus, operation *PayrollOperation, now time.Time) (*NoteReservation, *PayrollOperation, error) {
+	if err := s.beforeCAS(); err != nil {
+		return nil, nil, err
+	}
+	return s.Store.CompareAndSetReservationStatusWithOperation(ctx, id, from, to, operation, now)
 }

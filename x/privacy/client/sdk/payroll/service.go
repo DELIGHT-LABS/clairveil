@@ -242,7 +242,7 @@ func normalizePayrollPlanItem(item PayrollPlanItem) PayrollPlanItem {
 	item.ExpectedAmountHash = strings.TrimSpace(item.ExpectedAmountHash)
 	item.Denom = strings.TrimSpace(item.Denom)
 	item.DisclosurePolicy = normalizeDisclosurePolicy(item.DisclosurePolicy)
-	item.ExpectedOutputCommitment = strings.TrimSpace(item.ExpectedOutputCommitment)
+	item.ExpectedOutputCommitment = privacyreservation.NormalizeOutputCommitment(item.ExpectedOutputCommitment)
 	item.ExpectedDisclosureDigest = privacyreservation.NormalizeAuditDigest(item.ExpectedDisclosureDigest)
 	item.InputNotes = append([]TreasuryNote(nil), item.InputNotes...)
 	for i := range item.InputNotes {

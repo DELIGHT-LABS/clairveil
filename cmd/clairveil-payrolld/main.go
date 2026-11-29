@@ -48,7 +48,7 @@ func run(args []string) error {
 	flags.DurationVar(&interval, "interval", 5*time.Second, "scheduler tick interval")
 	flags.StringVar(&leaseOwner, "lease-owner", "clairveil-payrolld", "reservation lease owner")
 	flags.DurationVar(&leaseTTL, "lease-ttl", time.Minute, "reservation lease ttl")
-	flags.IntVar(&maxOperations, "max-operations", 0, "maximum operations per tick; 0 means unlimited")
+	flags.IntVar(&maxOperations, "max-operations", 0, "maximum operations per tick (live mode counts state advances); 0 means unlimited")
 	flags.StringVar(&outPath, "out", "", "optional JSON report path for -once; stdout when empty")
 	if err := flags.Parse(args); err != nil {
 		return err

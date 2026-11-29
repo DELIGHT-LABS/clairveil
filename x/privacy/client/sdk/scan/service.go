@@ -26,6 +26,7 @@ type PrivacyScanEventSource interface {
 	ScanPrivacyEvents(ctx context.Context, afterHeight int64, afterSequence uint64, limit int) (*privacytypes.QueryScanEventsResponse, error)
 }
 
+// PrivacyScanV2Source includes the matching event summary on each page carrying an output.
 type PrivacyScanV2Source interface {
 	PrivacyScan(ctx context.Context, after *privacytypes.PrivacyScanCursorV1, outputLimit, eventLimit uint32, maxEncodedBytes uint64, eventTypes []string) (*privacytypes.QueryPrivacyScanResponse, error)
 }
@@ -397,10 +398,25 @@ func validateTypedScanResponseForSync(response *privacytypes.QueryPrivacyScanRes
 	if response.ScanSchemaVersion != privacytypes.PrivacyScanSchemaVersionV2 {
 		return fmt.Errorf("unsupported scan schema version %q", response.ScanSchemaVersion)
 	}
+	summaries := make(map[string]*privacytypes.PrivacyScanSummaryV2, len(response.Summaries))
+	for _, summary := range response.Summaries {
+		if summary == nil {
+			return fmt.Errorf("nil typed summary")
+		}
+		key := fmt.Sprintf("%d/%d", summary.Height, summary.GlobalSequence)
+		if _, duplicate := summaries[key]; duplicate {
+			return fmt.Errorf("duplicate typed summary %s", key)
+		}
+		summaries[key] = summary
+	}
 	previous := after
 	for _, output := range response.Outputs {
 		if output == nil {
 			return fmt.Errorf("nil typed output")
+		}
+		summary := summaries[fmt.Sprintf("%d/%d", output.Height, output.GlobalSequence)]
+		if err := privacytypes.ValidatePrivacyScanOutputIdentity(summary, output); err != nil {
+			return err
 		}
 		cursor := &privacytypes.PrivacyScanCursorV1{Height: output.Height, GlobalSequence: output.GlobalSequence, OutputIndex: output.OutputIndex}
 		if previous != nil && compareScanCursor(cursor, previous) <= 0 {
@@ -423,7 +439,7 @@ func validateTypedScanResponseForSync(response *privacytypes.QueryPrivacyScanRes
 		}
 		previous = cursor
 	}
-	if err := validateTypedScanCursorBoundary(response, after); err != nil {
+	if err := validateTypedScanCursorBoundary(response, after, summaries); err != nil {
 		return err
 	}
 	if response.HasMore && compareScanCursor(response.NextCursor, after) <= 0 {
@@ -432,7 +448,7 @@ func validateTypedScanResponseForSync(response *privacytypes.QueryPrivacyScanRes
 	return nil
 }
 
-func validateTypedScanCursorBoundary(response *privacytypes.QueryPrivacyScanResponse, after *privacytypes.PrivacyScanCursorV1) error {
+func validateTypedScanCursorBoundary(response *privacytypes.QueryPrivacyScanResponse, after *privacytypes.PrivacyScanCursorV1, summaries map[string]*privacytypes.PrivacyScanSummaryV2) error {
 	if after == nil {
 		after = &privacytypes.PrivacyScanCursorV1{}
 	}
@@ -450,17 +466,6 @@ func validateTypedScanCursorBoundary(response *privacytypes.QueryPrivacyScanResp
 		return nil
 	}
 
-	summaries := make(map[string]*privacytypes.PrivacyScanSummaryV2, len(response.Summaries))
-	for _, summary := range response.Summaries {
-		if summary == nil {
-			return fmt.Errorf("nil typed summary")
-		}
-		key := fmt.Sprintf("%d/%d", summary.Height, summary.GlobalSequence)
-		if _, duplicate := summaries[key]; duplicate {
-			return fmt.Errorf("duplicate typed summary %s", key)
-		}
-		summaries[key] = summary
-	}
 	if len(response.Outputs) > 0 {
 		last := response.Outputs[len(response.Outputs)-1]
 		lastSummary := summaries[fmt.Sprintf("%d/%d", last.Height, last.GlobalSequence)]

@@ -146,8 +146,22 @@ func (s EvidenceScanner) ScanTransferBatch(ctx context.Context, plan PayrollPlan
 		reservationsByID[reservation.ReservationID] = reservation
 	}
 
+	transferAttrs := make([]map[string]string, 0, len(transferEvents))
+	for _, event := range transferEvents {
+		transferAttrs = append(transferAttrs, eventAttributes(event))
+	}
+	eventsHaveNullifiers := slices.ContainsFunc(transferAttrs, func(attrs map[string]string) bool {
+		return normalizeEvidenceHex(attrs[privacytypes.AttributeKeyNullifier1]) != "" ||
+			normalizeEvidenceHex(attrs[privacytypes.AttributeKeyNullifier2]) != ""
+	})
+	var legacyMatches map[int]legacyTransferMatch
+	if report.TxSucceeded && len(transferAttrs) > 0 && !eventsHaveNullifiers && tx.TxHash != "" {
+		legacyMatches, err = s.matchLegacyTransferEvents(ctx, plan, tx.TxHash, transferAttrs, reservationsByID)
+		if err != nil {
+			return nil, err
+		}
+	}
 	usedEvents := make(map[int]struct{}, len(transferEvents))
-	eventsHaveNullifiers := transferEventsHaveNullifierEvidence(transferEvents)
 	for itemIndex, item := range plan.Items {
 		reservations := make([]privacyreservation.NoteReservation, 0, len(item.InputNotes))
 		matchers := make([]func(string) bool, 0, len(item.InputNotes))
@@ -172,63 +186,71 @@ func (s EvidenceScanner) ScanTransferBatch(ctx context.Context, plan PayrollPlan
 				matchers = append(matchers, match)
 			}
 		}
-		attrs, hasEvent := transferEventAttributesForItem(itemIndex, transferEvents, usedEvents, eventsHaveNullifiers, matchers)
-		spent := make([]bool, len(reservations))
-		known := make([]bool, len(reservations))
-		hasExplicitStatus := false
-		for i, match := range matchers {
-			if used, ok := observedNullifierStatus(match, spentByNullifier); ok {
-				known[i] = true
-				hasExplicitStatus = true
-				spent[i] = used
-			} else {
-				spent[i] = matchesTransferNullifier(match, attrs)
-			}
+		legacyMatch := legacyMatches[itemIndex]
+		attrs := legacyMatch.attrs
+		if eventsHaveNullifiers {
+			attrs = transferEventAttributesForItem(transferAttrs, usedEvents, matchers)
 		}
-		if len(reservations) == 0 || (!hasEvent && !hasFailedTxEvidence && !hasExplicitStatus) {
-			continue
-		}
-		operation, err := s.Store.GetOperation(ctx, item.OperationID)
-		if err != nil {
-			return nil, err
-		}
-		if attrs["execution_id"] != "" {
-			if operation.ExpectedOutputCommitment == "" || operation.ExpectedAuditDigest() == "" || (operation.TxHash == "" && operation.TxBytesHash == "") {
-				report.Warnings = append(report.Warnings, fmt.Sprintf("operation %s lacks submitted payment evidence", item.OperationID))
-				continue
-			}
-		}
+		hasEvent := attrs != nil
+		operation := legacyMatch.operation
 		for i := range reservations {
-			reservation := &reservations[i]
-			if (hasFailedTxEvidence || !hasEvent) && !known[i] {
-				continue
-			}
-			if (hasFailedTxEvidence || !hasEvent || !eventsHaveNullifiers) && !receiptAppliesWithoutInputMatch(tx, reservation, operation, hasEvent) {
-				// A wallet-wide spent flag does not identify the spending transaction.
-				// A successful receipt can still prove that a particular input was spent.
-				if !report.TxSucceeded || !spent[i] || !slices.ContainsFunc(transferEvents, func(event ChainEvent) bool {
-					return matchesTransferNullifier(matchers[i], eventAttributes(event))
-				}) {
-					continue
+			var spent, known, receiptSpent bool
+			if len(matchers) > 0 {
+				match := matchers[i]
+				spent, known = observedNullifierStatus(match, spentByNullifier)
+				// A successful signed V2 message proves the spend even if a lookup says unspent.
+				if !known || attrs["execution_id"] != "" {
+					spent = matchesTransferNullifier(match, attrs)
+				}
+				if report.TxSucceeded && !hasEvent {
+					// Legacy partial matches still require an explicit spent status.
+					receiptSpent = slices.ContainsFunc(transferAttrs, func(candidate map[string]string) bool {
+						return (candidate["execution_id"] != "" || (known && spent)) && matchesTransferNullifier(match, candidate)
+					})
+					spent = spent || receiptSpent
 				}
 			}
+			if (hasFailedTxEvidence || !hasEvent) && !known && !receiptSpent {
+				continue
+			}
+			if operation == nil {
+				operation, err = s.Store.GetOperation(ctx, item.OperationID)
+				if err != nil {
+					return nil, err
+				}
+				if attrs["execution_id"] != "" && (operation.ExpectedOutputCommitment == "" || operation.ExpectedAuditDigest() == "" ||
+					(operation.TxHash == "" && operation.TxBytesHash == "")) {
+					report.Warnings = append(report.Warnings, fmt.Sprintf("operation %s lacks submitted payment evidence", item.OperationID))
+					break
+				}
+			}
+			reservation := &reservations[i]
+			if (hasFailedTxEvidence || !hasEvent || !eventsHaveNullifiers) && !receiptSpent &&
+				!receiptAppliesWithoutInputMatch(tx, reservation, operation, hasEvent) {
+				continue
+			}
 			evidence := privacyreservation.OperationEvidence{
-				TxHash:                   tx.TxHash,
-				OutputCommitment:         attrs[privacytypes.AttributeKeyCommitment1],
-				DisclosureDigest:         attrs[privacytypes.AttributeKeyAuditDisclosureDigest],
-				UserDisclosureDigest:     attrs[privacytypes.AttributeKeyUserDisclosureDigest],
-				AuditDisclosureDigest:    attrs[privacytypes.AttributeKeyAuditDisclosureDigest],
-				SelfViewDisclosureDigest: attrs[privacytypes.AttributeKeySelfViewDisclosureDigest],
-				RecipientHash:            item.ExpectedRecipientHash,
-				AmountHash:               item.ExpectedAmountHash,
-				Denom:                    item.Denom,
-				BatchItemIndex:           itemIndex,
-				BatchItemIndexKnown:      true,
-				NullifierSpent:           spent[i],
-				NullifierStatusKnown:     known[i] || spent[i],
-				TxSucceeded:              report.TxSucceeded && hasEvent,
-				TxFailed:                 hasFailedTxEvidence,
-				TxKnown:                  report.TxKnown && (hasEvent || hasFailedTxEvidence),
+				TxHash:               tx.TxHash,
+				NullifierSpent:       spent,
+				NullifierStatusKnown: known || spent,
+				TxSucceeded:          report.TxSucceeded && hasEvent,
+				TxFailed:             hasFailedTxEvidence,
+				TxKnown:              report.TxKnown && (hasEvent || hasFailedTxEvidence),
+			}
+			if !receiptSpent {
+				evidence.OutputCommitment = attrs[privacytypes.AttributeKeyCommitment1]
+				evidence.DisclosureDigest = attrs[privacytypes.AttributeKeyAuditDisclosureDigest]
+				evidence.UserDisclosureDigest = attrs[privacytypes.AttributeKeyUserDisclosureDigest]
+				evidence.AuditDisclosureDigest = attrs[privacytypes.AttributeKeyAuditDisclosureDigest]
+				evidence.SelfViewDisclosureDigest = attrs[privacytypes.AttributeKeySelfViewDisclosureDigest]
+				evidence.RecipientHash = item.ExpectedRecipientHash
+				evidence.AmountHash = item.ExpectedAmountHash
+				evidence.Denom = item.Denom
+				evidence.BatchItemIndex = itemIndex
+				if operation.BatchItemIndexKnown {
+					evidence.BatchItemIndex = operation.BatchItemIndex
+				}
+				evidence.BatchItemIndexKnown = true
 			}
 			report.Evidence = append(report.Evidence, ScannedOperationEvidence{
 				ReservationID: reservation.ReservationID,
@@ -242,35 +264,75 @@ func (s EvidenceScanner) ScanTransferBatch(ctx context.Context, plan PayrollPlan
 	return report, nil
 }
 
-func transferEventAttributesForItem(fallbackIndex int, events []ChainEvent, usedEvents map[int]struct{}, eventsHaveNullifiers bool, matchers []func(string) bool) (map[string]string, bool) {
-	if eventsHaveNullifiers {
-		for eventIndex, event := range events {
-			if _, used := usedEvents[eventIndex]; used {
-				continue
-			}
-			attrs := eventAttributes(event)
-			if eventMatchesItemNullifiers(matchers, attrs) {
-				usedEvents[eventIndex] = struct{}{}
-				return attrs, true
-			}
+func transferEventAttributesForItem(events []map[string]string, usedEvents map[int]struct{}, matchers []func(string) bool) map[string]string {
+	for eventIndex, attrs := range events {
+		if _, used := usedEvents[eventIndex]; used {
+			continue
 		}
-		return nil, false
+		if eventMatchesItemNullifiers(matchers, attrs) {
+			usedEvents[eventIndex] = struct{}{}
+			return attrs
+		}
 	}
-	if fallbackIndex >= len(events) {
-		return nil, false
-	}
-	usedEvents[fallbackIndex] = struct{}{}
-	return eventAttributes(events[fallbackIndex]), true
+	return nil
 }
 
-func transferEventsHaveNullifierEvidence(events []ChainEvent) bool {
-	for _, event := range events {
-		attrs := eventAttributes(event)
-		if normalizeEvidenceHex(attrs[privacytypes.AttributeKeyNullifier1]) != "" || normalizeEvidenceHex(attrs[privacytypes.AttributeKeyNullifier2]) != "" {
-			return true
+type legacyTransferMatch struct {
+	operation *privacyreservation.PayrollOperation
+	attrs     map[string]string
+}
+
+func (s EvidenceScanner) matchLegacyTransferEvents(ctx context.Context, plan PayrollPlan, txHash string, events []map[string]string, reservations map[string]privacyreservation.NoteReservation) (map[int]legacyTransferMatch, error) {
+	hash := normalizedTxIdentity(txHash)
+	matches := make(map[int]legacyTransferMatch, len(events))
+	matchedOperations := make(map[string]bool, len(events))
+	lastKnownIndex := -1
+	for itemIndex, item := range plan.Items {
+		if len(item.InputNotes) == 0 {
+			continue
+		}
+		operation, err := s.Store.GetOperation(ctx, item.OperationID)
+		if err != nil {
+			return nil, err
+		}
+		if !storedTxHashMatches(hash, operation.TxHash, operation.TxBytesHash) {
+			continue
+		}
+		// Only the operations in this transaction contribute to its event positions.
+		if len(matches) == len(events) || matchedOperations[operation.OperationID] {
+			return nil, nil
+		}
+		if operation.BatchItemIndexKnown {
+			if operation.BatchItemIndex <= lastKnownIndex {
+				return nil, nil
+			}
+			lastKnownIndex = operation.BatchItemIndex
+		}
+		attrs := events[len(matches)]
+		expected := privacyreservation.NormalizeOutputCommitment(operation.ExpectedOutputCommitment)
+		if expected != "" && expected != privacyreservation.NormalizeOutputCommitment(attrs[privacytypes.AttributeKeyCommitment1]) {
+			return nil, nil
+		}
+		matches[itemIndex] = legacyTransferMatch{operation: operation, attrs: attrs}
+		matchedOperations[operation.OperationID] = true
+	}
+	if len(matches) != len(events) {
+		return nil, nil
+	}
+	for _, reservation := range reservations {
+		// A receipt with missing operations or inconsistent stored identities cannot be mapped by position.
+		if normalizedTxIdentity(reservation.TxHash) == "" && normalizedTxIdentity(reservation.TxBytesHash) == "" {
+			continue
+		}
+		if matchedOperations[reservation.OperationID] != storedTxHashMatches(hash, reservation.TxHash, reservation.TxBytesHash) {
+			return nil, nil
 		}
 	}
-	return false
+	return matches, nil
+}
+
+func storedTxHashMatches(hash, txHash, txBytesHash string) bool {
+	return hash != "" && (hash == normalizedTxIdentity(txHash) || hash == normalizedTxIdentity(txBytesHash))
 }
 
 func eventMatchesItemNullifiers(matchers []func(string) bool, attrs map[string]string) bool {
@@ -418,13 +480,17 @@ func shieldedTransferEvents(tx TxObservation) ([]ChainEvent, error) {
 	}
 	used := make(map[uint64]bool)
 	for _, event := range tx.Events {
+		if event.Type != privacytypes.EventTypeShieldedTransfer {
+			continue
+		}
 		attrs := eventAttributes(event)
-		legacy := attrs[privacytypes.AttributeKeyCommitment1] != "" || attrs[privacytypes.AttributeKeyNullifier1] != ""
+		legacy := attrs[privacytypes.AttributeKeyCommitment1] != "" || attrs[privacytypes.AttributeKeyNullifier1] != "" ||
+			attrs[privacytypes.AttributeKeyNullifier2] != ""
 		if legacy && attrs["execution_id"] == "" {
 			out = append(out, event)
 			continue
 		}
-		if event.Type != privacytypes.EventTypeShieldedTransfer || tx.Code != 0 {
+		if tx.Code != 0 {
 			continue
 		}
 		// V2 events locate the signed message that carries payment evidence.

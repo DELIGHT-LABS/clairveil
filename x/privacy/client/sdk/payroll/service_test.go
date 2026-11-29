@@ -68,7 +68,7 @@ func TestServiceCreatePlanCanonicalizesStringInputs(t *testing.T) {
 	input.Items[0].RecipientAddress = " " + testRecipientAddress("1") + " "
 	input.Items[0].Denom = " "
 	input.Items[0].Amount = big.NewInt(70)
-	input.Items[0].ExpectedOutputCommitment = " commitment-a "
+	input.Items[0].ExpectedOutputCommitment = " " + strings.Repeat("CD", 32) + " "
 	input.Items[0].ExpectedDisclosureDigest = " " + strings.Repeat("AB", 32) + " "
 	notes := []TreasuryNote{
 		testTreasuryNote("large", "uclair", 100, false, ""),
@@ -87,7 +87,7 @@ func TestServiceCreatePlanCanonicalizesStringInputs(t *testing.T) {
 	require.Equal(t, "uclair", plan.Items[0].Denom)
 	require.Equal(t, HashRecipient(testRecipientAddress("1")), plan.Items[0].ExpectedRecipientHash)
 	require.Equal(t, HashAmount("uclair", big.NewInt(70)), plan.Items[0].ExpectedAmountHash)
-	require.Equal(t, "commitment-a", plan.Items[0].ExpectedOutputCommitment)
+	require.Equal(t, strings.Repeat("cd", 32), plan.Items[0].ExpectedOutputCommitment)
 	require.Equal(t, strings.Repeat("ab", 32), plan.Items[0].ExpectedDisclosureDigest)
 	require.Equal(t, operationID("company-a", "batch-a", "payroll-a", "item-1", 0), plan.Items[0].OperationID)
 
@@ -98,7 +98,7 @@ func TestServiceCreatePlanCanonicalizesStringInputs(t *testing.T) {
 	require.Equal(t, "uclair", operation.ExpectedDenom)
 	require.Equal(t, HashRecipient(testRecipientAddress("1")), operation.ExpectedRecipientHash)
 	require.Equal(t, HashAmount("uclair", big.NewInt(70)), operation.ExpectedAmountHash)
-	require.Equal(t, "commitment-a", operation.ExpectedOutputCommitment)
+	require.Equal(t, strings.Repeat("cd", 32), operation.ExpectedOutputCommitment)
 	require.Equal(t, strings.Repeat("ab", 32), operation.ExpectedDisclosureDigest)
 }
 

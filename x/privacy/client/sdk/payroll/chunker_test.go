@@ -6,6 +6,7 @@ import (
 	"encoding/hex"
 	"errors"
 	"math/big"
+	"path/filepath"
 	"testing"
 	"time"
 
@@ -439,16 +440,22 @@ func TestBatchBroadcastWorkerClearsPartialTakeoverLeaseOnLaterAcquireFailure(t *
 
 func TestBatchBroadcastWorkerRecordsUnknownAttemptOnBroadcastErrorWithMetadata(t *testing.T) {
 	ctx := context.Background()
-	store := privacyreservation.NewMemoryStore()
+	store, err := privacyreservation.OpenDurableFileStore(filepath.Join(t.TempDir(), "state.json"))
+	require.NoError(t, err)
 	reservationService := privacyreservation.Service{Store: store, Now: testNow}
 	chunk := prepareTestMessageChunk(t, ctx, reservationService)
 
+	broadcastCtx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	broadcastErr := errors.New("rpc timeout")
+	broadcaster := metadataErrorBroadcaster{err: broadcastErr}
 	worker := BatchBroadcastWorker{
-		Reservation: reservationService,
-		Broadcaster: metadataErrorBroadcaster{err: errors.New("rpc timeout")},
+		Reservation:      reservationService,
+		Broadcaster:      cancelingMessageBroadcaster{MessageBroadcaster: broadcaster, cancel: cancel},
+		NullifierChecker: broadcaster,
 	}
-	_, err := worker.SubmitChunk(ctx, chunk)
-	require.ErrorContains(t, err, "rpc timeout")
+	_, err = worker.SubmitChunk(broadcastCtx, chunk)
+	require.ErrorIs(t, err, broadcastErr)
 
 	for _, result := range chunk.Results {
 		operation, err := store.GetOperation(ctx, result.Item.OperationID)
@@ -625,6 +632,17 @@ func (b *delayedBroadcaster) BroadcastMessages(ctx context.Context, _ ...sdk.Msg
 
 func (b *delayedBroadcaster) CheckNullifiersUsed(_ context.Context, nullifierHexes []string) (map[string]bool, error) {
 	return allNullifiersUnspent(nullifierHexes), nil
+}
+
+type cancelingMessageBroadcaster struct {
+	MessageBroadcaster
+	cancel context.CancelFunc
+}
+
+func (b cancelingMessageBroadcaster) BroadcastMessages(ctx context.Context, msgs ...sdk.Msg) (*BroadcastResult, error) {
+	result, err := b.MessageBroadcaster.BroadcastMessages(ctx, msgs...)
+	b.cancel()
+	return result, err
 }
 
 type metadataErrorBroadcaster struct {

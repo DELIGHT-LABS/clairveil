@@ -80,7 +80,7 @@ func normalizePayrollItemInput(item PayrollItemInput, defaultDisclosure PayrollD
 	item.Denom = strings.TrimSpace(item.Denom)
 	item.DisclosurePolicy = effectiveDisclosurePolicy(defaultDisclosure, item.DisclosurePolicy, item.DisclosurePolicySet)
 	item.DisclosurePolicySet = true
-	item.ExpectedOutputCommitment = strings.TrimSpace(item.ExpectedOutputCommitment)
+	item.ExpectedOutputCommitment = privacyreservation.NormalizeOutputCommitment(item.ExpectedOutputCommitment)
 	item.ExpectedDisclosureDigest = privacyreservation.NormalizeAuditDigest(item.ExpectedDisclosureDigest)
 	return item
 }

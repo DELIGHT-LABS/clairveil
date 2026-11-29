@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"math/big"
+	"path/filepath"
 	"sync"
 	"testing"
 	"time"
@@ -19,7 +20,8 @@ import (
 
 func TestProofAndBroadcastWorkersAdvanceReservationLifecycle(t *testing.T) {
 	ctx := context.Background()
-	store := privacyreservation.NewMemoryStore()
+	store, err := privacyreservation.OpenDurableFileStore(filepath.Join(t.TempDir(), "state.json"))
+	require.NoError(t, err)
 	reservationService := privacyreservation.Service{Store: store, Now: testNow}
 	planner := Service{Reservation: reservationService, Now: testNow}
 
@@ -64,11 +66,15 @@ func TestProofAndBroadcastWorkersAdvanceReservationLifecycle(t *testing.T) {
 	require.Equal(t, "commitment-a", operation.ExpectedOutputCommitment)
 	require.Equal(t, "audit-digest-a", operation.ExpectedDisclosureDigest)
 
+	broadcastCtx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	broadcaster := fakeBroadcaster{}
 	broadcastWorker := BroadcastWorker{
-		Reservation: reservationService,
-		Broadcaster: fakeBroadcaster{},
+		Reservation:      reservationService,
+		Broadcaster:      cancelingMessageBroadcaster{MessageBroadcaster: broadcaster, cancel: cancel},
+		NullifierChecker: broadcaster,
 	}
-	broadcastResult, err := broadcastWorker.SubmitProofResult(ctx, *proofResult)
+	broadcastResult, err := broadcastWorker.SubmitProofResult(broadcastCtx, *proofResult)
 	require.NoError(t, err)
 	require.Equal(t, "TXHASH", broadcastResult.TxHash)
 

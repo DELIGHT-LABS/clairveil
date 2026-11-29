@@ -86,6 +86,8 @@ The repository supplies the `MsgBatchTransfer` protocol and keeper, Go batch bui
 
 On plan confirmation, select only `Available` notes and atomically create one operation with its 1..16 reservations. Enforce an active unique key on `(owner_key_id, nullifier_lookup_key)`. Selection/reservation must share one database transaction or an equivalent single-writer critical section; every later transition uses compare-and-set (CAS), never read-then-write.
 
+For `Service.Reconcile`, store wrappers must forward the caller’s context. A custom store must call `reservation.CheckReconcileWrite` with the current reservation and operation inside the same transaction or lock that writes the settlement, and abort the write on error.
+
 Active reservation states are `Reserved`, `Proving`, `ProofReady`, `Submitted`, `Unknown`, and `ManualReview`; exclude them from ordinary send, split, merge, and payroll planning. Follow the transition rules in the reservation fixture. Do not release `Submitted`, `Unknown`, or `ManualReview` to `Available` only because a TTL expired, and do not take invalid `Proving -> Released`, `ProofReady -> Released`, or direct active-to-available shortcuts.
 
 Worker mutations require a current non-expired lease token. Store `lease_owner`, `lease_token`, `lease_until`, and `last_heartbeat_at`; acquire, heartbeat, clear, and CAS-transition the lease in one atomic store operation. Continue heartbeats while proof generation or broadcast is still running after caller cancellation. Lease expiry permits safe recovery, never makes a note spendable.

@@ -55,23 +55,5 @@ func (w BroadcastWorker) SubmitProofResult(ctx context.Context, result ProofResu
 	broadcast, err := broadcastWithSubmissionLeaseHeartbeat(ctx, w.Reservation, refs, w.LeaseTTL, func(broadcastCtx context.Context) (*BroadcastResult, error) {
 		return w.Broadcaster.BroadcastMessages(broadcastCtx, result.Message)
 	})
-	if err != nil {
-		if broadcast != nil {
-			err = errors.Join(err, markProofResultsBroadcastUnknown(ctx, w.Reservation, refs, operationIDs, broadcast, err))
-		}
-		return broadcast, err
-	}
-	if broadcast == nil {
-		return nil, fmt.Errorf("message broadcaster returned nil result")
-	}
-	if broadcast.Code != 0 {
-		txErr := broadcastCodeError(broadcast)
-		return broadcast, errors.Join(txErr, markProofResultsBroadcastUnknown(ctx, w.Reservation, refs, operationIDs, broadcast, txErr))
-	}
-
-	if err := markProofResultsSubmitted(ctx, w.Reservation, refs, operationIDs, broadcast); err != nil {
-		return broadcast, err
-	}
-
-	return broadcast, nil
+	return broadcast, recordProofBroadcast(ctx, w.Reservation, refs, operationIDs, w.LeaseTTL, broadcast, err)
 }

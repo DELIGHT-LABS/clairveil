@@ -1,6 +1,9 @@
 package types
 
-import "fmt"
+import (
+	"bytes"
+	"fmt"
+)
 
 type privacyScanEventPosition struct {
 	height   int64
@@ -71,4 +74,24 @@ func ValidatePrivacyScanEventCompletion(after *PrivacyScanCursorV1, priorCount u
 		return count, nil
 	}
 	return 0, nil
+}
+
+// ValidatePrivacyScanOutputIdentity binds a typed output to its page summary.
+func ValidatePrivacyScanOutputIdentity(s *PrivacyScanSummaryV2, o *PrivacyScanOutputV2) error {
+	if s == nil || o == nil {
+		return fmt.Errorf("typed output and its page summary are required")
+	}
+	if o.OutputIndex >= s.OutputCount || o.EventType != s.EventType || o.Height != s.Height || o.GlobalSequence != s.GlobalSequence {
+		return fmt.Errorf("cursor/event identity mismatch")
+	}
+	if !bytes.Equal(o.TxHash, s.TxHash) || !bytes.Equal(o.EffectId, s.EffectId) {
+		return fmt.Errorf("tx/effect identity mismatch")
+	}
+	if o.CircuitSetId != s.CircuitSetId || o.PayloadVersion != s.PayloadVersion || o.ScanSchemaVersion != s.ScanSchemaVersion {
+		return fmt.Errorf("version identity mismatch")
+	}
+	if o.AuditKeyId != s.AuditKeyId || o.AuditKeyEpoch != s.AuditKeyEpoch || !bytes.Equal(o.AuditTargetPubkey, s.AuditTargetPubkey) {
+		return fmt.Errorf("audit identity mismatch")
+	}
+	return nil
 }

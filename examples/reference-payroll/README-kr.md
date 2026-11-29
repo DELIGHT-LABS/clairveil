@@ -92,6 +92,8 @@ Repository는 `MsgBatchTransfer` protocol/keeper, Go batch builder, bounded prov
 
 Plan confirmation 시 `Available` note만 선택하고 operation 하나와 1..16개 reservation을 atomic하게 생성한다. `(owner_key_id, nullifier_lookup_key)`에 active unique key를 강제한다. Selection/reservation은 database transaction 하나 또는 동등한 single-writer critical section에서 수행하고, 이후 transition은 read-then-write가 아닌 compare-and-set(CAS)을 사용한다.
 
+`Service.Reconcile`을 감싸는 저장소는 호출자의 context를 그대로 전달해야 한다. 사용자 정의 저장소는 정산을 기록하는 트랜잭션이나 잠금 안에서 현재 예약과 operation으로 `reservation.CheckReconcileWrite`를 호출하고, 오류가 발생하면 쓰기를 중단해야 한다.
+
 Active reservation state는 `Reserved`, `Proving`, `ProofReady`, `Submitted`, `Unknown`, `ManualReview`이며 normal send, split, merge, payroll planning에서 제외한다. Reservation fixture의 transition을 따른다. `Submitted`, `Unknown`, `ManualReview`를 TTL 만료만으로 `Available`로 release하지 않으며, `Proving -> Released`, `ProofReady -> Released`, direct active-to-available shortcut도 허용하지 않는다.
 
 Worker 변경에는 current non-expired lease token이 필요하다. `lease_owner`, `lease_token`, `lease_until`, `last_heartbeat_at`를 저장하고 lease acquire/heartbeat/clear와 CAS transition을 atomic store operation 하나에서 수행한다. Caller cancellation 뒤에도 proof generation 또는 broadcast가 실행 중이면 heartbeat한다. Lease expiry는 안전한 recovery만 허용하고 note를 spendable로 만들지 않는다.

@@ -257,6 +257,8 @@ func (s *DurableFileStore) CompareAndSetReservationStatusWithOperation(ctx conte
 	if err := s.refreshLocked(ctx); err != nil {
 		return nil, nil, err
 	}
+	// The memory CAS checks the reconciliation snapshot against this view.
+	// Persistence verifies this same view again under the on-disk lock.
 	before := s.snapshotLocked()
 	updatedReservation, updatedOperation, err := s.memory.CompareAndSetReservationStatusWithOperation(ctx, reservationID, from, to, operation, now)
 	if err != nil {

@@ -15,8 +15,14 @@ import (
 )
 
 func TestLiveDaemonRunsInjectedProofBroadcastAndScan(t *testing.T) {
+	t.Run("unlimited", func(t *testing.T) { testLiveDaemonProofBroadcastAndScan(t, 0) })
+	t.Run("limited", func(t *testing.T) { testLiveDaemonProofBroadcastAndScan(t, 3) })
+}
+
+func testLiveDaemonProofBroadcastAndScan(t *testing.T, maxOperations int) {
+	t.Helper()
 	ctx := context.Background()
-	store := privacyreservation.NewMemoryStore()
+	store := &listCountingLiveStore{MemoryStore: privacyreservation.NewMemoryStore()}
 	reservationService := privacyreservation.Service{Store: store, Now: testNow}
 	planner := Service{Reservation: reservationService, Now: testNow}
 
@@ -31,11 +37,12 @@ func TestLiveDaemonRunsInjectedProofBroadcastAndScan(t *testing.T) {
 	require.NoError(t, err)
 
 	report, err := (LiveDaemon{
-		Reservation: reservationService,
-		Executor:    testLiveExecutor{item: confirmed.Items[0]},
-		LeaseOwner:  "live-worker-a",
-		LeaseTTL:    time.Minute,
-		Now:         testNow,
+		Reservation:   reservationService,
+		Executor:      testLiveExecutor{item: confirmed.Items[0]},
+		MaxOperations: maxOperations,
+		LeaseOwner:    "live-worker-a",
+		LeaseTTL:      time.Minute,
+		Now:           testNow,
 	}).RunOnce(ctx)
 	require.NoError(t, err)
 	require.Equal(t, "live", report.Mode)
@@ -43,6 +50,7 @@ func TestLiveDaemonRunsInjectedProofBroadcastAndScan(t *testing.T) {
 	require.Equal(t, 1, report.Submitted)
 	require.Equal(t, 2, report.Reconciled)
 	require.Equal(t, 0, report.RequiresReview)
+	require.Equal(t, 7, store.listReads)
 
 	operation, err := store.GetOperation(ctx, confirmed.Items[0].OperationID)
 	require.NoError(t, err)
@@ -124,7 +132,7 @@ func TestLiveDaemonDoesNotReuseAnotherWorkersProofReadyLease(t *testing.T) {
 	report, err := (LiveDaemon{
 		Reservation: reservationService,
 		Executor:    testLiveExecutor{item: confirmed.Items[0]},
-		LeaseOwner:  "worker-b",
+		LeaseOwner:  "worker-a",
 		LeaseTTL:    time.Minute,
 		Now:         testNow,
 	}).RunOnce(ctx)
@@ -424,55 +432,254 @@ func markPayrollNotesProvingForDaemonTest(t *testing.T, ctx context.Context, ser
 }
 
 func TestLiveDaemonPersistsBroadcastIdentityWhenContextIsCanceled(t *testing.T) {
-	ctx, cancel := context.WithCancel(context.Background())
-	defer cancel()
-	store, err := privacyreservation.OpenDurableFileStore(filepath.Join(t.TempDir(), "state.json"))
-	require.NoError(t, err)
-	reservationService := privacyreservation.Service{Store: store, Now: testNow}
-	planner := Service{Reservation: reservationService, Now: testNow}
-	plan, err := planner.CreatePlan(ctx, testPayrollInput(), []TreasuryNote{
-		testTreasuryNote("large", "uclair", 100, false, ""),
-		testTreasuryNote("zero", "uclair", 0, false, ""),
+	lostResponse := errors.New("lost broadcast response")
+	for _, tc := range []struct {
+		name             string
+		code             uint32
+		broadcastErr     error
+		wantOperation    privacyreservation.OperationStatus
+		wantReservation  privacyreservation.ReservationStatus
+		cancelAfterProof bool
+		noIdentity       bool
+	}{
+		{"accepted", 0, nil, privacyreservation.OperationStatusSubmitted, privacyreservation.StatusSubmitted, false, false},
+		{"rejected", 17, nil, privacyreservation.OperationStatusUnknown, privacyreservation.StatusUnknown, false, false},
+		{"uncertain", 0, lostResponse, privacyreservation.OperationStatusUnknown, privacyreservation.StatusUnknown, false, false},
+		{"before dispatch", 0, nil, privacyreservation.OperationStatusProofReady, privacyreservation.StatusProofReady, true, false},
+		{"uncertain without identity", 0, lostResponse, privacyreservation.OperationStatusProofReady, privacyreservation.StatusProofReady, false, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx := context.Background()
+			broadcastCtx, cancel := context.WithCancel(ctx)
+			defer cancel()
+			path := filepath.Join(t.TempDir(), "state.json")
+			store, err := privacyreservation.OpenDurableFileStore(path)
+			require.NoError(t, err)
+			service := privacyreservation.Service{Store: store, Now: testNow}
+			item := reserveLiveDaemonTestItem(t, ctx, service, "one")
+			executor := &canceledLiveBroadcast{
+				testLiveExecutor: testLiveExecutor{item: item},
+				cancel:           cancel,
+				code:             tc.code,
+				err:              tc.broadcastErr,
+				noIdentity:       tc.noIdentity,
+			}
+			daemon := LiveDaemon{Reservation: service, Executor: executor, LeaseTTL: time.Minute}
+			if tc.cancelAfterProof {
+				daemon.Reservation.Store = &cancelAfterProofReadyStore{DurableFileStore: store, cancel: cancel}
+			}
+			_, err = daemon.RunOnce(broadcastCtx)
+			if tc.broadcastErr != nil {
+				require.ErrorIs(t, err, tc.broadcastErr)
+			} else {
+				require.ErrorIs(t, err, context.Canceled)
+			}
+
+			reopened, err := privacyreservation.OpenDurableFileStore(path)
+			require.NoError(t, err)
+			operation, err := reopened.GetOperation(ctx, item.OperationID)
+			require.NoError(t, err)
+			require.Equal(t, tc.wantOperation, operation.Status)
+			restartAt := testNow().Add(2 * time.Minute)
+			if tc.wantOperation == privacyreservation.OperationStatusProofReady {
+				require.Empty(t, operation.TxHash)
+				restartAt = testNow().Add(time.Second)
+			} else {
+				require.Equal(t, "TXHASH", operation.TxHash)
+			}
+			for _, note := range item.InputNotes {
+				reservation, err := reopened.GetReservation(ctx, note.ReservationID)
+				require.NoError(t, err)
+				require.Equal(t, tc.wantReservation, reservation.Status)
+				if tc.wantReservation == privacyreservation.StatusProofReady {
+					require.Empty(t, reservation.TxHash)
+					if tc.cancelAfterProof {
+						require.Empty(t, reservation.LeaseToken)
+					} else {
+						require.NotEmpty(t, reservation.LeaseToken)
+					}
+					continue
+				}
+				require.Equal(t, "TXHASH", reservation.TxHash)
+				require.Equal(t, "tx-bytes", reservation.TxBytesHash)
+				require.Equal(t, "sign-doc", reservation.SignDocHash)
+				require.EqualValues(t, 42, reservation.AccountSequence)
+				require.Equal(t, 1, reservation.BroadcastAttemptCount)
+			}
+
+			if tc.cancelAfterProof {
+				require.Zero(t, executor.calls)
+			}
+			daemon.Reservation = privacyreservation.Service{Store: reopened, Now: func() time.Time { return restartAt }}
+			report, err := daemon.RunOnce(ctx)
+			require.NoError(t, err)
+			require.Equal(t, 1, executor.calls)
+			if tc.noIdentity {
+				require.Equal(t, 1, report.Skipped)
+				require.Zero(t, report.Submitted)
+			} else {
+				require.Equal(t, len(item.InputNotes), report.Reconciled)
+			}
+		})
+	}
+}
+
+type cancelAfterProofReadyStore struct {
+	*privacyreservation.DurableFileStore
+	cancel context.CancelFunc
+}
+
+func (s *cancelAfterProofReadyStore) MarkReservationsProofReady(ctx context.Context, refs []privacyreservation.SubmittedReservationRef, update privacyreservation.ProofReadyOperationUpdate, now time.Time) ([]privacyreservation.NoteReservation, *privacyreservation.PayrollOperation, error) {
+	reservations, operation, err := s.DurableFileStore.MarkReservationsProofReady(ctx, refs, update, now)
+	if err == nil {
+		s.cancel()
+	}
+	return reservations, operation, err
+}
+
+func TestLiveDaemonOperationLimitAllowsProgress(t *testing.T) {
+	for _, tc := range []struct {
+		name          string
+		firstStatus   privacyreservation.ReservationStatus
+		externalProof bool
+	}{
+		{"external proof in earlier stage", privacyreservation.StatusReserved, true},
+		{"waiting for receipt in same stage", privacyreservation.StatusSubmitted, false},
+		{"older submitted operation before newer runnable proof", privacyreservation.StatusReserved, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx := context.Background()
+			store := &listCountingLiveStore{MemoryStore: privacyreservation.NewMemoryStore()}
+			now := testNow()
+			service := privacyreservation.Service{Store: store, Now: func() time.Time { return now }}
+			if tc.firstStatus == privacyreservation.StatusReserved && !tc.externalProof {
+				now = now.Add(time.Minute)
+			}
+			first := reserveLiveDaemonTestItem(t, ctx, service, "a")
+			if tc.firstStatus == privacyreservation.StatusSubmitted {
+				submitLiveDaemonTestItem(t, ctx, service, first)
+			}
+			now = testNow()
+			second := reserveLiveDaemonTestItem(t, ctx, service, "b")
+			submitLiveDaemonTestItem(t, ctx, service, second)
+			now = now.Add(2 * time.Minute)
+
+			daemon := LiveDaemon{Reservation: service, MaxOperations: 1, Executor: waitingLiveExecutor{
+				testLiveExecutor: testLiveExecutor{item: second},
+				externalProof:    tc.externalProof,
+			}}
+			report, err := daemon.RunOnce(ctx)
+			require.NoError(t, err)
+			require.Zero(t, report.ProofReady)
+			wantListReads := 5
+			if tc.externalProof {
+				wantListReads++ // The Reserved group checks for mixed reservations.
+			}
+			require.Equal(t, wantListReads, store.listReads)
+			operation, err := store.GetOperation(ctx, second.OperationID)
+			require.NoError(t, err)
+			require.Equal(t, privacyreservation.OperationStatusSucceeded, operation.Status)
+			reservation, err := store.GetReservation(ctx, first.InputNotes[0].ReservationID)
+			require.NoError(t, err)
+			require.Equal(t, tc.firstStatus, reservation.Status)
+
+			report, err = daemon.RunOnce(ctx)
+			require.NoError(t, err)
+			wantListReads += 5
+			if tc.firstStatus == privacyreservation.StatusReserved {
+				wantListReads++
+			}
+			require.Equal(t, wantListReads, store.listReads)
+			require.Len(t, report.Items, 1)
+			require.Zero(t, report.Submitted)
+			if tc.firstStatus == privacyreservation.StatusReserved && !tc.externalProof {
+				require.Equal(t, 1, report.ProofReady)
+				report, err = daemon.RunOnce(ctx)
+				require.NoError(t, err)
+				require.Equal(t, 1, report.Submitted)
+			} else {
+				require.Zero(t, report.ProofReady)
+				require.Equal(t, tc.firstStatus, report.Items[0].ReservationStatus)
+			}
+		})
+	}
+}
+
+type listCountingLiveStore struct {
+	*privacyreservation.MemoryStore
+	listReads int
+}
+
+func (s *listCountingLiveStore) ListReservations(ctx context.Context, filter privacyreservation.ReservationFilter) ([]privacyreservation.NoteReservation, error) {
+	s.listReads++
+	return s.MemoryStore.ListReservations(ctx, filter)
+}
+
+func reserveLiveDaemonTestItem(t *testing.T, ctx context.Context, service privacyreservation.Service, id string) PayrollPlanItem {
+	t.Helper()
+	planner := Service{Reservation: service, Now: service.Now}
+	input := testPayrollInput()
+	input.Items[0].ItemID = id
+	plan, err := planner.CreatePlan(ctx, input, []TreasuryNote{
+		testTreasuryNote("large-"+id, "uclair", 100, false, ""),
+		testTreasuryNote("zero-"+id, "uclair", 0, false, ""),
 	})
 	require.NoError(t, err)
+	plan.Items[0].OperationID = id
 	confirmed, err := planner.ConfirmPlan(ctx, *plan)
 	require.NoError(t, err)
+	return confirmed.Items[0]
+}
 
-	broadcastErr := errors.New("lost broadcast response")
-	_, err = (LiveDaemon{
-		Reservation: reservationService,
-		Executor: canceledLiveBroadcast{
-			testLiveExecutor: testLiveExecutor{item: confirmed.Items[0]},
-			cancel:           cancel,
-			err:              broadcastErr,
-		},
-		Now: testNow,
-	}).RunOnce(ctx)
-	require.ErrorIs(t, err, broadcastErr)
-
-	operation, err := store.GetOperation(context.Background(), confirmed.Items[0].OperationID)
+func submitLiveDaemonTestItem(t *testing.T, ctx context.Context, service privacyreservation.Service, item PayrollPlanItem) {
+	t.Helper()
+	refs := markPayrollNotesProvingForDaemonTest(t, ctx, service, item.InputNotes, "fixture", time.Minute)
+	executor := testLiveExecutor{item: item}
+	proof, _, err := executor.BuildProofReady(ctx, LiveOperationGroup{})
 	require.NoError(t, err)
-	require.Equal(t, privacyreservation.OperationStatusUnknown, operation.Status)
-	require.Equal(t, "SIGNED_TX", operation.TxHash)
-	for _, note := range confirmed.Items[0].InputNotes {
-		reservation, err := store.GetReservation(context.Background(), note.ReservationID)
-		require.NoError(t, err)
-		require.Equal(t, privacyreservation.StatusUnknown, reservation.Status)
-		require.Equal(t, "SIGNED_TX", reservation.TxHash)
-		require.Equal(t, "tx-bytes", reservation.TxBytesHash)
-		require.Equal(t, "sign-doc", reservation.SignDocHash)
-		require.EqualValues(t, 42, reservation.AccountSequence)
-		require.Equal(t, 1, reservation.BroadcastAttemptCount)
+	proof.OperationID = item.OperationID
+	_, _, err = service.MarkProofReadyBatch(ctx, refs, proof)
+	require.NoError(t, err)
+	broadcast, _, err := executor.BroadcastProofReady(ctx, LiveOperationGroup{})
+	require.NoError(t, err)
+	require.NoError(t, markProofResultsSubmitted(ctx, service, refs, []string{item.OperationID}, broadcast))
+}
+
+type waitingLiveExecutor struct {
+	testLiveExecutor
+	externalProof bool
+}
+
+func (e waitingLiveExecutor) BuildProofReady(ctx context.Context, group LiveOperationGroup) (privacyreservation.ProofReadyOperationUpdate, string, error) {
+	if e.externalProof {
+		return privacyreservation.ProofReadyOperationUpdate{}, "external proof", ErrLiveDaemonSkip
 	}
+	return e.testLiveExecutor.BuildProofReady(ctx, group)
+}
+
+func (e waitingLiveExecutor) ScanSubmitted(ctx context.Context, group LiveOperationGroup) (map[string]privacyreservation.OperationEvidence, string, error) {
+	if group.Operation.OperationID == e.item.OperationID {
+		return e.testLiveExecutor.ScanSubmitted(ctx, group)
+	}
+	return map[string]privacyreservation.OperationEvidence{
+		group.Reservations[0].ReservationID: {NullifierStatusKnown: true},
+	}, "awaiting receipt", nil
 }
 
 type canceledLiveBroadcast struct {
 	testLiveExecutor
-	cancel context.CancelFunc
-	err    error
+	cancel     context.CancelFunc
+	code       uint32
+	err        error
+	calls      int
+	noIdentity bool
 }
 
-func (e canceledLiveBroadcast) BroadcastProofReady(context.Context, LiveOperationGroup) (*BroadcastResult, string, error) {
+func (e *canceledLiveBroadcast) BroadcastProofReady(context.Context, LiveOperationGroup) (*BroadcastResult, string, error) {
+	e.calls++
 	e.cancel()
-	return &BroadcastResult{TxHash: "SIGNED_TX", TxBytesHash: "tx-bytes", SignDocHash: "sign-doc", AccountSequence: 42}, "", e.err
+	if e.noIdentity {
+		return nil, "", e.err
+	}
+	return &BroadcastResult{TxHash: "TXHASH", TxBytesHash: "tx-bytes", SignDocHash: "sign-doc", AccountSequence: 42, Code: e.code}, "", e.err
 }

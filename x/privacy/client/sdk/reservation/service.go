@@ -137,6 +137,7 @@ func normalizeReserveInput(input ReserveInput, now time.Time) (NoteReservation, 
 		if operation.CreatedAt.IsZero() {
 			operation.CreatedAt = now
 		}
+		operation.ExpectedOutputCommitment = NormalizeOutputCommitment(operation.ExpectedOutputCommitment)
 		operation.UpdatedAt = now
 		normalizedOperation = &operation
 	}

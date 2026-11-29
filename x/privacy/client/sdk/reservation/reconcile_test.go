@@ -4,9 +4,10 @@ import (
 	"context"
 	"errors"
 	"strings"
-	"sync"
 	"testing"
 	"time"
+
+	"github.com/stretchr/testify/require"
 )
 
 func TestServiceReconcileRequiresOperationEvidenceForSuccess(t *testing.T) {
@@ -123,6 +124,16 @@ func TestServiceReconcileRequiresAuditDigestForOperationSuccess(t *testing.T) {
 		t.Fatal(err)
 	}
 	submitReservationForReconcile(t, ctx, svc, "r1")
+
+	for _, evidence := range []OperationEvidence{
+		{TxHash: "TXHASH", TxKnown: true},
+		{TxHash: "txhash", TxKnown: true, BatchItemIndexKnown: true, OutputCommitment: "commitment-a"},
+	} {
+		pending, err := svc.Reconcile(ctx, "r1", evidence)
+		if err != nil || pending.RequiresReview || pending.ReservationStatus != StatusSubmitted || pending.OperationStatus != OperationStatusSubmitted {
+			t.Fatalf("known transaction without an outcome must stay pending: %+v, %v", pending, err)
+		}
+	}
 
 	evidence := OperationEvidence{
 		NullifierSpent:       true,
@@ -634,7 +645,7 @@ func TestServiceReconcileKeepsReviewForFailedReservationWithSucceededOperation(t
 	if !repeated.RequiresReview {
 		t.Fatalf("expected repeated manual-review reservation reconcile to keep review")
 	}
-	if repeated.Reason != "reservation requires manual review" {
+	if repeated.Reason != conflictingPaymentEvidenceReason {
 		t.Fatalf("unexpected repeated reconcile reason %q", repeated.Reason)
 	}
 }
@@ -773,6 +784,13 @@ func TestServiceReconcileRequiresBatchItemIndexEvidence(t *testing.T) {
 	}
 	if result.RequiresReview || result.OperationStatus != OperationStatusSubmitted || result.ReservationStatus != StatusSubmitted {
 		t.Fatalf("partial evidence must keep the payment pending: %+v", result)
+	}
+	wrongItem := OperationEvidence{
+		TxHash: "txhash", TxKnown: true, BatchItemIndexKnown: true, BatchItemIndex: 1,
+		OutputCommitment: "other-commitment",
+	}
+	if _, err := svc.Reconcile(ctx, "r1", wrongItem); !errors.Is(err, ErrManualReviewRequired) {
+		t.Fatalf("expected unrelated batch item evidence to be rejected, got %v", err)
 	}
 	evidence.BatchItemIndexKnown = true
 	result, err = svc.Reconcile(ctx, "r1", evidence)
@@ -951,59 +969,109 @@ func TestServiceReconcilePersistsUnknownOperationStatus(t *testing.T) {
 	}
 }
 
-func TestServiceReconcileRejectsStaleSpentReservationUpdate(t *testing.T) {
-	ctx := context.Background()
-	store := NewMemoryStore()
-	setupSvc := Service{Store: store, Now: fixedNow}
+func TestServiceReconcileRetriesOnlyNewScopedState(t *testing.T) {
+	for _, tc := range []struct {
+		name       string
+		states     []ReservationStatus
+		changePins func(*NoteReservation, *PayrollOperation)
+		cancel     bool
+		settles    bool
+	}{
+		{name: "unchanged-status", states: []ReservationStatus{StatusSubmitted}},
+		{name: "previously-seen-status", states: []ReservationStatus{StatusUnknown, StatusSubmitted}},
+		{name: "replanned-input", states: []ReservationStatus{StatusReplanRequired}},
+		{name: "replanned-operation", states: []ReservationStatus{StatusSubmitted}, changePins: func(_ *NoteReservation, op *PayrollOperation) {
+			op.Status = OperationStatusReplanRequired
+		}},
+		{name: "changed-transaction", states: []ReservationStatus{StatusUnknown}, changePins: func(_ *NoteReservation, op *PayrollOperation) {
+			op.TxHash = "another-tx"
+		}},
+		{name: "changed-batch-item", states: []ReservationStatus{StatusUnknown}, changePins: func(_ *NoteReservation, op *PayrollOperation) {
+			op.BatchItemIndex++
+		}},
+		{name: "changed-payment-pin", states: []ReservationStatus{StatusUnknown}, changePins: func(_ *NoteReservation, op *PayrollOperation) {
+			op.ExpectedOutputCommitment = "another-commitment"
+		}},
+		{name: "new-lease", states: []ReservationStatus{StatusUnknown}, changePins: func(note *NoteReservation, _ *PayrollOperation) {
+			note.LeaseOwner, note.LeaseToken, note.LeaseUntil = "another-worker", "another-lease", fixedNow().Add(time.Minute)
+		}},
+		{name: "canceled", states: []ReservationStatus{StatusUnknown}, cancel: true},
+		{name: "same-pins-manual-review", states: []ReservationStatus{StatusManualReview}, settles: true},
+		{name: "new-operation-status", states: []ReservationStatus{StatusSubmitted}, settles: true, changePins: func(_ *NoteReservation, op *PayrollOperation) {
+			op.Status = OperationStatusUnknown
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx, cancel := context.WithCancel(context.Background())
+			defer cancel()
+			store := NewMemoryStore()
+			svc := Service{Store: store, Now: fixedNow}
+			evidence := OperationEvidence{
+				TxHash: "txhash", NullifierSpent: true, BatchItemIndexKnown: true,
+				OutputCommitment: "commitment-a", DisclosureDigest: strings.Repeat("ab", 32),
+				RecipientHash: "recipient-a", AmountHash: "amount-a", Denom: "uclair",
+			}
+			_, err := svc.Reserve(ctx, ReserveInput{
+				Reservation: testReservation("r1", "note-a", "op-a"),
+				Operation: &PayrollOperation{
+					OperationID:              "op-a",
+					ExpectedOutputCommitment: evidence.OutputCommitment,
+					ExpectedDisclosureDigest: evidence.DisclosureDigest,
+					ExpectedRecipientHash:    evidence.RecipientHash,
+					ExpectedAmountHash:       evidence.AmountHash,
+					ExpectedDenom:            evidence.Denom,
+					BatchItemIndexKnown:      true,
+				},
+			})
+			require.NoError(t, err)
+			submitReservationForReconcile(t, ctx, svc, "r1")
+			attempts := 0
+			svc.Store = reconcileCASHookStore{Store: store, beforeCAS: func() error {
+				attempts++
+				if tc.settles && attempts == len(tc.states)+1 {
+					return nil
+				}
+				require.LessOrEqual(t, attempts, len(tc.states), "unexpected retry")
+				note, err := store.GetReservation(ctx, "r1")
+				require.NoError(t, err)
+				operation, err := store.GetOperation(ctx, "op-a")
+				require.NoError(t, err)
+				note.Status = tc.states[attempts-1]
+				note.UpdatedAt = fixedNow().Add(time.Duration(attempts) * time.Second)
+				if tc.changePins != nil {
+					tc.changePins(note, operation)
+					_, err = store.UpdateOperation(ctx, *operation)
+					require.NoError(t, err)
+				}
+				_, err = store.UpdateReservation(ctx, *note)
+				require.NoError(t, err)
+				if tc.cancel {
+					cancel()
+				}
+				return ErrCompareAndSetFailed
+			}}
+			result, err := svc.Reconcile(ctx, "r1", evidence)
+			if tc.settles {
+				require.NoError(t, err)
+				require.Equal(t, len(tc.states)+1, attempts)
+				require.Equal(t, StatusConfirmedSpent, result.ReservationStatus)
+				require.Equal(t, OperationStatusSucceeded, result.OperationStatus)
+				return
+			}
 
-	_, err := setupSvc.Reserve(ctx, ReserveInput{
-		Reservation: testReservation("r1", "note-a", "op-a"),
-		Operation: &PayrollOperation{
-			OperationID:              "op-a",
-			ExpectedOutputCommitment: "commitment-a",
-			ExpectedDisclosureDigest: "digest-a",
-			ExpectedRecipientHash:    "recipient-a",
-			ExpectedAmountHash:       "amount-a",
-			ExpectedDenom:            "uclair",
-			BatchItemIndex:           0,
-			BatchItemIndexKnown:      true,
-			Status:                   OperationStatusPlanned,
-		},
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	submitReservationForReconcile(t, ctx, setupSvc, "r1")
-
-	racingStore := &reservationRacingStore{Store: store, reservationID: "r1", status: StatusManualReview}
-	svc := Service{Store: racingStore, Now: fixedNow}
-	_, err = svc.Reconcile(ctx, "r1", OperationEvidence{
-		NullifierSpent:      true,
-		TxHash:              "txhash",
-		OutputCommitment:    "commitment-a",
-		DisclosureDigest:    "digest-a",
-		RecipientHash:       "recipient-a",
-		AmountHash:          "amount-a",
-		Denom:               "uclair",
-		BatchItemIndex:      0,
-		BatchItemIndexKnown: true,
-	})
-	if !errors.Is(err, ErrCompareAndSetFailed) {
-		t.Fatalf("expected stale reconcile CAS failure, got %v", err)
-	}
-	reservation, err := store.GetReservation(ctx, "r1")
-	if err != nil {
-		t.Fatal(err)
-	}
-	if reservation.Status != StatusManualReview {
-		t.Fatalf("expected concurrent status to remain ManualReview, got %s", reservation.Status)
-	}
-	operation, err := store.GetOperation(ctx, "op-a")
-	if err != nil {
-		t.Fatal(err)
-	}
-	if operation.Status == OperationStatusSucceeded {
-		t.Fatalf("stale reconcile should not mark operation succeeded")
+			require.ErrorIs(t, err, ErrCompareAndSetFailed)
+			if tc.cancel {
+				require.ErrorIs(t, err, context.Canceled)
+			}
+			require.Equal(t, len(tc.states), attempts)
+			note, err := store.GetReservation(context.Background(), "r1")
+			require.NoError(t, err)
+			require.Equal(t, tc.states[len(tc.states)-1], note.Status)
+			operation, err := store.GetOperation(context.Background(), "op-a")
+			require.NoError(t, err)
+			require.NotEqual(t, OperationStatusSucceeded, operation.Status)
+			require.False(t, operation.PaymentEvidenceConflict)
+		})
 	}
 }
 
@@ -1098,27 +1166,4 @@ type reconcileUpdateFailingStore struct {
 
 func (s reconcileUpdateFailingStore) CompareAndSetReservationStatusWithOperation(context.Context, string, ReservationStatus, ReservationStatus, *PayrollOperation, time.Time) (*NoteReservation, *PayrollOperation, error) {
 	return nil, nil, s.err
-}
-
-type reservationRacingStore struct {
-	Store
-	reservationID string
-	status        ReservationStatus
-	once          sync.Once
-}
-
-func (s *reservationRacingStore) GetReservation(ctx context.Context, reservationID string) (*NoteReservation, error) {
-	reservation, err := s.Store.GetReservation(ctx, reservationID)
-	if err != nil {
-		return nil, err
-	}
-	if reservationID == s.reservationID {
-		s.once.Do(func() {
-			stale := *reservation
-			stale.Status = s.status
-			stale.UpdatedAt = fixedNow()
-			_, _ = s.Store.UpdateReservation(ctx, stale)
-		})
-	}
-	return reservation, nil
 }

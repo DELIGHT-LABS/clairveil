@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
@@ -780,6 +781,11 @@ func readPlanInput(path string) (*privacypayroll.PayrollPlan, error) {
 	if err := json.Unmarshal(bz, &plan); err != nil {
 		return nil, err
 	}
+	for i := range plan.Items {
+		if strings.TrimSpace(plan.Items[i].Denom) == "" {
+			plan.Items[i].Denom = strings.TrimSpace(plan.Denom)
+		}
+	}
 	return &plan, nil
 }
 
@@ -791,18 +797,48 @@ func readReconcileEvidence(path string) ([]reconcileEvidenceItemFile, error) {
 	if err != nil {
 		return nil, err
 	}
-	var payload reconcileEvidenceFile
-	if err := json.Unmarshal(bz, &payload); err == nil && payload.Evidence != nil {
-		return payload.Evidence, nil
-	}
+	bz = bytes.TrimSpace(bz)
 	var items []reconcileEvidenceItemFile
-	if err := json.Unmarshal(bz, &items); err != nil {
-		return nil, err
+	if len(bz) > 0 && bz[0] == '{' {
+		var report reconcileEvidenceFile
+		if err := json.Unmarshal(bz, &report); err != nil {
+			return nil, err
+		}
+		items = report.Evidence
+	} else if err := json.Unmarshal(bz, &items); err != nil {
+		return nil, fmt.Errorf("invalid reconcile evidence: %w", err)
 	}
 	if items == nil {
 		return nil, fmt.Errorf("reconcile evidence must contain an array")
 	}
 	return items, nil
+}
+
+// UnmarshalJSON accepts both flat CLI rows and the SDK's nested scan rows.
+func (item *reconcileEvidenceItemFile) UnmarshalJSON(data []byte) error {
+	type flatRow reconcileEvidenceItemFile
+	var row struct {
+		flatRow
+		Evidence json.RawMessage `json:"evidence"`
+	}
+	if err := json.Unmarshal(data, &row); err != nil {
+		return err
+	}
+	if row.Evidence == nil {
+		*item = reconcileEvidenceItemFile(row.flatRow)
+		return nil
+	}
+	var nested privacypayroll.ScannedOperationEvidence
+	decoder := json.NewDecoder(bytes.NewReader(data))
+	decoder.DisallowUnknownFields()
+	if err := decoder.Decode(&nested); err != nil {
+		return fmt.Errorf("invalid SDK scan row: %w", err)
+	}
+	if bytes.Equal(row.Evidence, []byte("null")) {
+		return fmt.Errorf("SDK scan row requires evidence")
+	}
+	*item = reconcileEvidenceItemFromSDK(nested.ReservationID, nested.Evidence)
+	return nil
 }
 
 func readTxObservation(path string) (privacypayroll.TxObservation, error) {
@@ -868,6 +904,9 @@ func reconcileEvidenceItemFromSDK(reservationID string, evidence privacyreservat
 
 func reconcileEvidenceItems(ctx context.Context, store *privacyreservation.DurableFileStore, evidence []reconcileEvidenceItemFile) (*reconcileReport, error) {
 	for _, item := range evidence {
+		if strings.TrimSpace(item.ReservationID) == "" {
+			return nil, fmt.Errorf("reconcile evidence requires a reservation_id")
+		}
 		if err := item.toSDK().Validate(); err != nil {
 			return nil, fmt.Errorf("evidence for %s: %w", item.ReservationID, err)
 		}
@@ -1102,7 +1141,7 @@ func planItemMatchesOperation(item privacypayroll.PayrollPlanItem, planDenom str
 		auditDigest = strings.TrimSpace(item.ExpectedDisclosureDigest)
 	}
 	for _, pair := range [][2]string{
-		{item.ExpectedOutputCommitment, operation.ExpectedOutputCommitment},
+		{privacyreservation.NormalizeOutputCommitment(item.ExpectedOutputCommitment), privacyreservation.NormalizeOutputCommitment(operation.ExpectedOutputCommitment)},
 		{privacyreservation.NormalizeAuditDigest(auditDigest), operation.ExpectedAuditDigest()},
 		{item.DisclosurePolicy.ExpectedUserDisclosureDigest, operation.ExpectedUserDisclosureDigest},
 		{item.DisclosurePolicy.ExpectedSelfViewDisclosureDigest, operation.ExpectedSelfViewDisclosureDigest},
@@ -1413,7 +1452,7 @@ func settleTransferBatchItem(ctx context.Context, service privacyreservation.Ser
 			return nil, err
 		}
 		switch reservation.Status {
-		case privacyreservation.StatusConfirmedSpent:
+		case privacyreservation.StatusConfirmedSpent, privacyreservation.StatusFailed:
 			refs = append(refs, privacyreservation.SubmittedReservationRef{ReservationID: reservationID})
 		case privacyreservation.StatusReserved:
 			lease, err := service.AcquireLeaseForStatus(ctx, reservationID, leaseOwner, privacyreservation.StatusReserved, leaseTTL)
@@ -1445,7 +1484,7 @@ func settleTransferBatchItem(ctx context.Context, service privacyreservation.Ser
 		case privacyreservation.StatusSubmitted, privacyreservation.StatusUnknown, privacyreservation.StatusManualReview:
 			refs = append(refs, privacyreservation.SubmittedReservationRef{ReservationID: reservationID})
 		default:
-			return nil, fmt.Errorf("reservation %s has status %s; settle-transfer-batch can only resume Reserved, Proving, ProofReady, Submitted, Unknown, ManualReview, or ConfirmedSpent", reservationID, reservation.Status)
+			return nil, fmt.Errorf("reservation %s has status %s; settle-transfer-batch can only resume Reserved, Proving, ProofReady, Submitted, Unknown, ManualReview, ConfirmedSpent, or Failed", reservationID, reservation.Status)
 		}
 	}
 	if len(refs) == 0 {

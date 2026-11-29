@@ -2,8 +2,8 @@ package reservation
 
 import (
 	"context"
-	"crypto/sha256"
 	"encoding/hex"
+	"errors"
 	"fmt"
 	"strings"
 )
@@ -58,20 +58,127 @@ func (s Service) Reconcile(ctx context.Context, reservationID string, evidence O
 	if err := evidence.Validate(); err != nil {
 		return nil, err
 	}
-	reservation, err := s.Store.GetReservation(ctx, reservationID)
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	reservation, operation, err := s.readReconcileState(ctx, reservationID)
 	if err != nil {
 		return nil, err
 	}
-	var operation *PayrollOperation
-	if reservation.OperationID != "" {
-		operation, err = s.Store.GetOperation(ctx, reservation.OperationID)
-		if err != nil {
+
+	var seen map[reconcileProgress]bool
+	for {
+		if err := ctx.Err(); err != nil {
 			return nil, err
 		}
+		result, err := s.reconcile(withReconcileWrite(ctx, reservation, operation), reservation, operation, evidence)
+		if !errors.Is(err, ErrCompareAndSetFailed) ||
+			!(evidence.TxKnown || evidence.TxFailed || evidence.TxSucceeded || evidence.NullifierSpent) ||
+			!txEvidenceMatchesOperation(operation, evidence) || (!evidence.TxFailed && !batchItemEvidenceMatches(operation, evidence)) {
+			return result, err
+		}
+		if canceled := ctx.Err(); canceled != nil {
+			return nil, errors.Join(err, canceled)
+		}
+
+		current, currentOperation, readErr := s.readReconcileState(ctx, reservationID)
+		if readErr == nil {
+			readErr = ctx.Err()
+		}
+		if readErr != nil {
+			return nil, errors.Join(err, readErr)
+		}
+		if currentOperation == nil || !canReconcileReceipt(current.Status, currentOperation.Status) ||
+			!sameReconcileInput(reservation, current) || !sameReconcilePins(operation, currentOperation) {
+			return result, err
+		}
+
+		// Retry only when a concurrent writer changes what reconciliation can
+		// decide. Timestamps and lease heartbeats cannot make a retry progress.
+		if seen == nil {
+			seen = map[reconcileProgress]bool{paymentProgress(reservation, operation): true}
+		}
+		next := paymentProgress(current, currentOperation)
+		if seen[next] {
+			return result, err
+		}
+		seen[next] = true
+		reservation, operation = current, currentOperation
 	}
+}
+
+type reconcileProgress struct {
+	reservation ReservationStatus
+	operation   OperationStatus
+	conflict    bool
+}
+
+func paymentProgress(reservation *NoteReservation, operation *PayrollOperation) reconcileProgress {
+	return reconcileProgress{reservation.Status, operation.Status, operation.PaymentEvidenceConflict}
+}
+
+func canReconcileReceipt(reservation ReservationStatus, operation OperationStatus) bool {
+	// A settled or submitted input can adjudicate either transaction outcome.
+	// Preparing a proof or replanning starts work outside this receipt's scope.
+	if !IsTerminalReservationStatus(reservation) &&
+		!(CanTransitionReservation(reservation, StatusConfirmedSpent) && CanTransitionReservation(reservation, StatusFailed)) {
+		return false
+	}
+	switch operation {
+	case OperationStatusSubmitted, OperationStatusUnknown, OperationStatusManualReview:
+		return true
+	default:
+		return IsTerminalOperationStatus(operation)
+	}
+}
+
+func sameReconcileInput(before, after *NoteReservation) bool {
+	return before.ReservationID == after.ReservationID && before.OperationID == after.OperationID && before.NoteID == after.NoteID &&
+		before.ActiveKey() == after.ActiveKey() && before.NullifierLookupKeyID == after.NullifierLookupKeyID &&
+		before.NullifierLookupKeyIsRaw == after.NullifierLookupKeyIsRaw &&
+		before.TxHash == after.TxHash && before.TxBytesHash == after.TxBytesHash && before.SignDocHash == after.SignDocHash &&
+		before.AccountSequence == after.AccountSequence && before.BroadcastAttemptCount == after.BroadcastAttemptCount &&
+		before.LeaseOwner == after.LeaseOwner && before.LeaseToken == after.LeaseToken
+}
+
+func sameReconcilePins(before, after *PayrollOperation) bool {
+	return before.OperationID == after.OperationID && before.CompanyID == after.CompanyID &&
+		before.PayrollID == after.PayrollID && before.BatchID == after.BatchID &&
+		before.ChunkID == after.ChunkID && before.ItemID == after.ItemID &&
+		samePaymentEvidenceScope(*before, *after) &&
+		NormalizeOutputCommitment(before.ExpectedOutputCommitment) == NormalizeOutputCommitment(after.ExpectedOutputCommitment) &&
+		NormalizeAuditDigest(before.ExpectedDisclosureDigest) == NormalizeAuditDigest(after.ExpectedDisclosureDigest) &&
+		NormalizeAuditDigest(before.ExpectedAuditDisclosureDigest) == NormalizeAuditDigest(after.ExpectedAuditDisclosureDigest) &&
+		before.ExpectedRecipientHash == after.ExpectedRecipientHash && before.ExpectedAmountHash == after.ExpectedAmountHash &&
+		before.ExpectedDenom == after.ExpectedDenom && before.ExpectedEmployeeIDHash == after.ExpectedEmployeeIDHash &&
+		before.ExpectedUserDisclosureDigest == after.ExpectedUserDisclosureDigest &&
+		before.ExpectedSelfViewDisclosureDigest == after.ExpectedSelfViewDisclosureDigest
+}
+
+func (s Service) readReconcileState(ctx context.Context, reservationID string) (*NoteReservation, *PayrollOperation, error) {
+	reservation, err := s.Store.GetReservation(ctx, reservationID)
+	if err != nil {
+		return nil, nil, err
+	}
+	if reservation.OperationID == "" {
+		return reservation, nil, nil
+	}
+	operation, err := s.Store.GetOperation(ctx, reservation.OperationID)
+	if err != nil {
+		return nil, nil, err
+	}
+	return reservation, operation, nil
+}
+
+func (s Service) reconcile(ctx context.Context, reservation *NoteReservation, operation *PayrollOperation, evidence OperationEvidence) (*ReconcileResult, error) {
 	if operation != nil && operation.PaymentEvidenceConflict {
 		return &ReconcileResult{ReservationStatus: reservation.Status, OperationStatus: operation.Status,
 			RequiresReview: true, Reason: conflictingPaymentEvidenceReason}, nil
+	}
+	knownWithoutOutcome := evidence.TxKnown && !evidence.TxSucceeded && !evidence.TxFailed && !evidence.NullifierSpent
+	if knownWithoutOutcome && txEvidenceMatchesOperation(operation, evidence) &&
+		batchItemEvidenceMatches(operation, evidence) && comparePaymentFields(operation, evidence) == paymentMismatch {
+		return s.recordPaymentEvidenceConflict(ctx, reservation, operation)
 	}
 	// A wallet lookup alone identifies the input, not the transaction that spent it.
 	if operation != nil && firstNonEmpty(operation.TxHash, operation.TxBytesHash, operation.SignDocHash) != "" &&
@@ -85,19 +192,14 @@ func (s Service) Reconcile(ctx context.Context, reservationID string, evidence O
 			RequiresReview: reservation.Status == StatusManualReview || operationStatusRequiresReview(operation.Status), Reason: "awaiting the spending transaction"}, nil
 	}
 	if IsTerminalReservationStatus(reservation.Status) {
-		if operation != nil && !operation.PaymentEvidenceConflict && txEvidenceMatchesOperation(operation, evidence) {
-			// Only a contradiction bound to this payment belongs in its durable record.
-			scoped := !operation.BatchItemIndexKnown || (evidence.BatchItemIndexKnown && operation.BatchItemIndex == evidence.BatchItemIndex)
+		if txEvidenceMatchesOperation(operation, evidence) {
+			scoped := batchItemEvidenceMatches(operation, evidence)
 			disputedSuccess := reservation.Status == StatusConfirmedSpent && operation.Status == OperationStatusSucceeded &&
-				operation.PaymentReviewReason() == "" && (evidence.TxFailed || (scoped && comparePaymentEvidence(operation, evidence) == paymentMismatch))
-			disputedFailure := reservation.Status == StatusFailed && operation.Status == OperationStatusFailed && evidence.TxSucceeded && scoped
+				(evidence.TxFailed || (!knownWithoutOutcome && scoped && operation.PaymentReviewReason() == "" &&
+					comparePaymentEvidence(operation, evidence) == paymentMismatch))
+			disputedFailure := reservation.Status == StatusFailed && evidence.TxSucceeded && scoped
 			if disputedSuccess || disputedFailure {
-				operation.PaymentEvidenceConflict = true
-				_, updated, err := s.Store.CompareAndSetReservationStatusWithOperation(ctx, reservationID, reservation.Status, reservation.Status, operation, s.now())
-				if err != nil {
-					return nil, err
-				}
-				operation = updated
+				return s.recordPaymentEvidenceConflict(ctx, reservation, operation)
 			}
 		}
 		operationStatus := currentOperationStatus(operation)
@@ -122,49 +224,25 @@ func (s Service) Reconcile(ctx context.Context, reservationID string, evidence O
 		if reservation.Status == StatusUnknown {
 			return reconciledResult(StatusUnknown, currentOperationStatus(operation), OperationStatusUnknown, "tx and nullifier state are unknown"), nil
 		}
-		updated, operationStatus, err := s.reconcileReservationOperation(ctx, reservation, operation, StatusUnknown, OperationStatusUnknown)
-		if err != nil {
-			return nil, err
-		}
-		return reconciledResult(updated.Status, operationStatus, OperationStatusUnknown, "tx and nullifier state are unknown"), nil
+		return s.reconcileReservationOperation(ctx, reservation, operation, StatusUnknown, OperationStatusUnknown, "tx and nullifier state are unknown")
 	}
 
 	if evidence.TxFailed && !evidence.NullifierSpent {
 		if !txEvidenceMatchesOperation(operation, evidence) {
-			updated, operationStatus, err := s.reconcileReservationOperation(ctx, reservation, operation, StatusManualReview, OperationStatusManualReview)
-			if err != nil {
-				return nil, err
-			}
-			return &ReconcileResult{
-				ReservationStatus: updated.Status,
-				OperationStatus:   operationStatus,
-				RequiresReview:    true,
-				Reason:            "failed tx evidence does not match operation",
-			}, nil
+			return s.reconcileReservationOperation(ctx, reservation, operation, StatusManualReview, OperationStatusManualReview, "failed tx evidence does not match operation")
 		}
-		reservationStatus, operationStatusTarget := failedTxReconcileTarget(operation)
-		if reservation.Status == reservationStatus {
-			return reconciledResult(reservation.Status, currentOperationStatus(operation), operationStatusTarget, "tx failed and nullifier is unspent"), nil
-		}
-		updated, operationStatus, err := s.reconcileReservationOperation(ctx, reservation, operation, reservationStatus, operationStatusTarget)
-		if err != nil {
-			return nil, err
-		}
-		return reconciledResult(updated.Status, operationStatus, operationStatusTarget, "tx failed and nullifier is unspent"), nil
+		return s.reconcileReservationOperation(ctx, reservation, operation, StatusFailed, OperationStatusFailed, "tx failed and nullifier is unspent")
 	}
 
 	if evidence.TxSucceeded || evidence.NullifierSpent {
 		match := comparePaymentEvidence(operation, evidence)
 		if match == paymentUnverifiable {
-			status := operation.Status
-			if reservation.Status != StatusManualReview {
-				_, status, err = s.reconcileReservationOperation(ctx, reservation, operation, StatusManualReview, OperationStatusManualReview)
-				if err != nil {
-					return nil, err
-				}
+			const reason = "stored operation is missing expected payment evidence"
+			if reservation.Status == StatusManualReview {
+				return &ReconcileResult{ReservationStatus: StatusManualReview, OperationStatus: operation.Status,
+					RequiresReview: true, Reason: reason}, nil
 			}
-			return &ReconcileResult{ReservationStatus: StatusManualReview, OperationStatus: status,
-				RequiresReview: true, Reason: "stored operation is missing expected payment evidence"}, nil
+			return s.reconcileReservationOperation(ctx, reservation, operation, StatusManualReview, OperationStatusManualReview, reason)
 		}
 		if match == paymentIncomplete {
 			return &ReconcileResult{
@@ -174,29 +252,33 @@ func (s Service) Reconcile(ctx context.Context, reservationID string, evidence O
 			}, nil
 		}
 		if match == paymentMismatch {
-			updated, operationStatus, updateErr := s.reconcileReservationOperation(ctx, reservation, operation, StatusConfirmedSpent, OperationStatusConflictSpent)
-			if updateErr != nil {
-				return nil, updateErr
+			// Propose a durable dispute only for evidence bound to this payment.
+			// The store uses the current operation status to resolve concurrent siblings.
+			if txEvidenceMatchesOperation(operation, evidence) && (evidence.TxFailed || batchItemEvidenceMatches(operation, evidence)) {
+				dispute := *operation
+				dispute.PaymentEvidenceConflict = true
+				operation = &dispute
 			}
-			return &ReconcileResult{
-				ReservationStatus: updated.Status,
-				OperationStatus:   operationStatus,
-				RequiresReview:    true,
-				Reason:            "nullifier spent but evidence does not match operation",
-			}, nil
+			return s.reconcileReservationOperation(ctx, reservation, operation, StatusConfirmedSpent, OperationStatusConflictSpent, "nullifier spent but evidence does not match operation")
 		}
 
-		updated, operationStatus, updateErr := s.reconcileReservationOperation(ctx, reservation, operation, StatusConfirmedSpent, OperationStatusSucceeded)
-		if updateErr != nil {
-			return nil, updateErr
+		result, err := s.reconcileReservationOperation(ctx, reservation, operation, StatusConfirmedSpent, OperationStatusSucceeded, "operation evidence matched")
+		if err != nil {
+			return nil, err
 		}
-		result := reconciledResult(updated.Status, operationStatus, OperationStatusSucceeded, "operation evidence matched")
 		if !result.RequiresReview && operation.PayrollID != "" {
 			if reason := operation.PaymentReviewReason(); reason != "" {
 				result.RequiresReview, result.Reason = true, reason
 			}
 		}
 		return result, nil
+	}
+
+	if evidence.TxKnown && txEvidenceMatchesOperation(operation, evidence) &&
+		(!evidence.BatchItemIndexKnown || batchItemEvidenceMatches(operation, evidence)) {
+		return &ReconcileResult{ReservationStatus: reservation.Status, OperationStatus: operation.Status,
+			RequiresReview: reservation.Status == StatusManualReview || operationStatusRequiresReview(operation.Status),
+			Reason:         "awaiting the transaction outcome"}, nil
 	}
 
 	return &ReconcileResult{ReservationStatus: reservation.Status, OperationStatus: OperationStatusUnknown, RequiresReview: true, Reason: "unhandled reconcile evidence"}, ErrManualReviewRequired
@@ -234,13 +316,6 @@ func operationStatusRequiresReview(status OperationStatus) bool {
 	}
 }
 
-func failedTxReconcileTarget(operation *PayrollOperation) (ReservationStatus, OperationStatus) {
-	if operation != nil && operation.Status == OperationStatusSucceeded {
-		return StatusManualReview, OperationStatusManualReview
-	}
-	return StatusFailed, OperationStatusFailed
-}
-
 func terminalReservationReview(reservationStatus ReservationStatus, operation *PayrollOperation, evidence OperationEvidence) (bool, string) {
 	operationStatus := currentOperationStatus(operation)
 	if operation != nil && operation.PaymentEvidenceConflict {
@@ -269,9 +344,15 @@ func terminalReservationReview(reservationStatus ReservationStatus, operation *P
 	return false, "reservation is already terminal"
 }
 
-func (s Service) reconcileReservationOperation(ctx context.Context, reservation *NoteReservation, operation *PayrollOperation, reservationStatus ReservationStatus, operationStatus OperationStatus) (*NoteReservation, OperationStatus, error) {
+func (s Service) recordPaymentEvidenceConflict(ctx context.Context, reservation *NoteReservation, operation *PayrollOperation) (*ReconcileResult, error) {
+	conflict := *operation
+	conflict.PaymentEvidenceConflict = true
+	return s.reconcileReservationOperation(ctx, reservation, &conflict, reservation.Status, operation.Status, conflictingPaymentEvidenceReason)
+}
+
+func (s Service) reconcileReservationOperation(ctx context.Context, reservation *NoteReservation, operation *PayrollOperation, reservationStatus ReservationStatus, operationStatus OperationStatus, reason string) (*ReconcileResult, error) {
 	if RequiresLeaseToken(reservation.Status, reservationStatus) {
-		return nil, "", fmt.Errorf("%w: %s -> %s requires lease token", ErrLeaseMismatch, reservation.Status, reservationStatus)
+		return nil, fmt.Errorf("%w: %s -> %s requires lease token", ErrLeaseMismatch, reservation.Status, reservationStatus)
 	}
 
 	now := s.now()
@@ -282,19 +363,35 @@ func (s Service) reconcileReservationOperation(ctx context.Context, reservation 
 		updated.UpdatedAt = now
 		operationUpdate = &updated
 	}
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
 	updatedReservation, updatedOperation, err := s.Store.CompareAndSetReservationStatusWithOperation(ctx, reservation.ReservationID, reservation.Status, reservationStatus, operationUpdate, now)
 	if err != nil {
-		return nil, "", err
+		return nil, err
 	}
+	storedStatus := operationStatus
 	if updatedOperation != nil {
-		return updatedReservation, updatedOperation.Status, nil
+		storedStatus = updatedOperation.Status
+		if updatedOperation.PaymentEvidenceConflict {
+			return &ReconcileResult{ReservationStatus: updatedReservation.Status, OperationStatus: storedStatus,
+				RequiresReview: true, Reason: conflictingPaymentEvidenceReason}, nil
+		}
 	}
-	return updatedReservation, operationStatus, nil
+	if operationStatusRequiresReview(operationStatus) {
+		return &ReconcileResult{ReservationStatus: updatedReservation.Status, OperationStatus: storedStatus,
+			RequiresReview: true, Reason: reason}, nil
+	}
+	return reconciledResult(updatedReservation.Status, storedStatus, operationStatus, reason), nil
 }
 
 // ValidAuditDigest reports whether value encodes a 32-byte envelope hash.
 func ValidAuditDigest(value string) bool {
-	if len(value) != 2*sha256.Size {
+	return validHex32(value)
+}
+
+func validHex32(value string) bool {
+	if len(value) != 64 {
 		return false
 	}
 	_, err := hex.DecodeString(value)
@@ -303,8 +400,17 @@ func ValidAuditDigest(value string) bool {
 
 // NormalizeAuditDigest canonicalizes hexadecimal hashes while preserving legacy opaque values.
 func NormalizeAuditDigest(value string) string {
+	return normalizeHex32(value)
+}
+
+// NormalizeOutputCommitment canonicalizes a 32-byte hexadecimal commitment and preserves legacy opaque values.
+func NormalizeOutputCommitment(value string) string {
+	return normalizeHex32(value)
+}
+
+func normalizeHex32(value string) string {
 	value = strings.TrimSpace(value)
-	if ValidAuditDigest(value) {
+	if validHex32(value) {
 		return strings.ToLower(value)
 	}
 	return value
@@ -360,18 +466,31 @@ func comparePaymentEvidence(operation *PayrollOperation, evidence OperationEvide
 	if evidence.TxFailed || !txEvidenceMatchesOperation(operation, evidence) {
 		return paymentMismatch
 	}
-	expectedDigest := operation.ExpectedAuditDigest()
-	actualDigest := auditDigest(evidence.AuditDisclosureDigest, evidence.DisclosureDigest)
-	if expectedDigest == "" && firstNonEmpty(operation.ExpectedAuditDisclosureDigest, operation.ExpectedDisclosureDigest) != "" {
+	if operation.ExpectedAuditDigest() == "" && firstNonEmpty(operation.ExpectedAuditDisclosureDigest, operation.ExpectedDisclosureDigest) != "" {
 		return paymentMismatch
 	}
+	match := comparePaymentFields(operation, evidence)
+	if operation.BatchItemIndexKnown {
+		if !evidence.BatchItemIndexKnown {
+			if match == paymentComplete {
+				match = paymentIncomplete
+			}
+		} else if !batchItemEvidenceMatches(operation, evidence) {
+			return paymentMismatch
+		}
+	}
+	return match
+}
+
+// comparePaymentFields allows missing observations and compares any known field against its pin.
+func comparePaymentFields(operation *PayrollOperation, evidence OperationEvidence) paymentMatch {
 	match := paymentComplete
 	for _, field := range []struct {
 		expected, actual string
 		required         bool
 	}{
-		{operation.ExpectedOutputCommitment, evidence.OutputCommitment, true},
-		{expectedDigest, actualDigest, true},
+		{NormalizeOutputCommitment(operation.ExpectedOutputCommitment), NormalizeOutputCommitment(evidence.OutputCommitment), true},
+		{operation.ExpectedAuditDigest(), auditDigest(evidence.AuditDisclosureDigest, evidence.DisclosureDigest), true},
 		{operation.ExpectedRecipientHash, evidence.RecipientHash, true},
 		{operation.ExpectedAmountHash, evidence.AmountHash, true},
 		{operation.ExpectedDenom, evidence.Denom, true},
@@ -392,16 +511,17 @@ func comparePaymentEvidence(operation *PayrollOperation, evidence OperationEvide
 			return paymentMismatch
 		}
 	}
-	if operation.BatchItemIndexKnown {
-		if !evidence.BatchItemIndexKnown {
-			if match == paymentComplete {
-				match = paymentIncomplete
-			}
-		} else if operation.BatchItemIndex != evidence.BatchItemIndex {
-			return paymentMismatch
-		}
-	}
 	return match
+}
+
+func samePaymentEvidenceScope(current, observed PayrollOperation) bool {
+	return current.TxHash == observed.TxHash && current.TxBytesHash == observed.TxBytesHash &&
+		current.SignDocHash == observed.SignDocHash && current.BatchItemIndexKnown == observed.BatchItemIndexKnown &&
+		(!current.BatchItemIndexKnown || current.BatchItemIndex == observed.BatchItemIndex)
+}
+
+func batchItemEvidenceMatches(operation *PayrollOperation, evidence OperationEvidence) bool {
+	return !operation.BatchItemIndexKnown || (evidence.BatchItemIndexKnown && operation.BatchItemIndex == evidence.BatchItemIndex)
 }
 
 func txEvidenceMatchesOperation(operation *PayrollOperation, evidence OperationEvidence) bool {

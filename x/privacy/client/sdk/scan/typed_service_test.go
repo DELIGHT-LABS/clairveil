@@ -47,10 +47,10 @@ func TestTypedScannerRecovers32OutputsAndRetriesTransactionally(t *testing.T) {
 	rootSeed := []byte("typed-batch-32-output-wallet")
 	outputs, used := typedOwnedBatchOutputs(t, rootSeed, 32)
 	first := &privacytypes.QueryPrivacyScanResponse{
-		Outputs: outputs[:17], NextCursor: &privacytypes.PrivacyScanCursorV1{Height: 10, GlobalSequence: 7, OutputIndex: 16}, HasMore: true, ScanSchemaVersion: privacytypes.PrivacyScanSchemaVersionV2,
+		Outputs: outputs[:17], Summaries: []*privacytypes.PrivacyScanSummaryV2{typedSummary(outputs[0], len(outputs))}, NextCursor: &privacytypes.PrivacyScanCursorV1{Height: 10, GlobalSequence: 7, OutputIndex: 16}, HasMore: true, ScanSchemaVersion: privacytypes.PrivacyScanSchemaVersionV2,
 	}
 	second := &privacytypes.QueryPrivacyScanResponse{
-		Outputs: outputs[17:], NextCursor: &privacytypes.PrivacyScanCursorV1{Height: 10, GlobalSequence: 7, OutputIndex: 31}, ScanSchemaVersion: privacytypes.PrivacyScanSchemaVersionV2,
+		Outputs: outputs[17:], Summaries: []*privacytypes.PrivacyScanSummaryV2{typedSummary(outputs[0], len(outputs))}, NextCursor: &privacytypes.PrivacyScanCursorV1{Height: 10, GlobalSequence: 7, OutputIndex: 31}, ScanSchemaVersion: privacytypes.PrivacyScanSchemaVersionV2,
 	}
 	wallet := &LocalWalletData{}
 	checker := &stubBatchNullifierUsageChecker{batchUsed: used}
@@ -82,7 +82,7 @@ func TestTypedScannerFailedResetPreservesExistingWallet(t *testing.T) {
 	rootSeed := []byte("typed-wallet-failed-reset")
 	outputs, used := typedOwnedBatchOutputs(t, rootSeed, 1)
 	first := &privacytypes.QueryPrivacyScanResponse{
-		Outputs: outputs, NextCursor: &privacytypes.PrivacyScanCursorV1{Height: 10, GlobalSequence: 7},
+		Outputs: outputs, Summaries: []*privacytypes.PrivacyScanSummaryV2{typedSummary(outputs[0], len(outputs))}, NextCursor: &privacytypes.PrivacyScanCursorV1{Height: 10, GlobalSequence: 7},
 		HasMore: true, ScanSchemaVersion: privacytypes.PrivacyScanSchemaVersionV2,
 	}
 	for _, force := range []bool{true, false} {
@@ -112,7 +112,7 @@ func TestTypedScannerResumesPartialCursorAtSameHeight(t *testing.T) {
 	outputs, used := typedOwnedBatchOutputs(t, rootSeed, 2)
 	after := &privacytypes.PrivacyScanCursorV1{Height: 10, GlobalSequence: 7}
 	last := &privacytypes.PrivacyScanCursorV1{Height: 10, GlobalSequence: 7, OutputIndex: 1}
-	summaries := []*privacytypes.PrivacyScanSummaryV2{{Height: 10, GlobalSequence: 7, OutputCount: 2, TxHash: outputs[0].TxHash}}
+	summaries := []*privacytypes.PrivacyScanSummaryV2{typedSummary(outputs[0], 2)}
 	page := &privacytypes.QueryPrivacyScanResponse{Outputs: outputs[:1], Summaries: summaries, NextCursor: after,
 		ScanSchemaVersion: privacytypes.PrivacyScanSchemaVersionV2}
 	source := &typedPrivacyScanSource{latest: 10, responses: []*privacytypes.QueryPrivacyScanResponse{page}}
@@ -132,6 +132,13 @@ func TestTypedScannerResumesPartialCursorAtSameHeight(t *testing.T) {
 	source.responses = []*privacytypes.QueryPrivacyScanResponse{page, second}
 	_, err = SyncNotes(t.Context(), source, checker, nil, input)
 	require.ErrorContains(t, err, "previously announced")
+	require.Zero(t, input.Wallet.LastHeight)
+	require.Empty(t, input.Wallet.Notes)
+
+	second.Summaries = summaries
+	source.responses = []*privacytypes.QueryPrivacyScanResponse{page, second}
+	_, err = SyncNotes(t.Context(), source, checker, nil, input)
+	require.ErrorContains(t, err, "tx/effect identity mismatch")
 	require.Zero(t, input.Wallet.LastHeight)
 	require.Empty(t, input.Wallet.Notes)
 
@@ -156,7 +163,7 @@ func TestTypedScannerResumesAnnouncedEventBeforeSavingCursor(t *testing.T) {
 	seed := []byte("typed-wallet-byte-limit")
 	outputs, used := typedOwnedBatchOutputs(t, seed, 1)
 	firstCursor := &privacytypes.PrivacyScanCursorV1{Height: 10, GlobalSequence: 6}
-	announced := &privacytypes.PrivacyScanSummaryV2{Height: 10, GlobalSequence: 7, OutputCount: 1}
+	announced := typedSummary(outputs[0], 1)
 	first := &privacytypes.QueryPrivacyScanResponse{ScanSchemaVersion: privacytypes.PrivacyScanSchemaVersionV2, HasMore: true,
 		NextCursor: firstCursor, Summaries: []*privacytypes.PrivacyScanSummaryV2{{Height: 10, GlobalSequence: 6}, announced}}
 	second := &privacytypes.QueryPrivacyScanResponse{ScanSchemaVersion: privacytypes.PrivacyScanSchemaVersionV2, NextCursor: firstCursor}
@@ -198,7 +205,7 @@ func TestTypedScannerRediscoversIndexedGenesisNotesAndKeepsConfirmedSpends(t *te
 	wallet := &LocalWalletData{LastHeight: 11, LastSequence: 9, Notes: []SecretFoundNote{old}}
 	cursor := &privacytypes.PrivacyScanCursorV1{Height: output.Height, GlobalSequence: output.GlobalSequence}
 	source := &typedPrivacyScanSource{latest: 11, responses: []*privacytypes.QueryPrivacyScanResponse{
-		{Outputs: outputs, Summaries: []*privacytypes.PrivacyScanSummaryV2{{Height: output.Height, GlobalSequence: output.GlobalSequence, OutputCount: 1}},
+		{Outputs: outputs, Summaries: []*privacytypes.PrivacyScanSummaryV2{typedSummary(outputs[0], 1)},
 			NextCursor: cursor, ScanSchemaVersion: privacytypes.PrivacyScanSchemaVersionV2},
 	}}
 	used[found.Nullifier] = true
@@ -234,7 +241,7 @@ func TestTypedScannerPreservesConfirmedSpendsAcrossSameGenesisRescans(t *testing
 	output := outputs[0]
 	cursor := &privacytypes.PrivacyScanCursorV1{Height: output.Height, GlobalSequence: output.GlobalSequence}
 	page := &privacytypes.QueryPrivacyScanResponse{
-		Outputs: outputs, NextCursor: cursor, ScanSchemaVersion: privacytypes.PrivacyScanSchemaVersionV2,
+		Outputs: outputs, Summaries: []*privacytypes.PrivacyScanSummaryV2{typedSummary(outputs[0], len(outputs))}, NextCursor: cursor, ScanSchemaVersion: privacytypes.PrivacyScanSchemaVersionV2,
 	}
 	source := &typedPrivacyScanSource{latest: output.Height, responses: []*privacytypes.QueryPrivacyScanResponse{page}}
 	for nullifier := range used {
@@ -292,9 +299,9 @@ func TestTypedScannerCarriesKnownOutputCountAcrossPages(t *testing.T) {
 	outputs, used := typedOwnedBatchOutputs(t, rootSeed, 2)
 	input := SyncInput{UserAddress: "clair1typed", RootSeed: rootSeed}
 	source := &typedPrivacyScanSource{latest: 10, responses: []*privacytypes.QueryPrivacyScanResponse{
-		{Outputs: outputs[:1], Summaries: []*privacytypes.PrivacyScanSummaryV2{{Height: 10, GlobalSequence: 7, OutputCount: 3}},
+		{Outputs: outputs[:1], Summaries: []*privacytypes.PrivacyScanSummaryV2{typedSummary(outputs[0], 3)},
 			NextCursor: &privacytypes.PrivacyScanCursorV1{Height: 10, GlobalSequence: 7}, HasMore: true, ScanSchemaVersion: privacytypes.PrivacyScanSchemaVersionV2},
-		{Outputs: outputs[1:], NextCursor: &privacytypes.PrivacyScanCursorV1{Height: 10, GlobalSequence: 7, OutputIndex: 1},
+		{Outputs: outputs[1:], Summaries: []*privacytypes.PrivacyScanSummaryV2{typedSummary(outputs[0], 3)}, NextCursor: &privacytypes.PrivacyScanCursorV1{Height: 10, GlobalSequence: 7, OutputIndex: 1},
 			ScanSchemaVersion: privacytypes.PrivacyScanSchemaVersionV2},
 	}}
 	result, err := SyncNotes(context.Background(), source, &stubBatchNullifierUsageChecker{batchUsed: used}, nil, input)
@@ -309,7 +316,7 @@ func TestTypedScannerAllowsCursorPastLastOutputForZeroOutputTail(t *testing.T) {
 		latest: 11,
 		responses: []*privacytypes.QueryPrivacyScanResponse{{
 			Summaries: []*privacytypes.PrivacyScanSummaryV2{
-				{Height: 10, GlobalSequence: 7, OutputCount: 1},
+				typedSummary(outputs[0], 1),
 				{Height: 11, GlobalSequence: 8, OutputCount: 0},
 			},
 			Outputs:           outputs,
@@ -334,7 +341,7 @@ func TestTypedScannerRejectsCursorAdvancePastIncompleteOutputEvent(t *testing.T)
 		latest: 11,
 		responses: []*privacytypes.QueryPrivacyScanResponse{{
 			Summaries: []*privacytypes.PrivacyScanSummaryV2{
-				{Height: 10, GlobalSequence: 7, OutputCount: 2},
+				typedSummary(outputs[0], 2),
 				{Height: 11, GlobalSequence: 8, OutputCount: 0},
 			},
 			Outputs:           outputs,
@@ -356,7 +363,7 @@ func TestTypedScannerFailsClosedAfterOwnedPlaintextCommitmentMismatch(t *testing
 	outputs, used := typedOwnedBatchOutputs(t, rootSeed, 1)
 	outputs[0].Commitment = append([]byte(nil), outputs[0].Commitment...)
 	outputs[0].Commitment[31] ^= 1
-	source := &typedPrivacyScanSource{latest: 10, responses: []*privacytypes.QueryPrivacyScanResponse{{Outputs: outputs, NextCursor: &privacytypes.PrivacyScanCursorV1{Height: 10, GlobalSequence: 7}, ScanSchemaVersion: privacytypes.PrivacyScanSchemaVersionV2}}}
+	source := &typedPrivacyScanSource{latest: 10, responses: []*privacytypes.QueryPrivacyScanResponse{{Outputs: outputs, Summaries: []*privacytypes.PrivacyScanSummaryV2{typedSummary(outputs[0], len(outputs))}, NextCursor: &privacytypes.PrivacyScanCursorV1{Height: 10, GlobalSequence: 7}, ScanSchemaVersion: privacytypes.PrivacyScanSchemaVersionV2}}}
 	_, err := SyncNotes(context.Background(), source, &stubBatchNullifierUsageChecker{batchUsed: used}, nil, SyncInput{UserAddress: "clair1typed", RootSeed: rootSeed, Wallet: &LocalWalletData{}})
 	require.ErrorContains(t, err, "commitment mismatch")
 }
@@ -367,7 +374,7 @@ func TestTypedScannerAllowsLegacy2x2SelfViewOnlyOnRealOutput(t *testing.T) {
 		{Height: 10, GlobalSequence: 7, OutputIndex: 1, EventType: privacytypes.EventTypeShieldedTransfer},
 	}
 	response := &privacytypes.QueryPrivacyScanResponse{
-		Outputs: outputs, NextCursor: &privacytypes.PrivacyScanCursorV1{Height: 10, GlobalSequence: 7, OutputIndex: 1}, ScanSchemaVersion: privacytypes.PrivacyScanSchemaVersionV2,
+		Outputs: outputs, Summaries: []*privacytypes.PrivacyScanSummaryV2{typedSummary(outputs[0], len(outputs))}, NextCursor: &privacytypes.PrivacyScanCursorV1{Height: 10, GlobalSequence: 7, OutputIndex: 1}, ScanSchemaVersion: privacytypes.PrivacyScanSchemaVersionV2,
 	}
 	require.NoError(t, validateTypedScanResponseForSync(response, &privacytypes.PrivacyScanCursorV1{}, make(map[string]bool)))
 }
@@ -388,6 +395,8 @@ func TestTypedScannerBatchSelfViewAcrossPages(t *testing.T) {
 	for _, setID := range []string{privacytypes.ActiveCircuitSetID, privacytypes.AuditFieldCircuitSetID} {
 		t.Run(setID, func(t *testing.T) {
 			first.Outputs[0].CircuitSetId, second.Outputs[0].CircuitSetId = setID, setID
+			first.Summaries = []*privacytypes.PrivacyScanSummaryV2{typedSummary(first.Outputs[0], 2)}
+			second.Summaries = first.Summaries
 			state := make(map[string]bool)
 			require.NoError(t, validateTypedScanResponseForSync(first, &privacytypes.PrivacyScanCursorV1{}, state))
 			err := validateTypedScanResponseForSync(second, first.NextCursor, state)
@@ -397,6 +406,15 @@ func TestTypedScannerBatchSelfViewAcrossPages(t *testing.T) {
 				require.NoError(t, err)
 			}
 		})
+	}
+}
+
+func typedSummary(o *privacytypes.PrivacyScanOutputV2, count int) *privacytypes.PrivacyScanSummaryV2 {
+	return &privacytypes.PrivacyScanSummaryV2{
+		Height: o.Height, GlobalSequence: o.GlobalSequence, OutputCount: uint32(count),
+		EventType: o.EventType, TxHash: o.TxHash, EffectId: o.EffectId,
+		CircuitSetId: o.CircuitSetId, PayloadVersion: o.PayloadVersion, ScanSchemaVersion: o.ScanSchemaVersion,
+		AuditKeyId: o.AuditKeyId, AuditKeyEpoch: o.AuditKeyEpoch, AuditTargetPubkey: o.AuditTargetPubkey,
 	}
 }
 
@@ -450,7 +468,7 @@ func TestTypedScannerSkipsForeignDepositAndRecoversOwnedDeposit(t *testing.T) {
 		output.Ciphertext = nil
 		output.ViewTag = nil
 	}
-	source := &typedPrivacyScanSource{latest: 10, responses: []*privacytypes.QueryPrivacyScanResponse{{Outputs: outputs, NextCursor: &privacytypes.PrivacyScanCursorV1{Height: 10, GlobalSequence: 8, OutputIndex: 0}, ScanSchemaVersion: privacytypes.PrivacyScanSchemaVersionV2}}}
+	source := &typedPrivacyScanSource{latest: 10, responses: []*privacytypes.QueryPrivacyScanResponse{{Outputs: outputs, Summaries: []*privacytypes.PrivacyScanSummaryV2{typedSummary(outputs[0], 1), typedSummary(outputs[1], 1)}, NextCursor: &privacytypes.PrivacyScanCursorV1{Height: 10, GlobalSequence: 8, OutputIndex: 0}, ScanSchemaVersion: privacytypes.PrivacyScanSchemaVersionV2}}}
 	result, err := SyncNotes(context.Background(), source, &stubBatchNullifierUsageChecker{batchUsed: used}, nil, SyncInput{UserAddress: "clair1typed", RootSeed: rootSeed, Wallet: &LocalWalletData{}})
 	require.NoError(t, err)
 	require.Len(t, result.Notes, 1)

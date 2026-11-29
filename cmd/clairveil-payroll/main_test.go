@@ -242,9 +242,11 @@ func TestRunStatusAndReconcileCommandsUseDurableState(t *testing.T) {
 		BatchItemIndexKnown:      true,
 		TxSucceeded:              true,
 	}}}
-	bz, err := json.Marshal(evidence)
-	require.NoError(t, err)
-	require.NoError(t, os.WriteFile(evidencePath, bz, 0o600))
+	first := evidence.Evidence[0]
+	sdkReport := privacypayroll.EvidenceScanReport{Evidence: []privacypayroll.ScannedOperationEvidence{
+		{ReservationID: first.ReservationID, Evidence: first.toSDK()},
+	}}
+	writeJSONForTest(t, evidencePath, sdkReport)
 
 	require.NoError(t, runReconcile([]string{"-state", statePath, "-evidence", evidencePath, "-out", reconcilePath}))
 	reconcileBytes, err := os.ReadFile(reconcilePath)
@@ -267,7 +269,9 @@ func TestRunStatusAndReconcileCommandsUseDurableState(t *testing.T) {
 	}
 	assertExportStatus(privacypayroll.ItemStatusSubmitted)
 
-	// A sibling's conflicting evidence must keep the payment under review.
+	partialState, err := os.ReadFile(statePath)
+	require.NoError(t, err)
+	// A sibling's conflicting evidence must survive a replay of the earlier receipt.
 	second := evidence.Evidence[0]
 	second.ReservationID = confirmed.Items[0].InputNotes[1].ReservationID
 	second.OutputCommitment = "different-commitment"
@@ -277,6 +281,11 @@ func TestRunStatusAndReconcileCommandsUseDurableState(t *testing.T) {
 
 	second.OutputCommitment = evidence.Evidence[0].OutputCommitment
 	writeJSONForTest(t, evidencePath, reconcileEvidenceFile{Evidence: []reconcileEvidenceItemFile{second}})
+	require.NoError(t, runReconcile([]string{"-state", statePath, "-evidence", evidencePath, "-out", reconcilePath}))
+	assertExportStatus(privacypayroll.ItemStatusManualReview)
+
+	// Continue the attribution and migration checks with an undisputed payment.
+	require.NoError(t, os.WriteFile(statePath, partialState, 0o600))
 	require.NoError(t, runReconcile([]string{"-state", statePath, "-evidence", evidencePath, "-out", reconcilePath}))
 	assertExportStatus(privacypayroll.ItemStatusConfirmed)
 
@@ -524,6 +533,11 @@ func testSettleTransferBatchCommandConfirmsDurableState(t *testing.T, keyed bool
 	require.NoError(t, json.Unmarshal(confirmedBytes, &confirmed))
 
 	if keyed {
+		// A persisted plan may inherit the item denomination from its top level.
+		inherited := confirmed
+		inherited.Items = append([]privacypayroll.PayrollPlanItem(nil), confirmed.Items...)
+		inherited.Items[0].Denom = ""
+		writeJSONForTest(t, planPath, inherited)
 		txPath = "../../x/privacy/client/cli/testdata/transfer_batch_v2.json"
 	} else {
 		writeJSONForTest(t, txPath, settlementTxResultForItem("LIVE_TX_HASH", confirmed.Items[0], testRecipientCommitment, testAuditDigest))

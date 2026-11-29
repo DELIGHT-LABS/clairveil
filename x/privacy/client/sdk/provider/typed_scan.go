@@ -310,17 +310,8 @@ func validateAuditSummary(s *privacytypes.PrivacyScanSummaryV2) error {
 }
 
 func validateOutput(s *privacytypes.PrivacyScanSummaryV2, o *privacytypes.PrivacyScanOutputV2) error {
-	if o.OutputIndex >= s.OutputCount || o.EventType != s.EventType || o.Height != s.Height || o.GlobalSequence != s.GlobalSequence {
-		return fmt.Errorf("cursor/event identity mismatch")
-	}
-	if !bytes.Equal(o.TxHash, s.TxHash) || !bytes.Equal(o.EffectId, s.EffectId) {
-		return fmt.Errorf("tx/effect identity mismatch")
-	}
-	if o.CircuitSetId != s.CircuitSetId || o.PayloadVersion != s.PayloadVersion || o.ScanSchemaVersion != s.ScanSchemaVersion {
-		return fmt.Errorf("version identity mismatch")
-	}
-	if o.AuditKeyId != s.AuditKeyId || o.AuditKeyEpoch != s.AuditKeyEpoch || !bytes.Equal(o.AuditTargetPubkey, s.AuditTargetPubkey) {
-		return fmt.Errorf("audit identity mismatch")
+	if err := privacytypes.ValidatePrivacyScanOutputIdentity(s, o); err != nil {
+		return err
 	}
 	if !o.LeafIndexFound {
 		return fmt.Errorf("leaf index is absent")

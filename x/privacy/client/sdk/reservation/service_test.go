@@ -3,6 +3,7 @@ package reservation
 import (
 	"context"
 	"errors"
+	"strings"
 	"testing"
 	"time"
 )
@@ -571,20 +572,18 @@ func TestServiceMarkProofReadyBatchRejectsLinkedOperationWithoutOperationID(t *t
 	}
 }
 
-func TestServiceMarkProofReadyBatchRejectsExpectedEvidenceMismatch(t *testing.T) {
+func TestServiceMarkProofReadyBatchRevalidatesLegacyCommitment(t *testing.T) {
 	ctx := context.Background()
 	store := NewMemoryStore()
 	svc := Service{Store: store, Now: fixedNow}
 
-	_, err := svc.Reserve(ctx, ReserveInput{
-		Reservation: testReservation("r1", "note-a", "op-a"),
-		Operation: &PayrollOperation{
-			OperationID:              "op-a",
-			ExpectedOutputCommitment: "planned-commitment",
-			ExpectedDisclosureDigest: "planned-digest",
-			Status:                   OperationStatusPlanned,
-		},
-	})
+	// Seed a pre-normalization pin through the store.
+	_, err := store.CreateReservationBatch(ctx, []NoteReservation{testReservation("r1", "note-a", "op-a")}, []PayrollOperation{{
+		OperationID:              "op-a",
+		ExpectedOutputCommitment: strings.Repeat("AB", 32),
+		ExpectedDisclosureDigest: "planned-digest",
+		Status:                   OperationStatusPlanned,
+	}})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -596,13 +595,13 @@ func TestServiceMarkProofReadyBatchRejectsExpectedEvidenceMismatch(t *testing.T)
 		t.Fatal(err)
 	}
 
-	_, _, err = svc.MarkProofReadyBatch(ctx, []SubmittedReservationRef{
-		{ReservationID: "r1", LeaseToken: lease.Token},
-	}, ProofReadyOperationUpdate{
+	refs := []SubmittedReservationRef{{ReservationID: "r1", LeaseToken: lease.Token}}
+	update := ProofReadyOperationUpdate{
 		OperationID:              "op-a",
-		ExpectedOutputCommitment: "actual-commitment",
+		ExpectedOutputCommitment: strings.Repeat("cd", 32),
 		ExpectedDisclosureDigest: "planned-digest",
-	})
+	}
+	_, _, err = svc.MarkProofReadyBatch(ctx, refs, update)
 	if !errors.Is(err, ErrInvalidReservation) {
 		t.Fatalf("expected expected evidence mismatch rejection, got %v", err)
 	}
@@ -617,8 +616,17 @@ func TestServiceMarkProofReadyBatchRejectsExpectedEvidenceMismatch(t *testing.T)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if operation.Status != OperationStatusPlanned || operation.ExpectedOutputCommitment != "planned-commitment" || operation.ExpectedDisclosureDigest != "planned-digest" {
+	if operation.Status != OperationStatusPlanned || operation.ExpectedOutputCommitment != strings.Repeat("AB", 32) || operation.ExpectedDisclosureDigest != "planned-digest" {
 		t.Fatalf("expected operation to remain planned with original evidence, got %+v", operation)
+	}
+
+	update.ExpectedOutputCommitment = strings.Repeat("ab", 32)
+	_, operation, err = svc.MarkProofReadyBatch(ctx, refs, update)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if operation.Status != OperationStatusProofReady || operation.ExpectedOutputCommitment != strings.Repeat("ab", 32) {
+		t.Fatalf("expected proof-ready operation with canonical commitment, got %+v", operation)
 	}
 }
 

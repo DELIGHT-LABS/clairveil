@@ -100,47 +100,58 @@ func TestReferenceDaemonRunOnceIsIdleAfterTerminalState(t *testing.T) {
 }
 
 func TestReferenceDaemonRollsBackExpiredProvingReservations(t *testing.T) {
-	ctx := context.Background()
-	store := privacyreservation.NewMemoryStore()
-	reservationService := privacyreservation.Service{Store: store, Now: testNow}
-	svc := Service{
-		Reservation: reservationService,
-		Now:         testNow,
-	}
-	input := testPayrollInput()
-	input.Items[0].Amount = big.NewInt(70)
-	plan, err := svc.CreatePlan(ctx, input, []TreasuryNote{
-		testTreasuryNote("large", "uclair", 100, false, ""),
-		testTreasuryNote("zero", "uclair", 0, false, ""),
-	})
-	require.NoError(t, err)
-	confirmed, err := svc.ConfirmPlan(ctx, *plan)
-	require.NoError(t, err)
-	markPayrollNotesProvingForDaemonTest(t, ctx, reservationService, confirmed.Items[0].InputNotes, "proof-worker-a", time.Minute)
-	futureNow := func() time.Time { return testNow().Add(2 * time.Minute) }
+	for _, tc := range []struct {
+		name          string
+		maxOperations int
+		provingNotes  int
+	}{
+		{"unlimited", 0, 2},
+		{"limited with mixed reservations and a second payment", 1, 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx := context.Background()
+			store := privacyreservation.NewMemoryStore()
+			service := privacyreservation.Service{Store: store, Now: testNow}
+			first := reserveLiveDaemonTestItem(t, ctx, service, "a")
+			markPayrollNotesProvingForDaemonTest(t, ctx, service, first.InputNotes[:tc.provingNotes], "proof-worker-a", time.Minute)
+			futureNow := func() time.Time { return testNow().Add(2 * time.Minute) }
+			daemon := ReferenceDaemon{
+				Reservation:   privacyreservation.Service{Store: store, Now: futureNow},
+				LeaseOwner:    "test-payrolld",
+				LeaseTTL:      time.Minute,
+				MaxOperations: tc.maxOperations,
+				Now:           futureNow,
+			}
+			if tc.maxOperations > 0 {
+				second := reserveLiveDaemonTestItem(t, ctx, service, "b")
+				report, err := daemon.RunOnce(ctx)
+				require.NoError(t, err)
+				require.Equal(t, 1, report.Submitted)
+				operation, err := store.GetOperation(ctx, second.OperationID)
+				require.NoError(t, err)
+				require.Equal(t, privacyreservation.OperationStatusSucceeded, operation.Status)
+			}
 
-	daemon := ReferenceDaemon{
-		Reservation: privacyreservation.Service{Store: store, Now: futureNow},
-		LeaseOwner:  "test-payrolld",
-		LeaseTTL:    time.Minute,
-		Now:         futureNow,
-	}
-	first, err := daemon.RunOnce(ctx)
-	require.NoError(t, err)
-	require.Equal(t, 0, first.ProofReady)
-	require.Equal(t, 0, first.Submitted)
-	require.Equal(t, 1, first.Skipped)
-	for _, note := range confirmed.Items[0].InputNotes {
-		reservation, err := store.GetReservation(ctx, note.ReservationID)
-		require.NoError(t, err)
-		require.Equal(t, privacyreservation.StatusReserved, reservation.Status)
-		require.Empty(t, reservation.LeaseOwner)
-		require.Empty(t, reservation.LeaseToken)
-	}
+			report, err := daemon.RunOnce(ctx)
+			require.NoError(t, err)
+			require.Zero(t, report.ProofReady)
+			require.Zero(t, report.Submitted)
+			require.Len(t, report.Items, 1+tc.maxOperations)
+			require.Equal(t, len(report.Items), report.Skipped)
+			require.Equal(t, "rolled-back", report.Items[len(report.Items)-1].Action)
+			for _, note := range first.InputNotes {
+				reservation, err := store.GetReservation(ctx, note.ReservationID)
+				require.NoError(t, err)
+				require.Equal(t, privacyreservation.StatusReserved, reservation.Status)
+				require.Empty(t, reservation.LeaseOwner)
+				require.Empty(t, reservation.LeaseToken)
+			}
 
-	second, err := daemon.RunOnce(ctx)
-	require.NoError(t, err)
-	require.Equal(t, 1, second.ProofReady)
-	require.Equal(t, 1, second.Submitted)
-	require.Equal(t, 2, second.Reconciled)
+			report, err = daemon.RunOnce(ctx)
+			require.NoError(t, err)
+			require.Equal(t, 1, report.ProofReady)
+			require.Equal(t, 1, report.Submitted)
+			require.Equal(t, 2, report.Reconciled)
+		})
+	}
 }

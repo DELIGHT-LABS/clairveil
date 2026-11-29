@@ -83,10 +83,15 @@ func (d ReferenceDaemon) RunOnce(ctx context.Context) (*ReferenceDaemonRunReport
 				report.Skipped++
 				continue
 			}
+			firstItem := len(report.Items)
 			if err := d.processGroup(ctx, status, group, report); err != nil {
 				return nil, err
 			}
-			processed++
+			// A skipped group records only a skip item. A rollback records
+			// progress even though it also increments the Skipped counter.
+			if len(report.Items) > firstItem && report.Items[firstItem].Action != "skipped" {
+				processed++
+			}
 		}
 	}
 
