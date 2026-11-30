@@ -4,9 +4,23 @@ All notable changes to Clairveil are documented in this file.
 
 [Release versioning rules](CONTRIBUTING.md#release-versioning-rules) are maintained with the repository instructions. Release contents and verification are defined by [the selected-path manifest](scripts/release-pack-paths.txt) and [the required-file manifest](scripts/release-pack-required-files.txt).
 
-## Unreleased
+## v0.7.0 - 2026-11-30
 
-- Replaced Poseidon2 constants with the pinned HorizenLabs BN254 reference under AuditSuite=3 and `privacy-note-v1-u128-audit-field-v2`. Fresh development genesis, new key IDs/PoPs, and regenerated artifacts for all four circuits are required. Earlier suite 2/artifact combinations are rejected; V2 APIs, envelope version/layout, individual circuit IDs, and PI23 schemas remain unchanged. See the [operations procedure](docs/clairveil-operations-guide.md).
+### Suite 3 and downstream compatibility
+
+- Suite 3 uses the pinned HorizenLabs BN254 Poseidon2 constants and the circuit set `privacy-note-v1-u128-audit-field-v2`. The reference node starts a fresh Suite 3 privacy genesis. Distributing a new binary alone cannot migrate an existing Suite 2 privacy state. A downstream chain that continues at an upgrade height must supply its own state transition.
+- Use one matching manifest and new R1CS, proving keys and verifying keys for all four circuits. Validators need the manifest and verifying keys. An existing audit key pair can be retained by deriving the Suite 3 `KeyID` and generating a new proof of possession for the network, epoch and activation height. Regenerate prepared proof jobs and use separate wallet and scan caches for the new privacy state. The V2 API, envelope layout, individual circuit IDs and PI23 schemas are compatible at the interface level. [Operations guide](docs/clairveil-operations-guide.md)
+- Pin `github.com/DELIGHT-LABS/clairveil v0.7.0` and build with Go 1.26.11 or later. Hosts configure the trusted epoch-1 `ExpectedInitialAuditKey` and validate key history and reserve collateral on restore. Older V4 exports with omitted unused reserve rows require an independently trusted reserve checkpoint. The public `app.NewAnteHandler` now checks and deducts fees. Hosts using it should check for duplicate fee decorators. [Cosmos integration guide](docs/clairveil-downstream-cosmos-integration-guide.md)
+
+### Keeper, prover and clients
+
+- Hosts can register audit services before runtime initialization with `NewAuditAppModule`, restore the runtime after DB or snapshot loading, and use `GetMeteredAuditScanPageV2` to charge EVM scan gas before cryptographic work. Scan pagination preserves the cursor at byte limits.
+- The HTTP prover requires `CLAIRVEIL_PRIVACY_PROVER_BEARER_TOKEN` unless bound to a literal loopback IP. A configured token also protects health, readiness and metrics routes. Custom provers bind responses to the locally verified artifact manifest. [Prover HTTP API](docs/clairveil-proverd-http-api.md)
+- Wallets bind scan caches to the chain ID and genesis hash. The CLI honors staged batch expiry and uses `--disclosure-privkey-stdin` for explicit disclosure secrets. Live payroll settlement checks transaction and payment evidence, preserves conflicting receipts for review, and resumes partial settlement. `clairveil-payrolld` requires an explicit `-mode live` or `-mode simulated` and separate ledgers for each. [CLI reference](docs/clairveil-cli-reference.md)
+
+### Release scope
+
+- Clairveil remains `PUBLICATION_READY_EXPERIMENTAL` with development-grade artifacts. Production trusted setup, external cryptographic audit and downstream deployment validation remain separate. The vulnerability policy retains one conditional exception, `GO-2026-5932`, for Cosmos SDK local ASCII key armor. [Security policy](SECURITY.md)
 
 ## v0.6.1 - 2026-09-27
 

@@ -4,9 +4,23 @@ Clairveil의 주요 변경 사항은 이 파일에 기록합니다.
 
 [Release versioning rules](CONTRIBUTING-kr.md#release-versioning-rules)는 repository maintainer instructions에서 관리합니다. Release 내용과 검증 범위는 [selected-path manifest](scripts/release-pack-paths.txt)와 [required-file manifest](scripts/release-pack-required-files.txt)가 정의합니다.
 
-## Unreleased
+## v0.7.0 - 2026-11-30
 
-- AuditSuite=3과 `privacy-note-v1-u128-audit-field-v2`에서 Poseidon2 상수를 고정된 HorizenLabs BN254 reference로 교체했습니다. 새 개발 체인용 fresh genesis, 새 key ID/PoP 및 네 회로 artifact 재생성이 필요합니다. 기존 suite 2/artifact 혼용은 거부하며 V2 API, envelope version/layout, 개별 circuit ID와 PI23 schema는 유지합니다. [운영 절차](docs/clairveil-operations-guide-kr.md)를 참고하세요.
+### Suite 3 및 downstream 호환성
+
+- Suite 3은 HorizenLabs BN254 Poseidon2 상수를 고정하고 회로 집합 `privacy-note-v1-u128-audit-field-v2`를 사용합니다. 레퍼런스 노드는 새 Suite 3 privacy genesis로 시작합니다. 기존 Suite 2 privacy 상태를 유지하는 체인은 바이너리 교체와 함께 업그레이드 높이에 실행할 상태 전이를 직접 구현해야 합니다.
+- 네 회로에 맞는 새 R1CS·proving key·verifying key와 동일한 manifest를 배포합니다. 검증인에게는 manifest와 verifying key가 필요합니다. 기존 감사 키 쌍을 유지하려면 Suite 3 `KeyID`를 파생하고 네트워크·epoch·활성화 높이에 맞는 소유 증명을 새로 생성합니다. 준비한 증명 작업은 다시 생성하고 새 privacy 상태의 지갑·스캔 캐시를 분리합니다. V2 API, envelope 배치, 개별 회로 ID와 PI23 스키마의 인터페이스는 호환됩니다. [운영 가이드](docs/clairveil-operations-guide-kr.md)
+- Go 모듈은 `github.com/DELIGHT-LABS/clairveil v0.7.0`으로 고정하고 Go 1.26.11 이상으로 빌드합니다. 호스트는 신뢰한 epoch 1의 `ExpectedInitialAuditKey`를 설정하고 복원 시 키 이력과 준비금 담보를 검증합니다. 미사용 denom의 준비금 행이 생략된 구형 V4 export에는 별도로 신뢰한 준비금 체크포인트가 필요합니다. 공개 `app.NewAnteHandler`가 수수료 검사와 차감을 수행하므로 이 함수를 쓰는 호스트는 수수료의 중복 차감 여부를 확인해야 합니다. [Cosmos 통합 가이드](docs/clairveil-downstream-cosmos-integration-guide-kr.md)
+
+### Keeper, prover 및 클라이언트
+
+- `NewAuditAppModule`로 런타임 초기화 전에 감사 서비스를 등록하고 DB나 스냅샷을 로드한 뒤 런타임을 복원할 수 있습니다. EVM 스캔은 `GetMeteredAuditScanPageV2`로 암호 연산 전 가스를 차감합니다. 스캔 페이지가 바이트 한도에 도달해도 다음 조회에 필요한 커서가 보존됩니다.
+- HTTP prover는 숫자 loopback IP 이외의 주소에 bind할 때 `CLAIRVEIL_PRIVACY_PROVER_BEARER_TOKEN`을 요구합니다. 토큰을 설정하면 health·readiness·metrics 경로에도 적용됩니다. 커스텀 prover는 로컬에서 검증한 아티팩트 manifest에 응답을 결합합니다. [Prover HTTP API](docs/clairveil-proverd-http-api-kr.md)
+- 지갑은 chain ID와 genesis hash로 스캔 캐시를 구분합니다. CLI는 단계별 배치의 만료 설정을 적용하고 공개용 개인키를 직접 입력할 때 `--disclosure-privkey-stdin`을 사용합니다. 실제 급여 정산은 거래와 지급별 증거를 대조하고, 모순된 영수증을 검토 대상으로 보존하며 부분 정산을 이어갑니다. `clairveil-payrolld`는 `-mode live` 또는 `-mode simulated`를 명시하고 모드별 장부를 분리해야 합니다. [CLI 사용법](docs/clairveil-cli-reference-kr.md)
+
+### 릴리스 범위
+
+- 공개 상태는 `PUBLICATION_READY_EXPERIMENTAL`이며 아티팩트는 개발용입니다. 운영용 trusted setup, 외부 암호감사, downstream 배포 검증은 별도 단계입니다. 취약점 정책은 Cosmos SDK의 로컬 ASCII 키 armor에 한해 조건부 예외 `GO-2026-5932` 한 건을 유지합니다. [보안 정책](SECURITY-kr.md)
 
 ## v0.6.1 - 2026-09-27
 
