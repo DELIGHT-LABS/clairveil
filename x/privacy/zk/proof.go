@@ -1,62 +1,29 @@
 package zk
 
 import (
-	"bytes"
-	"encoding/binary"
 	"fmt"
 
+	"github.com/DELIGHT-LABS/clairveil/x/privacy/internal/proofcodec"
 	privacytypes "github.com/DELIGHT-LABS/clairveil/x/privacy/types"
-	"github.com/consensys/gnark-crypto/ecc"
 	"github.com/consensys/gnark-crypto/ecc/bn254/fr"
 	"github.com/consensys/gnark/backend/groth16"
 	"github.com/consensys/gnark/backend/witness"
 )
 
-const CanonicalBN254Groth16ProofSize = 164
-const MaxBN254Groth16ProofSize = 4 << 10
+const CanonicalBN254Groth16ProofSize = proofcodec.CanonicalBN254Groth16ProofSize
+const MaxBN254Groth16ProofSize = proofcodec.MaxBN254Groth16ProofSize
 
-var compressedProofPointOffsets = [...]int{0, 32, 96, 132}
+var compressedProofPointOffsets = proofcodec.CompressedPointOffsets()
 
 func ValidateCanonicalProofFramingBN254(proofBytes []byte) error {
-	if len(proofBytes) > MaxBN254Groth16ProofSize {
-		return fmt.Errorf("proof exceeds 4 KiB hard cap")
-	}
-	if len(proofBytes) != CanonicalBN254Groth16ProofSize {
-		return fmt.Errorf("proof must be exactly %d bytes", CanonicalBN254Groth16ProofSize)
-	}
-	for _, offset := range compressedProofPointOffsets {
-		if proofBytes[offset]&0xc0 == 0 {
-			return fmt.Errorf("proof point at offset %d is not compressed", offset)
-		}
-	}
-	if binary.BigEndian.Uint32(proofBytes[128:132]) != 0 {
-		return fmt.Errorf("proof commitments are not supported")
-	}
-	return nil
+	return proofcodec.ValidateCanonicalProofFramingBN254(proofBytes)
 }
 
 func ReadCanonicalProofBN254(proofBytes []byte) (groth16.Proof, error) {
-	if err := ValidateCanonicalProofFramingBN254(proofBytes); err != nil {
-		return nil, err
-	}
-
-	proof := groth16.NewProof(ecc.BN254)
-	read, err := proof.ReadFrom(bytes.NewReader(proofBytes))
+	proof, err := proofcodec.ReadCanonicalProofBN254(proofBytes)
 	if err != nil {
 		return nil, err
 	}
-	if read != int64(len(proofBytes)) {
-		return nil, fmt.Errorf("proof decoder did not consume the full canonical frame")
-	}
-
-	var canonical bytes.Buffer
-	if _, err := proof.WriteTo(&canonical); err != nil {
-		return nil, err
-	}
-	if !bytes.Equal(canonical.Bytes(), proofBytes) {
-		return nil, fmt.Errorf("proof is not canonically encoded")
-	}
-
 	return proof, nil
 }
 

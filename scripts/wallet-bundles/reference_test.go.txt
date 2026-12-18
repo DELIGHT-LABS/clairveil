@@ -1,0 +1,49 @@
+package zk
+
+import (
+	"encoding/json"
+	"math/big"
+	"os"
+	"path/filepath"
+	"testing"
+
+	"github.com/consensys/gnark-crypto/ecc"
+	"github.com/consensys/gnark/backend/witness"
+	"github.com/stretchr/testify/require"
+)
+
+// This test is run in an isolated git archive of the unmodified v0.6.1 verifier.
+func TestWalletReferenceProofs(t *testing.T) {
+	reg, err := NewArtifactRegistry(ArtifactRegistryConfig{
+		ArtifactDir: os.Getenv("WALLET_COMMON"), CircuitSetID: AuditFieldCircuitSetID,
+		RuntimeEnvironment: ZKRuntimeEnvironmentDevelopment,
+	})
+	require.NoError(t, err)
+	identity, err := reg.LocalCircuitSetIdentity()
+	require.NoError(t, err)
+	for _, id := range []CircuitID{CircuitDepositAuditField, CircuitSpendAuditField, CircuitJoinSplitAuditField} {
+		v, err := os.ReadFile(filepath.Join(os.Getenv("WALLET_VECTORS"), string(id)+".json"))
+		require.NoError(t, err)
+		var input struct{ ExpectedPI []byte }
+		require.NoError(t, json.Unmarshal(v, &input))
+		require.Len(t, input.ExpectedPI, 23*32)
+		values := make(chan any, 23)
+		for i := 0; i < 23; i++ {
+			values <- new(big.Int).SetBytes(input.ExpectedPI[i*32 : (i+1)*32])
+		}
+		close(values)
+		public, err := witness.New(ecc.BN254.ScalarField())
+		require.NoError(t, err)
+		require.NoError(t, public.Fill(23, 0, values))
+		for _, encoding := range []string{"compressed", "raw"} {
+			t.Run(string(id)+"/"+encoding, func(t *testing.T) {
+				name := string(id) + "." + encoding + ".proof"
+				proof, err := os.ReadFile(filepath.Join(os.Getenv("CLAIRVEIL_WALLET_TEST_PROOFS"), name))
+				require.NoError(t, err)
+				require.NoError(t, reg.VerifyProof(id, proof, public, identity))
+				proof[0] ^= 1
+				require.Error(t, reg.VerifyProof(id, proof, public, identity))
+			})
+		}
+	}
+}

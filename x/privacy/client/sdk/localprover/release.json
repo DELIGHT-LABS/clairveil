@@ -1,0 +1,58 @@
+{
+  "privacy_batch_joinsplit_16x32_audit_field_u128_v1_vk.bin": {
+    "sha256": "098b563e4a6520b2e1ff43fc88fa0321e6c270794e08125ae83e9f72bd9f07bb",
+    "size": 1068
+  },
+  "privacy_deposit_audit_field_u128_v1_pk.bin": {
+    "sha256": "7d89af605fbd0e583a7e401ad29ba99a97af3e2934cc7dfd4e5ccf9da487e47d",
+    "size": 7500869
+  },
+  "privacy_deposit_audit_field_u128_v1_pk.raw.bin": {
+    "sha256": "819d95e8d1caa461b755667411ec11488613d3d9a5008e52ecc0058afd7172e9",
+    "size": 14917989
+  },
+  "privacy_deposit_audit_field_u128_v1_r1cs.bin": {
+    "sha256": "d7ea3d858ac988cdae8bf753cda92f471e80ce563f45ec31b99d49393da86e22",
+    "size": 4021525
+  },
+  "privacy_deposit_audit_field_u128_v1_vk.bin": {
+    "sha256": "d16de8aa67da20affe2e6e5265e5354273c7ef8221c551966d52c495651db744",
+    "size": 1068
+  },
+  "privacy_joinsplit_2x2_audit_field_u128_v1_pk.bin": {
+    "sha256": "3c4245d5aaf710442c9b7f8852917b1ab7c2be12982db8d5f2ab350f8041b408",
+    "size": 26665021
+  },
+  "privacy_joinsplit_2x2_audit_field_u128_v1_pk.raw.bin": {
+    "sha256": "822e684ec0cfa80fc3d954b88c55e4569bf4af2a2df17925d7cec2ee8a2946b2",
+    "size": 53044573
+  },
+  "privacy_joinsplit_2x2_audit_field_u128_v1_r1cs.bin": {
+    "sha256": "3376dbef0eca3faddbd31771c4d8f9352c5672509bd545395fa6db72afefb74a",
+    "size": 15360268
+  },
+  "privacy_joinsplit_2x2_audit_field_u128_v1_vk.bin": {
+    "sha256": "d588ccb261476dd1a8848653cc25b38b51f40e1fe253f5204a01cc5e29a86d2c",
+    "size": 1068
+  },
+  "privacy_spend_audit_field_u128_v1_pk.bin": {
+    "sha256": "68233233b54c15c44b1587f16d43ff1c4e3857d86248163d5754e71343498d68",
+    "size": 14625119
+  },
+  "privacy_spend_audit_field_u128_v1_pk.raw.bin": {
+    "sha256": "54983cdd9e1e58eedb41f9ac564fa95da2dc9fa4ac88a327a95b9a3389d0825e",
+    "size": 29088127
+  },
+  "privacy_spend_audit_field_u128_v1_r1cs.bin": {
+    "sha256": "6eff3d40be408b6625a4698983860ee35bc6a80f96fa4eacfa5d4cf2e147676b",
+    "size": 8992396
+  },
+  "privacy_spend_audit_field_u128_v1_vk.bin": {
+    "sha256": "27b27000c3fabf44ea2c712ddaf6e84c9d3d2d62306c3dfb74f23a7ab1cbc1a1",
+    "size": 1068
+  },
+  "privacy_zk_manifest.json": {
+    "sha256": "024971d7a8fd04beb709532f8f09060e4ed4fdff695a384da3f88fcfb922b7d5",
+    "size": 5614
+  }
+}

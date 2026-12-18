@@ -126,3 +126,15 @@ docker-proverd-build:
 .PHONY: clean
 clean:
 	rm -f clairveild clairveil-setup clairveil-verify clairveil-auditor clairveil-proverd clairveil-benchreport clairveil-proverload clairveil-localnetload clairveil-userlatency clairveil-bulktransferbench clairveil-payroll clairveil-payrolld
+
+# v0.6.1 testnet wallet bundles. Output must be a new local directory.
+WALLET_ARTIFACTS ?= artifacts/audit-field-u128-v0.6.1
+WALLET_OUT ?= dist/clairveil-wallet-v0.6.1/bundles
+
+.PHONY: wallet-bundles
+wallet-bundles:
+	python3 -B scripts/wallet-bundles/build.py "$(WALLET_ARTIFACTS)" "$(WALLET_OUT)"
+
+.PHONY: wallet-verify
+wallet-verify:
+	python3 -B scripts/wallet-bundles/verify.py "$(WALLET_OUT)"
