@@ -142,3 +142,10 @@ wallet-verify:
 .PHONY: wallet-portability
 wallet-portability:
 	bash scripts/wallet-bundles/check-portability.sh
+
+WALLET_SDK_OUT ?= dist/clairveil-wallet-v0.6.1
+
+.PHONY: wallet-sdk
+wallet-sdk:
+	python3 -B scripts/wallet-bundles/sdk.py "$(WALLET_SDK_OUT)/wallet-go.zip"
+	python3 -B scripts/wallet-bundles/sdk.py --vendor "$(WALLET_SDK_OUT)/wallet-go-offline.zip"

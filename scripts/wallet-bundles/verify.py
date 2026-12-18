@@ -34,8 +34,10 @@ def verify_messages(bundles, work, ref, common, env):
                    cwd=ROOT, env=env, check=True)
     shutil.copyfile(Path(__file__).with_name("messages_test.go.txt"),
                     ref / "x/privacy/client/sdk/audit/wallet_messages_test.go")
-    subprocess.run(["go", "test", "-mod=readonly", "-count=1", "-run", "^TestWalletReferenceMessages$",
-                    "-v", "./x/privacy/client/sdk/audit"], cwd=ref, env=env, check=True)
+    shutil.copyfile(Path(__file__).with_name("keeper_test.go.txt"),
+                    ref / "x/privacy/keeper/wallet_keeper_test.go")
+    subprocess.run(["go", "test", "-mod=readonly", "-count=1", "-run", "^TestWalletReference(Keeper|Messages)$",
+                    "-v", "./x/privacy/client/sdk/audit", "./x/privacy/keeper"], cwd=ref, env=env, check=True)
 
 
 def verify(bundles, proofs=None):

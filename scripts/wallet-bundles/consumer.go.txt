@@ -1,0 +1,42 @@
+// Package example demonstrates the wallet-owned boundary around the Go SDK.
+package example
+
+import (
+	"context"
+	"errors"
+	"time"
+
+	"github.com/DELIGHT-LABS/clairveil/x/privacy/client/sdk/localprover"
+	"github.com/DELIGHT-LABS/clairveil/x/privacy/client/sdk/wallet"
+)
+
+// LocalTransfer returns an unsigned V2 message after verifying the local proof.
+func LocalTransfer(ctx context.Context, rootSeed []byte, dir string, tx wallet.Transaction,
+	inputs [2]wallet.SpendInput, recipient string, refresh wallet.SnapshotSource) (string, []byte, error) {
+	owner, err := wallet.OwnerFromSeed(rootSeed)
+	if err != nil {
+		return "", nil, err
+	}
+	p, err := wallet.PrepareTransfer(tx, inputs, recipient, "", owner)
+	if err != nil {
+		return "", nil, err
+	}
+	defer p.Clear()
+	engine, err := localprover.Load(dir, p.CircuitID())
+	if err != nil {
+		return "", nil, err
+	}
+	defer engine.Close()
+	msg, err := p.ProveLocal(ctx, engine, refresh)
+	if err != nil {
+		return "", nil, err
+	}
+	current, err := refresh(ctx)
+	if err != nil {
+		return "", nil, err
+	}
+	if !msg.ValidFor(current, time.Now()) {
+		return "", nil, errors.New("expired or changed transaction context")
+	}
+	return msg.TypeURL(), msg.Value(), nil
+}

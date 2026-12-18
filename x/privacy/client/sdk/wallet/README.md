@@ -17,7 +17,7 @@ gnark 로거는 프로세스 전체에서 비활성화된다.
    Maroo는 `maroo`, shielded address는 `clairs`를 사용한다.
 3. 지갑이 스캔한 노트와 인증 경로를 넘긴다. `SpendInput`의 `Index`는 0부터 시작한다.
    `Siblings`는 잎부터 32개, 각 32바이트 big-endian이다. 승인된 최신 루트와
-   미사용 여부, 중복 예약은 지갑이 확인한다. SDK가 경로와 소유자, 자산, 금액을 검사한다.
+   미사용 여부, 자산 등록 상태, 중복 예약은 지갑이 확인한다. SDK가 경로와 소유자, 자산, 금액을 검사한다.
 4. 준비 직후 `defer p.Clear()`를 등록한다. 선택한 회로를 읽고 `ProveLocal`을 호출한다.
    증명 전후에 `SnapshotSource`를 다시 호출한다. 실패나 취소 시에도 준비 객체는 소진된다.
 5. 제출 직전에 새 스냅샷으로 `msg.ValidFor(current, time.Now())`를 확인한다.
@@ -61,6 +61,7 @@ func deposit(ctx context.Context, tx wallet.Transaction, rootSeed []byte,
 로컬 검증은 저장소 루트에서 `make wallet-verify`로 실행한다.
 합성 입력을 이용해 입금 두 번, 두 잎 이체, 잔돈 출금 경로를 검사한다.
 기존 체인 버전의 메시지 재인코딩, PI23, Groth16 검증, 감사 복호화도 함께 대조한다.
+원본 keeper와 테스트용 은행 상태에서 네 건을 순서대로 적용하고 잔액과 재사용 거부를 검사한다.
 
 ## 지갑에서 prover를 교체할 때
 

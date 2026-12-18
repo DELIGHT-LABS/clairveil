@@ -98,7 +98,12 @@ func recoverOutput(t *testing.T, effect, seed []byte, index int) note.SecretNote
 	return *n
 }
 
-func twoLeaves(t *testing.T, notes [2]note.SecretNoteV1) (pair [2]SpendInput) {
+func twoLeaves(t *testing.T, notes [2]note.SecretNoteV1) [2]SpendInput {
+	return appendPair(t, notes, nil)
+}
+
+// appendPair computes paths for leaves 0/1, or 2/3 when deposits are present.
+func appendPair(t *testing.T, notes [2]note.SecretNoteV1, deposits *[2]SpendInput) (pair [2]SpendInput) {
 	t.Helper()
 	for i, n := range notes {
 		pair[i].Note = n
@@ -111,9 +116,17 @@ func twoLeaves(t *testing.T, notes [2]note.SecretNoteV1) (pair [2]SpendInput) {
 	cur := protocol.ComputeNoteTreeNodeV1(0, new(big.Int).SetBytes(left[:]), new(big.Int).SetBytes(right[:]))
 	empty := protocol.ComputeNoteTreeNodeV1(0, new(big.Int), new(big.Int))
 	for j := 1; j < len(pair[0].Siblings); j++ {
-		empty.FillBytes(pair[0].Siblings[j][:])
+		sibling := empty
+		if j == 1 && deposits != nil {
+			left, right := deposits[1].Siblings[0], deposits[0].Siblings[0]
+			sibling = protocol.ComputeNoteTreeNodeV1(0, new(big.Int).SetBytes(left[:]), new(big.Int).SetBytes(right[:]))
+			pair[0].Index, pair[1].Index = 2, 3
+			cur = protocol.ComputeNoteTreeNodeV1(1, sibling, cur)
+		} else {
+			cur = protocol.ComputeNoteTreeNodeV1(uint32(j), cur, sibling)
+		}
+		sibling.FillBytes(pair[0].Siblings[j][:])
 		pair[1].Siblings[j] = pair[0].Siblings[j]
-		cur = protocol.ComputeNoteTreeNodeV1(uint32(j), cur, empty)
 		empty = protocol.ComputeNoteTreeNodeV1(uint32(j), empty, empty)
 	}
 	cur.FillBytes(pair[0].Root[:])
@@ -121,7 +134,7 @@ func twoLeaves(t *testing.T, notes [2]note.SecretNoteV1) (pair [2]SpendInput) {
 	return pair
 }
 
-// The test-only fixture uses independent two-leaf trees and synthetic seeds.
+// The test-only fixture uses one append-only tree and synthetic seeds.
 // Exercise wallet recovery, both path directions, change and spending change.
 func walletFlow(t *testing.T, load func(string) (*localprover.Prover, error), verify func(Snapshot, []byte, *Message)) {
 	t.Helper()
@@ -183,7 +196,8 @@ func walletFlow(t *testing.T, load func(string) (*localprover.Prover, error), ve
 	tx.Amount = amount.FromUint64(12)
 	owner, err := OwnerFromSeed(seed)
 	check(t, err)
-	transfer, err := PrepareTransfer(tx, twoLeaves(t, notes), dest, "receipt", owner)
+	deposits := twoLeaves(t, notes)
+	transfer, err := PrepareTransfer(tx, deposits, dest, "receipt", owner)
 	check(t, err)
 	outputs := wireValues(t, prove(transfer), 4)
 	notes[0] = recoverOutput(t, outputs[0], receiver, 0)
@@ -194,7 +208,7 @@ func walletFlow(t *testing.T, load func(string) (*localprover.Prover, error), ve
 	tx.Amount = notes[1].Amount
 	account, err := bech32.EncodeFromBase256(tx.AccountPrefix, bytes.Repeat([]byte{4}, 20))
 	check(t, err)
-	withdraw, err := PrepareWithdraw(tx, twoLeaves(t, notes)[1], account, owner)
+	withdraw, err := PrepareWithdraw(tx, appendPair(t, notes, &deposits)[1], account, owner)
 	check(t, err)
 	out := prove(withdraw)
 	if string(wireValues(t, out, 2)[0]) != "4amaroo" || string(wireValues(t, out, 3)[0]) != account {

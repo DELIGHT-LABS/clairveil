@@ -1,0 +1,90 @@
+package keeper
+
+import (
+	"bytes"
+	"encoding/binary"
+	"encoding/json"
+	"os"
+	"testing"
+	"time"
+
+	"github.com/DELIGHT-LABS/clairveil/x/privacy/types"
+	v2 "github.com/DELIGHT-LABS/clairveil/x/privacy/types/v2"
+	"github.com/DELIGHT-LABS/clairveil/x/privacy/zk"
+	sdk "github.com/cosmos/cosmos-sdk/types"
+	authtypes "github.com/cosmos/cosmos-sdk/x/auth/types"
+	govtypes "github.com/cosmos/cosmos-sdk/x/gov/types"
+	"github.com/cosmos/gogoproto/proto"
+	"github.com/stretchr/testify/require"
+)
+
+// Exercise the unmodified v0.6.1 keeper and its in-memory bank across all
+// four transitions. Only the outer signed Cosmos envelope is out of scope.
+func TestWalletReferenceKeeper(t *testing.T) {
+	sdk.GetConfig().SetBech32PrefixForAccount("maroo", "maroopub")
+	dir := os.Getenv("WALLET_COMMON")
+	reg, err := zk.NewArtifactRegistry(zk.ArtifactRegistryConfig{ArtifactDir: dir, CircuitSetID: zk.AuditFieldCircuitSetID, RuntimeEnvironment: zk.ZKRuntimeEnvironmentDevelopment})
+	require.NoError(t, err)
+	id, err := reg.LocalCircuitSetIdentity()
+	require.NoError(t, err)
+	k, ctx, bank := setupCacheAwareDepositKeeper(t)
+	_, err = k.RegisterCanonicalAssetV1(ctx, "amaroo")
+	require.NoError(t, err)
+	ctx = ctx.WithChainID("wallet-test-1").WithBlockHeight(5).WithBlockTime(time.Now().UTC())
+	require.NoError(t, k.ConfigureAuditRuntime(AuditRuntimeConfig{PrincipalAdapter: auditApplyTestPrincipal{bank: bank}, ArtifactDir: dir, ExpectedIdentity: id, NetworkNonce: [32]byte{1}, InitialHeight: 1, Authority: authtypes.NewModuleAddress(govtypes.ModuleName).String()}))
+	var state struct{ KeyRecord []byte }
+	fixture, err := os.ReadFile(os.Getenv("WALLET_CHAIN_FIXTURE"))
+	require.NoError(t, err)
+	require.NoError(t, json.Unmarshal(fixture, &state))
+	store := k.storeService.OpenKVStore(ctx)
+	require.NoError(t, store.Set(auditEpochKey(auditEpochPrefix, 1), state.KeyRecord))
+	active := make([]byte, 18)
+	binary.BigEndian.PutUint16(active, 1)
+	binary.BigEndian.PutUint64(active[2:10], 1)
+	require.NoError(t, store.Set([]byte{auditActivePrefix}, active))
+	creator := sdk.AccAddress(bytes.Repeat([]byte{8}, 20))
+	recipient := sdk.AccAddress(bytes.Repeat([]byte{4}, 20))
+	bank.setTestBalance(t, ctx, creator, "amaroo", 16)
+	raw, err := os.ReadFile(os.Getenv("CLAIRVEIL_WALLET_TEST_MESSAGES"))
+	require.NoError(t, err)
+	var results []struct {
+		TypeURL string
+		Value   []byte
+	}
+	require.NoError(t, json.Unmarshal(raw, &results))
+	messages := []sdk.Msg{&v2.MsgDeposit{}, &v2.MsgDeposit{}, &v2.MsgTransfer{}, &v2.MsgWithdraw{}}
+	require.Len(t, results, len(messages))
+	server := auditMsgServer{Keeper: *k}
+	for i, msg := range messages {
+		ctx = ctx.WithBlockHeight(6 + int64(i)).WithTxBytes(results[i].Value)
+		require.NoError(t, proto.Unmarshal(results[i].Value, msg))
+		require.Equal(t, sdk.MsgTypeURL(msg), results[i].TypeURL)
+		switch m := msg.(type) {
+		case *v2.MsgDeposit:
+			_, err = server.Deposit(ctx, m)
+		case *v2.MsgTransfer:
+			_, err = server.Transfer(ctx, m)
+		case *v2.MsgWithdraw:
+			_, err = server.Withdraw(ctx, m)
+		}
+		require.NoError(t, err, "step %d", i)
+		require.EqualValues(t, []int{1, 2, 4, 4}[i], k.GetLeafCount(ctx))
+		t.Logf("accepted %s at height %d", results[i].TypeURL, ctx.BlockHeight())
+	}
+	transfer := messages[2].(*v2.MsgTransfer)
+	for _, nf := range transfer.Nullifiers {
+		require.True(t, k.HasNullifier(ctx, nf))
+	}
+	withdraw := messages[3].(*v2.MsgWithdraw)
+	require.True(t, k.HasNullifier(ctx, withdraw.Nullifier))
+	_, err = server.Withdraw(ctx, withdraw)
+	require.Error(t, err)
+	require.True(t, bank.testBalance(t, ctx, creator, "amaroo").IsZero())
+	require.EqualValues(t, 4, bank.testBalance(t, ctx, recipient, "amaroo").Int64())
+	reserve, err := k.GetReserveSnapshot(ctx, "amaroo")
+	require.NoError(t, err)
+	require.True(t, reserve.InvariantHolds)
+	require.EqualValues(t, 12, reserve.ModuleBalance.Int64())
+	require.EqualValues(t, 12, bank.testBalance(t, ctx, authtypes.NewModuleAddress(types.ModuleName), "amaroo").Int64())
+	t.Log("deposited 16, withdrew 4, reserve 12, replay rejected")
+}
