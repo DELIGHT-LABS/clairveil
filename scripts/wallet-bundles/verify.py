@@ -1,4 +1,4 @@
-"""현재 SDK의 6개 증명을 원본 Clairveil v0.6.1 검증기로 검사한다."""
+"""번들 증명과 지갑의 최종 V2 메시지를 원본 Clairveil v0.6.1 검증기로 검사한다."""
 import argparse
 import io
 import os
@@ -9,10 +9,33 @@ import tarfile
 import tempfile
 import zipfile
 
-from build import PINS, ROOT, MANIFEST, check_pin
+from build import CIRCUITS, PINS, ROOT, MANIFEST, check_pin
 
 REFERENCE = "fad307abddd0daa1c880f2e423668f5c58a0e578"
 PROVER = Path("x/privacy/client/sdk/localprover")
+
+
+def verify_messages(bundles, work, ref, common, env):
+    # Read only pinned names and sizes from the raw parts.
+    for circuit, operation in CIRCUITS.items():
+        stem = "privacy_" + circuit.replace("-", "_")
+        with zipfile.ZipFile(bundles / "raw" / (operation + ".zip")) as z:
+            for suffix in ("_r1cs.bin", "_pk.raw.bin"):
+                name = stem + suffix
+                if z.getinfo(name).file_size != PINS[name]["size"]:
+                    raise ValueError(f"파일 크기 불일치 {name}")
+                with z.open(name) as src, (common / name).open("xb") as dst:
+                    shutil.copyfileobj(src, dst)
+                check_pin(common / name)
+    env = {**env, "CLAIRVEIL_WALLET_TEST_RAW": str(common),
+           "CLAIRVEIL_WALLET_TEST_MESSAGES": str(work / "messages.json"),
+           "WALLET_CHAIN_FIXTURE": str(ROOT / PROVER.parent / "wallet/testdata/chain.json")}
+    subprocess.run(["go", "test", "-mod=readonly", "-count=1", "-v", "./x/privacy/client/sdk/wallet"],
+                   cwd=ROOT, env=env, check=True)
+    shutil.copyfile(Path(__file__).with_name("messages_test.go.txt"),
+                    ref / "x/privacy/client/sdk/audit/wallet_messages_test.go")
+    subprocess.run(["go", "test", "-mod=readonly", "-count=1", "-run", "^TestWalletReferenceMessages$",
+                    "-v", "./x/privacy/client/sdk/audit"], cwd=ref, env=env, check=True)
 
 
 def verify(bundles, proofs=None):
@@ -40,6 +63,8 @@ def verify(bundles, proofs=None):
                            env=env, check=True)
         subprocess.run(["go", "test", "-mod=readonly", "-count=1", "-run", "^TestWalletReferenceProofs$",
                         "-v", "./x/privacy/zk"], cwd=ref, env=env, check=True)
+        if not proofs:
+            verify_messages(bundles, work, ref, common, env)
 
 
 if __name__ == "__main__":

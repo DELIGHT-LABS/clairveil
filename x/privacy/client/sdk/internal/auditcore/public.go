@@ -7,6 +7,8 @@ import (
 	"fmt"
 	"math/big"
 
+	"github.com/consensys/gnark-crypto/ecc/bn254/fr"
+
 	"github.com/DELIGHT-LABS/clairveil/x/privacy/amount"
 	privacycircuit "github.com/DELIGHT-LABS/clairveil/x/privacy/circuit"
 	privacycrypto "github.com/DELIGHT-LABS/clairveil/x/privacy/crypto"
@@ -200,6 +202,34 @@ func CircuitBinding(pi [23]auditfield.Field32, r [32]byte, nonce auditfield.Nonc
 		UserDisclosureRoot: fields[13], SelfViewRoot: fields[14], PublicAmount: fields[15], PublicAsset: fields[16], PublicTargetHi: fields[17], PublicTargetLo: fields[18],
 		AuxHi: fields[19], AuxLo: fields[20], CipherRoot0: fields[21], CipherRoot1: fields[22],
 	}
-	random.R, random.Nonce = new(big.Int).SetBytes(r[:]), new(big.Int).SetBytes(nonce[:])
+	var scalar fr.Element
+	if err := scalar.SetBytesCanonical(r[:]); err != nil || scalar.IsZero() {
+		return public, random, fmt.Errorf("invalid audit encryption witness")
+	}
+	random.R, random.Nonce = scalar, new(big.Int).SetBytes(nonce[:])
 	return public, random, nil
+}
+
+// Seal binds the same nonce, encryption witness and final two public fields
+// for the portable and Cosmos clients. The caller owns the returned witness.
+func Seal(kind auditfield.Kind, pi *[23]auditfield.Field32, fields []auditfield.Field32) (auditfield.AuditContext, auditfield.EnvelopeFrame, auditfield.CipherRoot, auditfield.EncryptionWitness, error) {
+	var env auditfield.EnvelopeFrame
+	var root auditfield.CipherRoot
+	var witness auditfield.EncryptionWitness
+	ctx, err := auditfield.NewAuditContext(kind, pi[:21])
+	if err != nil {
+		return ctx, env, root, witness, err
+	}
+	plain, err := auditfield.NewAuditPlain(kind, fields)
+	if err != nil {
+		return ctx, env, root, witness, err
+	}
+	defer plain.Clear()
+	env, root, witness, err = auditfield.EncryptAuditForProver(ctx, plain)
+	if err != nil {
+		witness.Clear()
+		return ctx, env, root, witness, err
+	}
+	pi[21], pi[22] = root.Left, root.Right
+	return ctx, env, root, witness, nil
 }

@@ -183,6 +183,12 @@ func newAuditPlain(kind Kind, fields []Field32) (AuditPlain, error) {
 	return plain, nil
 }
 
+// Clear erases the owned plaintext fields. Copies sharing this storage are invalidated.
+func (p *AuditPlain) Clear() {
+	clear(p.fields)
+	*p = AuditPlain{}
+}
+
 func (p AuditPlain) Kind() Kind        { return p.kind }
 func (p AuditPlain) Fields() []Field32 { return append([]Field32(nil), p.fields...) }
 

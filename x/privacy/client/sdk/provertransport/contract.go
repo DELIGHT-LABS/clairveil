@@ -1,16 +1,15 @@
 package provertransport
 
 import (
-	"bytes"
 	"encoding/json"
 	"fmt"
-	"io"
 	"os"
 	"time"
 
 	privatefile "github.com/DELIGHT-LABS/clairveil/internal/privatefile"
 	privacybatchtransfer "github.com/DELIGHT-LABS/clairveil/x/privacy/client/sdk/batchtransfer"
 	privacydeposit "github.com/DELIGHT-LABS/clairveil/x/privacy/client/sdk/deposit"
+	"github.com/DELIGHT-LABS/clairveil/x/privacy/client/sdk/internal/strictjson"
 	privacytransfer "github.com/DELIGHT-LABS/clairveil/x/privacy/client/sdk/transfer"
 	privacywithdraw "github.com/DELIGHT-LABS/clairveil/x/privacy/client/sdk/withdraw"
 )
@@ -221,91 +220,8 @@ func ReadBatchTransferProofResponseFile(path string) (*BatchTransferProofRespons
 	return DecodeBatchTransferProofResponseJSON(payloadBytes)
 }
 
-func decodeStrictJSON(payloadBytes []byte, target any) error {
-	if err := rejectDuplicateJSONKeys(payloadBytes); err != nil {
-		return err
-	}
-	decoder := json.NewDecoder(bytes.NewReader(payloadBytes))
-	decoder.DisallowUnknownFields()
-	if err := decoder.Decode(target); err != nil {
-		return err
-	}
-	if err := decoder.Decode(&struct{}{}); err != io.EOF {
-		if err == nil {
-			return fmt.Errorf("multiple JSON values are not allowed")
-		}
-		return err
-	}
-	return nil
-}
-
-func rejectDuplicateJSONKeys(payloadBytes []byte) error {
-	decoder := json.NewDecoder(bytes.NewReader(payloadBytes))
-	var walkValue func() error
-	walkValue = func() error {
-		token, err := decoder.Token()
-		if err != nil {
-			return err
-		}
-		delim, ok := token.(json.Delim)
-		if !ok {
-			return nil
-		}
-		switch delim {
-		case '{':
-			seen := make(map[string]struct{})
-			for decoder.More() {
-				keyToken, err := decoder.Token()
-				if err != nil {
-					return err
-				}
-				key, ok := keyToken.(string)
-				if !ok {
-					return fmt.Errorf("JSON object key must be a string")
-				}
-				if _, exists := seen[key]; exists {
-					return fmt.Errorf("duplicate JSON object key %q", key)
-				}
-				seen[key] = struct{}{}
-				if err := walkValue(); err != nil {
-					return err
-				}
-			}
-			closing, err := decoder.Token()
-			if err != nil {
-				return err
-			}
-			if closing != json.Delim('}') {
-				return fmt.Errorf("invalid JSON object framing")
-			}
-		case '[':
-			for decoder.More() {
-				if err := walkValue(); err != nil {
-					return err
-				}
-			}
-			closing, err := decoder.Token()
-			if err != nil {
-				return err
-			}
-			if closing != json.Delim(']') {
-				return fmt.Errorf("invalid JSON array framing")
-			}
-		default:
-			return fmt.Errorf("invalid JSON delimiter")
-		}
-		return nil
-	}
-	if err := walkValue(); err != nil {
-		return err
-	}
-	if _, err := decoder.Token(); err != io.EOF {
-		if err == nil {
-			return fmt.Errorf("multiple JSON values are not allowed")
-		}
-		return err
-	}
-	return nil
+func decodeStrictJSON(payload []byte, target any) error {
+	return strictjson.Decode(payload, target)
 }
 
 func (r BatchTransferProofRequest) MarshalIndentedJSON() ([]byte, error) {

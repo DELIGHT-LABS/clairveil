@@ -8,7 +8,7 @@ import (
 	crypto_tedwards "github.com/consensys/gnark-crypto/ecc/bn254/twistededwards"
 
 	privacycrypto "github.com/DELIGHT-LABS/clairveil/x/privacy/crypto"
-	privacytypes "github.com/DELIGHT-LABS/clairveil/x/privacy/types"
+	"github.com/DELIGHT-LABS/clairveil/x/privacy/protocol/address"
 )
 
 const RootSeedLength = 32
@@ -88,5 +88,5 @@ func DeriveShieldedAddress(rootSeed []byte) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	return privacytypes.EncodeShieldedAddressWithView(spendPubKey, viewPubKey)
+	return address.EncodeShieldedAddressWithView(spendPubKey, viewPubKey)
 }

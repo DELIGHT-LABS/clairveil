@@ -3,10 +3,12 @@ package provertransport
 import (
 	"bytes"
 	"context"
+	"encoding/binary"
 	"fmt"
 	"time"
 
 	privacyaudit "github.com/DELIGHT-LABS/clairveil/x/privacy/client/sdk/audit"
+	"github.com/DELIGHT-LABS/clairveil/x/privacy/client/sdk/prover"
 	"github.com/DELIGHT-LABS/clairveil/x/privacy/crypto/auditfield"
 	privacytypes "github.com/DELIGHT-LABS/clairveil/x/privacy/types"
 	privacyzk "github.com/DELIGHT-LABS/clairveil/x/privacy/zk"
@@ -19,35 +21,12 @@ import (
 )
 
 const (
-	AuditFieldProofRequestVersion  = "v1"
-	AuditFieldProofResponseVersion = "v1"
+	AuditFieldProofRequestVersion  = prover.RequestVersion
+	AuditFieldProofResponseVersion = prover.ResponseVersion
 )
 
-// AuditFieldProofRequest is intentionally an explicit trusted-prover boundary.
-// Witness is a complete gnark witness and can contain r plus transaction
-// secrets; callers must use only a local or independently controlled proverd
-// and clear their prepared object immediately after the response is handled.
-// The request never has a generic JSON route through wallet persistence.
-type AuditFieldProofRequest struct {
-	Version      string   `json:"version"`
-	CircuitSetID string   `json:"circuit_set_id"`
-	CircuitID    string   `json:"circuit_id"`
-	ArtifactHash []byte   `json:"artifact_hash"`
-	PublicInputs [][]byte `json:"public_inputs"`
-	Witness      []byte   `json:"witness"`
-}
-
-// AuditFieldProofResponse repeats all public binding material. A client must
-// call ValidateAuditFieldProofResponse before it constructs or broadcasts a
-// v2 message; framing equality alone is not proof verification.
-type AuditFieldProofResponse struct {
-	Version      string   `json:"version"`
-	CircuitSetID string   `json:"circuit_set_id"`
-	CircuitID    string   `json:"circuit_id"`
-	ArtifactHash []byte   `json:"artifact_hash"`
-	PublicInputs [][]byte `json:"public_inputs"`
-	Proof        []byte   `json:"proof"`
-}
+type AuditFieldProofRequest = prover.Request
+type AuditFieldProofResponse = prover.Response
 
 type AuditFieldArtifactProvider interface {
 	AuditFieldR1CS(privacyzk.CircuitID) (constraint.ConstraintSystem, error)
@@ -103,6 +82,7 @@ func NewAuditFieldProofRequest(prepared *privacyaudit.Prepared, full witness.Wit
 	}
 	var encoded bytes.Buffer
 	if _, err := full.WriteTo(&encoded); err != nil {
+		clear(encoded.Bytes())
 		return nil, fmt.Errorf("encode audit full witness: %w", err)
 	}
 	artifactHash := prepared.Snapshot().ArtifactHash
@@ -115,6 +95,7 @@ func NewAuditFieldProofRequest(prepared *privacyaudit.Prepared, full witness.Wit
 		Witness:      encoded.Bytes(),
 	}
 	if err := ValidateAuditFieldProofRequest(request); err != nil {
+		clear(request.Witness)
 		return nil, err
 	}
 	return &request, nil
@@ -128,15 +109,28 @@ func DecodeAuditFieldProofWitness(request AuditFieldProofRequest) (witness.Witne
 	if err != nil {
 		return nil, err
 	}
+	// Validate the framing before gnark allocates its vector. The vector length
+	// and both witness counts must describe the exact supplied byte slice.
+	raw := request.Witness
+	if len(raw) < 12 || (len(raw)-12)%32 != 0 {
+		return nil, fmt.Errorf("invalid audit witness size")
+	}
+	count := uint64((len(raw) - 12) / 32)
+	u32 := binary.BigEndian.Uint32
+	if u32(raw) != 23 || 23+uint64(u32(raw[4:])) != count || uint64(u32(raw[8:])) != count {
+		return nil, fmt.Errorf("invalid audit witness counts")
+	}
 	full, err := witness.New(ecc.BN254.ScalarField())
 	if err != nil {
 		return nil, err
 	}
 	reader := bytes.NewReader(request.Witness)
 	if _, err := full.ReadFrom(reader); err != nil || reader.Len() != 0 {
+		clearAuditWitness(full)
 		return nil, fmt.Errorf("invalid audit full witness")
 	}
 	if err := validateWitnessPublicInputs(full, inputs); err != nil {
+		clearAuditWitness(full)
 		return nil, err
 	}
 	return full, nil
@@ -157,107 +151,112 @@ func NewAuditFieldProofResponse(request AuditFieldProofRequest, proof []byte) (*
 	if err := privacyzk.ValidateCanonicalProofBN254(proof); err != nil {
 		return nil, err
 	}
-	return &AuditFieldProofResponse{
-		Version:      AuditFieldProofResponseVersion,
-		CircuitSetID: request.CircuitSetID,
-		CircuitID:    request.CircuitID,
-		ArtifactHash: bytes.Clone(request.ArtifactHash),
-		PublicInputs: cloneByteSlices(request.PublicInputs),
-		Proof:        bytes.Clone(proof),
-	}, nil
+	return request.Reply(proof), nil
 }
 
 func ValidateAuditFieldProofResponseFraming(request AuditFieldProofRequest, response AuditFieldProofResponse) error {
-	if response.Version != AuditFieldProofResponseVersion || response.CircuitSetID != request.CircuitSetID || response.CircuitID != request.CircuitID ||
-		!bytes.Equal(response.ArtifactHash, request.ArtifactHash) || len(response.PublicInputs) != len(request.PublicInputs) {
-		return fmt.Errorf("audit proof response framing mismatch")
-	}
-	for i := range request.PublicInputs {
-		if !bytes.Equal(response.PublicInputs[i], request.PublicInputs[i]) {
-			return fmt.Errorf("audit proof response framing mismatch")
-		}
-	}
-	if err := privacyzk.ValidateCanonicalProofBN254(response.Proof); err != nil {
+	proof, err := response.BoundProof(request.CircuitSetID, request.CircuitID, request.ArtifactHash, request.PublicInputs)
+	if err != nil {
 		return err
 	}
-	return nil
+	return privacyzk.ValidateCanonicalProofBN254(proof)
 }
 
-// ValidateAuditFieldProofResponse rejects replay across any prepared
-// namespace and then performs a local verification against the same final
-// PI23 and exact local artifact identity.
-func ValidateAuditFieldProofResponse(prepared *privacyaudit.Prepared, registry *privacyzk.ArtifactRegistry, identity *privacytypes.CircuitSetIdentity, response AuditFieldProofResponse) error {
+func verifiedProof(prepared *privacyaudit.Prepared, registry *privacyzk.ArtifactRegistry, identity *privacytypes.CircuitSetIdentity, response *AuditFieldProofResponse) ([]byte, error) {
 	if prepared == nil {
-		return fmt.Errorf("prepared audit transaction is required")
-	}
-	if response.Version != AuditFieldProofResponseVersion || response.CircuitSetID != privacyzk.AuditFieldCircuitSetID || response.CircuitID != auditCircuitID(prepared.Kind()) {
-		return fmt.Errorf("audit proof response identity mismatch")
+		return nil, fmt.Errorf("prepared audit transaction is required")
 	}
 	snapshot := prepared.Snapshot()
-	if !bytes.Equal(response.ArtifactHash, snapshot.ArtifactHash[:]) {
-		return fmt.Errorf("audit proof response artifact identity mismatch")
+	proof, err := response.BoundProof(privacyzk.AuditFieldCircuitSetID, auditCircuitID(prepared.Kind()), snapshot.ArtifactHash[:], fieldBytes(prepared.PublicInputs()))
+	if err != nil {
+		return nil, err
 	}
-	inputs := prepared.PublicInputs()
-	if !equalFieldBytes(response.PublicInputs, inputs) {
-		return fmt.Errorf("audit proof response final public inputs mismatch")
+	if err := prepared.VerifyProofForArtifact(registry, identity, snapshot.ArtifactHash, proof); err != nil {
+		return nil, err
 	}
-	return prepared.VerifyProofForArtifact(registry, identity, snapshot.ArtifactHash, response.Proof)
+	return proof, nil
 }
 
-// ProvePreparedAuditField completes the only supported remote v2 flow:
-// immutable preparation -> explicitly trusted proverd -> local VK/PI23
-// verification -> v2 message. It always clears r and the witness boundary
-// after the attempt. A byte-identical retransmission uses the resulting
-// message bytes; it never reuses a prepared object for a second proving run.
-// AuditSnapshotSource obtains a fresh, independently authenticated v2
-// namespace. It is invoked immediately before prove and again after the
-// response, so activation, artifact replacement, and expiry cannot race a
-// prepared r/nonce into message construction.
+// ValidateAuditFieldProofResponse verifies the final PI23 and proof against
+// the prepared transaction and a trusted registry, independently of transport.
+func ValidateAuditFieldProofResponse(prepared *privacyaudit.Prepared, registry *privacyzk.ArtifactRegistry, identity *privacytypes.CircuitSetIdentity, response AuditFieldProofResponse) error {
+	_, err := verifiedProof(prepared, registry, identity, &response)
+	return err
+}
+
+// AuditSnapshotSource obtains an independently authenticated V2 namespace.
+// Refresh immediately before and after a proof.
 type AuditSnapshotSource func(context.Context) (privacyaudit.Snapshot, error)
 
+// ProvePreparedAuditField preserves the explicitly configured proverd API.
 func ProvePreparedAuditField(ctx context.Context, client HTTPProverClient, prepared *privacyaudit.Prepared, full witness.Witness, snapshots AuditSnapshotSource, registry *privacyzk.ArtifactRegistry, identity *privacytypes.CircuitSetIdentity) (sdk.Msg, error) {
 	return ProvePreparedAuditFieldAt(ctx, client, prepared, full, snapshots, registry, identity, time.Now)
 }
 
 func ProvePreparedAuditFieldAt(ctx context.Context, client HTTPProverClient, prepared *privacyaudit.Prepared, full witness.Witness, snapshots AuditSnapshotSource, registry *privacyzk.ArtifactRegistry, identity *privacytypes.CircuitSetIdentity, now func() time.Time) (sdk.Msg, error) {
-	if prepared == nil {
-		return nil, fmt.Errorf("prepared audit transaction is required")
-	}
-	if full == nil || snapshots == nil {
-		return nil, fmt.Errorf("audit full witness and fresh snapshot source are required")
+	return proveWith(ctx, client, prepared, full, snapshots, registry, identity, now)
+}
+
+// ProvePreparedAuditFieldWith accepts a local bundle or a trusted per-call
+// executor. It consumes both inputs even on failure. It never chooses a
+// remote transport or retries. Do not share prepared or full across calls.
+func ProvePreparedAuditFieldWith(ctx context.Context, executor prover.Executor, prepared *privacyaudit.Prepared, full witness.Witness, snapshots AuditSnapshotSource, registry *privacyzk.ArtifactRegistry, identity *privacytypes.CircuitSetIdentity) (sdk.Msg, error) {
+	return proveWith(ctx, executor, prepared, full, snapshots, registry, identity, time.Now)
+}
+
+func proveWith(ctx context.Context, executor prover.Executor, prepared *privacyaudit.Prepared, full witness.Witness, snapshots AuditSnapshotSource, registry *privacyzk.ArtifactRegistry, identity *privacytypes.CircuitSetIdentity, now func() time.Time) (sdk.Msg, error) {
+	defer prepared.Clear()
+	defer clearAuditWitness(full)
+	if ctx == nil || executor == nil || prepared == nil || full == nil || snapshots == nil || registry == nil || identity == nil {
+		return nil, fmt.Errorf("proving requires a context, executor, preparation, witness, snapshot source, and verifier")
 	}
 	if now == nil {
 		now = time.Now
 	}
-	defer prepared.Clear()
-	defer clearAuditWitness(full)
-	current, err := snapshots(ctx)
-	if err != nil {
+	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
-	if !prepared.ValidFor(current, now()) {
-		return nil, fmt.Errorf("prepared audit transaction is stale before proving")
+	id := privacyzk.CircuitID(auditCircuitID(prepared.Kind()))
+	if err := registry.CheckReadiness(privacyzk.ArtifactRoleValidator, []privacyzk.CircuitID{id}, identity); err != nil {
+		return nil, err
+	}
+	check := func() error {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		current, err := snapshots(ctx)
+		if err != nil {
+			return err
+		}
+		at := now()
+		if at.IsZero() || !prepared.ValidFor(current, at) {
+			return fmt.Errorf("prepared audit transaction is stale")
+		}
+		return ctx.Err()
+	}
+	if err := check(); err != nil {
+		return nil, err
 	}
 	request, err := NewAuditFieldProofRequest(prepared, full)
 	if err != nil {
 		return nil, err
 	}
 	defer clear(request.Witness)
-	response, err := client.ProveAuditField(ctx, *request)
+	response, err := executor.ProveAuditField(ctx, *request)
 	if err != nil {
 		return nil, err
 	}
-	current, err = snapshots(ctx)
+	if err = ctx.Err(); err != nil {
+		return nil, err
+	}
+	proof, err := verifiedProof(prepared, registry, identity, response)
 	if err != nil {
 		return nil, err
 	}
-	if !prepared.ValidFor(current, now()) {
-		return nil, fmt.Errorf("prepared audit transaction is stale after proving")
-	}
-	if err := ValidateAuditFieldProofResponseForSnapshot(prepared, current, registry, identity, *response); err != nil {
+	if err = check(); err != nil {
 		return nil, err
 	}
-	return prepared.BuildMessage(response.Proof)
+	return prepared.BuildMessage(proof)
 }
 
 func ValidateAuditFieldProofResponseForSnapshot(prepared *privacyaudit.Prepared, snapshot privacyaudit.Snapshot, registry *privacyzk.ArtifactRegistry, identity *privacytypes.CircuitSetIdentity, response AuditFieldProofResponse) error {
@@ -276,11 +275,7 @@ func DecodeAuditFieldProofRequestJSON(payload []byte) (*AuditFieldProofRequest, 
 }
 
 func DecodeAuditFieldProofResponseJSON(payload []byte) (*AuditFieldProofResponse, error) {
-	var response AuditFieldProofResponse
-	if err := decodeStrictJSON(payload, &response); err != nil {
-		return nil, fmt.Errorf("invalid audit-field proof response JSON: %w", err)
-	}
-	return &response, nil
+	return prover.DecodeResponseJSON(payload)
 }
 
 func validateAuditFieldProofRequest(request AuditFieldProofRequest) ([]auditfield.Field32, error) {
@@ -343,26 +338,6 @@ func fieldBytes(inputs []auditfield.Field32) [][]byte {
 	result := make([][]byte, len(inputs))
 	for i, input := range inputs {
 		result[i] = input.Bytes()
-	}
-	return result
-}
-
-func equalFieldBytes(raw [][]byte, expected []auditfield.Field32) bool {
-	if len(raw) != len(expected) {
-		return false
-	}
-	for i, value := range raw {
-		if !bytes.Equal(value, expected[i][:]) {
-			return false
-		}
-	}
-	return true
-}
-
-func cloneByteSlices(values [][]byte) [][]byte {
-	result := make([][]byte, len(values))
-	for i, value := range values {
-		result[i] = bytes.Clone(value)
 	}
 	return result
 }

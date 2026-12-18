@@ -1,0 +1,88 @@
+package audit
+
+import (
+	"crypto/sha256"
+	"encoding/json"
+	"os"
+	"path/filepath"
+	"testing"
+
+	privacycrypto "github.com/DELIGHT-LABS/clairveil/x/privacy/crypto"
+	"github.com/DELIGHT-LABS/clairveil/x/privacy/crypto/auditfield"
+	privacytypes "github.com/DELIGHT-LABS/clairveil/x/privacy/types"
+	v2 "github.com/DELIGHT-LABS/clairveil/x/privacy/types/v2"
+	"github.com/DELIGHT-LABS/clairveil/x/privacy/zk"
+	sdk "github.com/cosmos/cosmos-sdk/types"
+	"github.com/cosmos/gogoproto/proto"
+	"github.com/stretchr/testify/require"
+)
+
+// Runs in a clean archive of v0.6.1. All messages and keys here are synthetic.
+func TestWalletReferenceMessages(t *testing.T) {
+	sdk.GetConfig().SetBech32PrefixForAccount("maroo", "maroopub")
+	dir := os.Getenv("WALLET_COMMON")
+	reg, err := zk.NewArtifactRegistry(zk.ArtifactRegistryConfig{ArtifactDir: dir, CircuitSetID: zk.AuditFieldCircuitSetID, RuntimeEnvironment: zk.ZKRuntimeEnvironmentDevelopment})
+	require.NoError(t, err)
+	id, err := reg.LocalCircuitSetIdentity()
+	require.NoError(t, err)
+	identity, err := id.Marshal()
+	require.NoError(t, err)
+	data, err := os.ReadFile(os.Getenv("WALLET_CHAIN_FIXTURE"))
+	require.NoError(t, err)
+	var state struct{ CircuitIdentity, KeyRecord []byte }
+	require.NoError(t, json.Unmarshal(data, &state))
+	require.Equal(t, identity, state.CircuitIdentity)
+	network, err := auditfield.NetworkDigest("wallet-test-1", [32]byte{1})
+	require.NoError(t, err)
+	record, err := ParseKeyRecord(state.KeyRecord, network, 1)
+	require.NoError(t, err)
+	manifest, err := os.ReadFile(filepath.Join(dir, zk.ArtifactManifestFile))
+	require.NoError(t, err)
+	snapshot, err := record.Snapshot(network, 5, sha256.Sum256(manifest))
+	require.NoError(t, err)
+	sk, err := privacycrypto.ImportAuditSecretKeyBE32(append(make([]byte, 31), 7))
+	require.NoError(t, err)
+	raw, err := os.ReadFile(os.Getenv("CLAIRVEIL_WALLET_TEST_MESSAGES"))
+	require.NoError(t, err)
+	var got []struct {
+		TypeURL   string
+		PI, Value []byte
+	}
+	require.NoError(t, json.Unmarshal(raw, &got))
+	messages := []sdk.Msg{&v2.MsgDeposit{}, &v2.MsgDeposit{}, &v2.MsgTransfer{}, &v2.MsgWithdraw{}}
+	require.Len(t, got, len(messages))
+	for i, msg := range messages {
+		v := got[i]
+		require.Equal(t, sdk.MsgTypeURL(msg), v.TypeURL)
+		require.NoError(t, proto.Unmarshal(v.Value, msg))
+		canonical, err := proto.Marshal(msg)
+		require.NoError(t, err)
+		require.Equal(t, v.Value, canonical)
+		m, err := privacytypes.ValidateAuditMessage(msg)
+		require.NoError(t, err)
+		require.Len(t, v.PI, 23*32)
+		pi := make([][]byte, 23)
+		fields := make([]auditfield.Field32, 23)
+		for j := range pi {
+			pi[j] = v.PI[j*32 : (j+1)*32]
+			copy(fields[j][:], pi[j])
+		}
+		require.NoError(t, VerifyFinalMessageBinding(snapshot, msg, pi))
+		require.NoError(t, VerifyFinalProof(m.Kind(), pi, m.Proof(), reg, id))
+		ctx, err := auditfield.NewAuditContext(m.Kind(), fields[:21])
+		require.NoError(t, err)
+		env, err := auditfield.ParseEnvelopeFrame(m.Kind(), uint8(len(m.Nullifiers())), uint8(len(m.Outputs())), m.Envelope())
+		require.NoError(t, err)
+		plain, err := privacycrypto.DecryptAudit(sk, ctx, env, auditfield.CipherRoot{Left: fields[21], Right: fields[22]})
+		require.NoError(t, err)
+		require.Equal(t, auditfield.Field32(privacytypes.ComputeAssetIDV1("amaroo").FillBytes(make([]byte, 32))), plain.Fields()[0])
+		if i == 2 {
+			require.Equal(t, auditfield.Field32FromUint64(12), plain.Fields()[3])
+			require.Equal(t, auditfield.Field32FromUint64(4), plain.Fields()[8])
+		}
+		pi[7][31] ^= 1
+		require.Error(t, VerifyFinalMessageBinding(snapshot, msg, pi))
+		require.Error(t, VerifyFinalProof(m.Kind(), pi, m.Proof(), reg, id))
+		t.Logf("v0.6.1 canonical wire, PI23, proof and audit plaintext verified for %s", v.TypeURL)
+	}
+}

@@ -113,19 +113,10 @@ func Prepare(input PrepareInput) (*Prepared, error) {
 	if err != nil {
 		return nil, err
 	}
-	context, err := auditfield.NewAuditContext(input.Kind, pi[:21])
+	context, envelope, rootHash, encryptionWitness, err := auditcore.Seal(input.Kind, &pi, input.Plaintext)
 	if err != nil {
 		return nil, err
 	}
-	plain, err := auditfield.NewAuditPlain(input.Kind, input.Plaintext)
-	if err != nil {
-		return nil, err
-	}
-	envelope, rootHash, encryptionWitness, err := auditfield.EncryptAuditForProver(context, plain)
-	if err != nil {
-		return nil, err
-	}
-	pi[21], pi[22] = rootHash.Left, rootHash.Right
 	prepared := &Prepared{
 		snapshot: input.Snapshot, kind: input.Kind, context: context, root: rootHash,
 		envelope: envelope, witness: encryptionWitness, pi: pi, creator: input.Creator,

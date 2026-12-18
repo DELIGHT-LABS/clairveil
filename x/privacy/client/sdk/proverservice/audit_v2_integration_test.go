@@ -18,7 +18,9 @@ import (
 
 	privacyaudit "github.com/DELIGHT-LABS/clairveil/x/privacy/client/sdk/audit"
 	privacydeposit "github.com/DELIGHT-LABS/clairveil/x/privacy/client/sdk/deposit"
+	"github.com/DELIGHT-LABS/clairveil/x/privacy/client/sdk/localprover"
 	privacyprovertransport "github.com/DELIGHT-LABS/clairveil/x/privacy/client/sdk/provertransport"
+	"github.com/DELIGHT-LABS/clairveil/x/privacy/client/sdk/wallet"
 	privacycrypto "github.com/DELIGHT-LABS/clairveil/x/privacy/crypto"
 	privacytypes "github.com/DELIGHT-LABS/clairveil/x/privacy/types"
 	privacyv2 "github.com/DELIGHT-LABS/clairveil/x/privacy/types/v2"
@@ -87,6 +89,42 @@ func TestAuditFieldDepositSDKToProverdRoundTripWithP3Artifacts(t *testing.T) {
 	require.NotEmpty(t, deposit.Proof)
 	require.NotNil(t, deposit.Audit)
 	require.Equal(t, snapshot.Epoch, deposit.Audit.Epoch)
+
+	// The same loopback endpoint must accept the portable wallet request.
+	// Its original verification-key bundle remains entirely client-side.
+	if artifactHash != localprover.ManifestHash() {
+		return
+	}
+	refresh := func(context.Context) (privacyaudit.Snapshot, error) { return snapshot, nil }
+	creator := sdk.AccAddress(bytes.Repeat([]byte{0x31}, 20)).String()
+	tx := wallet.Transaction{Snapshot: snapshot, Creator: creator, AccountPrefix: sdk.GetConfig().GetBech32AccountAddrPrefix(),
+		Denom: "uclair", Amount: note.Amount, ExpiresAtUnix: time.Now().Add(time.Hour).Unix()}
+	portable, err := wallet.PrepareDeposit(tx, bytes.Repeat([]byte{9}, 32), "")
+	require.NoError(t, err)
+	defer portable.Clear()
+	verifier, err := localprover.LoadVerifier(dir, portable.CircuitID())
+	require.NoError(t, err)
+	result, err := portable.ProveWithOnce(context.Background(), privacyprovertransport.HTTPProverClient{BaseURL: server.URL, Client: server.Client()}, verifier, refresh)
+	require.NoError(t, err)
+	var received privacyv2.MsgDeposit
+	require.NoError(t, received.Unmarshal(result.Value()))
+	require.Equal(t, sdk.MsgTypeURL(&received), result.TypeURL())
+	require.Equal(t, note.Amount.String()+"uclair", received.Amount)
+
+	// The full SDK can instead execute a locally loaded circuit without HTTP.
+	local, err := localprover.LoadCompressed(dir, localprover.Deposit)
+	require.NoError(t, err)
+	defer local.Close()
+	second, err := privacydeposit.PrepareAuditV2FromNormalNote(snapshot, creator, received.Amount, note,
+		&privacyv2.OutputEffect{Commitment: commitmentRaw[:], Ciphertext: ciphertext}, tx.ExpiresAtUnix)
+	require.NoError(t, err)
+	secondFull, err := privacydeposit.BuildAuditV2Witness(second, note)
+	require.NoError(t, err)
+	resultMsg, err := privacyprovertransport.ProvePreparedAuditFieldWith(context.Background(), local, second, secondFull, refresh, registry, identity)
+	require.NoError(t, err)
+	require.IsType(t, &privacyv2.MsgDeposit{}, resultMsg)
+	require.False(t, second.ValidFor(snapshot, time.Now()))
+
 }
 
 func auditV2IntegrationSnapshot(t *testing.T, artifactHash [32]byte) privacyaudit.Snapshot {
