@@ -48,7 +48,7 @@ func (v FieldValue) Equal(other FieldValue) bool { return v.value.Equal(&other.v
 // SampleNonzeroFieldValue preserves the legacy nonzero q randomness domain
 // while returning an Fr transport for note and disclosure preimages.
 func SampleNonzeroFieldValue(reader io.Reader) (out FieldValue, err error) {
-	if err = secretprofile.Check(); err != nil {
+	if err = secretprofile.CheckWallet(); err != nil {
 		return out, err
 	}
 	subtle.WithDataIndependentTiming(func() {
@@ -152,7 +152,7 @@ func sharedSecretPoint(p SecretPoint, scalar SecretScalar) (SecretPoint, error) 
 	if !p.valid {
 		return SecretPoint{}, errors.New("invalid SecretPoint")
 	}
-	if err := secretprofile.Check(); err != nil {
+	if err := secretprofile.CheckWallet(); err != nil {
 		return SecretPoint{}, err
 	}
 	n, err := scalar.scalar()

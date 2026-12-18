@@ -38,17 +38,35 @@ func Current() Profile {
 	return p
 }
 
-// Check must succeed before a facade handles cryptographic secrets. It fails
-// closed for unsupported CPUs, purego and explicitly disabled AES acceleration.
+// Check is the native policy, including every audit-key operation. Wallet
+// operations use CheckWallet, which delegates here in all default builds.
 func Check() error { return validate(Current(), os.Getenv("GODEBUG")) }
 
 func validate(p Profile, godebug string) error {
-	if p.PureGo || (p.OS != "darwin" && p.OS != "linux") || (p.Architecture != "arm64" && p.Architecture != "amd64") || !p.AES || !p.PolynomialMultiply {
+	if (p.OS != "darwin" && p.OS != "linux") || (p.Architecture != "arm64" && p.Architecture != "amd64") {
+		return ErrUnsupported
+	}
+	return validateHardware(p, godebug)
+}
+
+func validateMobile(p Profile, godebug string) error {
+	if (p.OS != "ios" && p.OS != "android") || p.Architecture != "arm64" {
+		return ErrUnsupported
+	}
+	return validateHardware(p, godebug)
+}
+
+func validateHardware(p Profile, godebug string) error {
+	if p.PureGo || !p.AES || !p.PolynomialMultiply {
 		return ErrUnsupported
 	}
 	if p.Architecture == "arm64" && !p.DIT {
 		return ErrUnsupported
 	}
+	return checkDebug(godebug)
+}
+
+func checkDebug(godebug string) error {
 	for _, setting := range strings.Split(godebug, ",") {
 		switch setting {
 		case "cpu.all=off", "cpu.aes=off", "cpu.pmull=off", "cpu.pclmulqdq=off", "cpu.dit=off":

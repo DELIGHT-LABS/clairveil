@@ -2,42 +2,34 @@ package types
 
 import (
 	"bytes"
-	"crypto/sha256"
 	"encoding/binary"
 	"fmt"
-	"math"
 	"math/big"
 	"unicode/utf8"
 
-	privacycrypto "github.com/DELIGHT-LABS/clairveil/x/privacy/crypto"
+	"github.com/DELIGHT-LABS/clairveil/x/privacy/protocol/note"
 )
 
 const (
-	FixedPayloadVersionV1 = "privacy-fixed-v2"
-
-	fixedBinaryVersionV1 uint16 = 2
-	NoteMemoCapacityV1          = 128
-
-	NotePlaintextV1Size           = 358
-	DisclosurePlaintextV1Size     = 400
-	EncryptedEnvelopeV1HeaderSize = 20
-
-	symmetricEnvelopeOverheadV1 = 12 + 16
-	eciesEnvelopeOverheadV1     = privacycrypto.CanonicalPointSize + 12 + 16
+	FixedPayloadVersionV1         = note.FixedPayloadVersionV1
+	fixedBinaryVersionV1          = note.FixedBinaryVersionV1
+	NoteMemoCapacityV1            = note.NoteMemoCapacityV1
+	NotePlaintextV1Size           = note.NotePlaintextV1Size
+	DisclosurePlaintextV1Size     = note.DisclosurePlaintextV1Size
+	EncryptedEnvelopeV1HeaderSize = note.EncryptedEnvelopeV1HeaderSize
 )
 
 var (
-	notePlaintextV1DomainTag       = fixedDomainTagV1("clairveil.note-plaintext.v2")
-	disclosurePlaintextV1DomainTag = fixedDomainTagV1("clairveil.disclosure-plaintext.v2")
-	encryptedEnvelopeV1DomainTag   = fixedDomainTagV1("clairveil.encrypted-envelope.v2")
+	notePlaintextV1DomainTag       = note.NotePlaintextV1DomainTag()
+	disclosurePlaintextV1DomainTag = note.DisclosurePlaintextV1DomainTag()
 )
 
-type DisclosurePlaneV1 uint8
+type DisclosurePlaneV1 = note.DisclosurePlaneV1
 
 const (
-	DisclosurePlaneUserV1  DisclosurePlaneV1 = 1
-	DisclosurePlaneFullV1  DisclosurePlaneV1 = 2
-	DisclosureFullMarkerV1 uint32            = math.MaxUint32
+	DisclosurePlaneUserV1  = note.DisclosurePlaneUserV1
+	DisclosurePlaneFullV1  = note.DisclosurePlaneFullV1
+	DisclosureFullMarkerV1 = note.DisclosureFullMarkerV1
 )
 
 // DisclosurePlaintextV1 stores either selected user fields or the complete
@@ -61,14 +53,14 @@ type DisclosurePlaintextV1 struct {
 	DisclosureBlinding   *big.Int
 }
 
-type EncryptedEnvelopeKindV1 uint8
+type EncryptedEnvelopeKindV1 = note.EncryptedEnvelopeKindV1
 
 const (
-	EnvelopeDepositNoteV1        EncryptedEnvelopeKindV1 = 1
-	EnvelopeTransferNoteV1       EncryptedEnvelopeKindV1 = 2
-	EnvelopeUserDisclosureV1     EncryptedEnvelopeKindV1 = 3
-	EnvelopeAuditDisclosureV1    EncryptedEnvelopeKindV1 = 4
-	EnvelopeSelfViewDisclosureV1 EncryptedEnvelopeKindV1 = 5
+	EnvelopeDepositNoteV1        = note.EnvelopeDepositNoteV1
+	EnvelopeTransferNoteV1       = note.EnvelopeTransferNoteV1
+	EnvelopeUserDisclosureV1     = note.EnvelopeUserDisclosureV1
+	EnvelopeAuditDisclosureV1    = note.EnvelopeAuditDisclosureV1
+	EnvelopeSelfViewDisclosureV1 = note.EnvelopeSelfViewDisclosureV1
 )
 
 func MarshalNotePlaintextV1(note *Note) ([]byte, error) {
@@ -81,8 +73,7 @@ func MarshalNotePlaintextV1(note *Note) ([]byte, error) {
 	memo := []byte(note.Memo)
 
 	result := make([]byte, NotePlaintextV1Size)
-	offset := 0
-	offset = putFixedBytes(result, offset, notePlaintextV1DomainTag[:])
+	offset := copy(result, notePlaintextV1DomainTag[:])
 	binary.BigEndian.PutUint16(result[offset:offset+2], fixedBinaryVersionV1)
 	offset += 2
 	// flags/reserved are already zero.
@@ -178,8 +169,7 @@ func MarshalDisclosurePlaintextV1(payload *DisclosurePlaintextV1) ([]byte, error
 		return nil, err
 	}
 	result := make([]byte, DisclosurePlaintextV1Size)
-	offset := 0
-	offset = putFixedBytes(result, offset, disclosurePlaintextV1DomainTag[:])
+	offset := copy(result, disclosurePlaintextV1DomainTag[:])
 	binary.BigEndian.PutUint16(result[offset:offset+2], fixedBinaryVersionV1)
 	offset += 2
 	result[offset] = byte(payload.Plane)
@@ -268,79 +258,28 @@ func UnmarshalDisclosurePlaintextV1(encoded []byte) (*DisclosurePlaintextV1, err
 }
 
 func WrapEncryptedEnvelopeV1(kind EncryptedEnvelopeKindV1, cipherText []byte) ([]byte, error) {
-	expected, err := encryptedCiphertextSizeV1(kind)
-	if err != nil {
-		return nil, err
-	}
-	if len(cipherText) != expected {
-		return nil, fmt.Errorf("encrypted envelope kind %d ciphertext must be exactly %d bytes, got %d", kind, expected, len(cipherText))
-	}
-	result := make([]byte, EncryptedEnvelopeV1HeaderSize+expected)
-	copy(result[:16], encryptedEnvelopeV1DomainTag[:])
-	binary.BigEndian.PutUint16(result[16:18], fixedBinaryVersionV1)
-	result[18] = byte(kind)
-	// result[19] is reserved zero.
-	copy(result[EncryptedEnvelopeV1HeaderSize:], cipherText)
-	return result, nil
+	return note.WrapEncryptedEnvelopeV1(kind, cipherText)
 }
 
 func UnwrapEncryptedEnvelopeV1(encoded []byte, expectedKind EncryptedEnvelopeKindV1) ([]byte, error) {
-	kind, cipherText, err := DecodeEncryptedEnvelopeV1(encoded)
-	if err != nil {
-		return nil, err
-	}
-	if kind != expectedKind {
-		return nil, fmt.Errorf("encrypted envelope kind mismatch: got %d, expected %d", kind, expectedKind)
-	}
-	return cipherText, nil
+	return note.UnwrapEncryptedEnvelopeV1(encoded, expectedKind)
 }
 
-// DecodeEncryptedEnvelopeV1 validates the domain/version/kind/reserved byte
-// and the exact ciphertext length before returning a detached copy.
+// DecodeEncryptedEnvelopeV1 validates the header and returns a detached ciphertext.
 func DecodeEncryptedEnvelopeV1(encoded []byte) (EncryptedEnvelopeKindV1, []byte, error) {
-	if len(encoded) < EncryptedEnvelopeV1HeaderSize {
-		return 0, nil, fmt.Errorf("encrypted envelope is shorter than the %d-byte header", EncryptedEnvelopeV1HeaderSize)
-	}
-	if !bytes.Equal(encoded[:16], encryptedEnvelopeV1DomainTag[:]) {
-		return 0, nil, fmt.Errorf("invalid encrypted envelope domain tag")
-	}
-	if version := binary.BigEndian.Uint16(encoded[16:18]); version != fixedBinaryVersionV1 {
-		return 0, nil, fmt.Errorf("unsupported encrypted envelope version %d", version)
-	}
-	kind := EncryptedEnvelopeKindV1(encoded[18])
-	expectedCiphertext, err := encryptedCiphertextSizeV1(kind)
-	if err != nil {
-		return 0, nil, err
-	}
-	expectedLength := EncryptedEnvelopeV1HeaderSize + expectedCiphertext
-	if len(encoded) != expectedLength {
-		return 0, nil, fmt.Errorf("encrypted envelope kind %d must be exactly %d bytes, got %d", kind, expectedLength, len(encoded))
-	}
-	if encoded[19] != 0 {
-		return 0, nil, fmt.Errorf("encrypted envelope reserved byte must be zero")
-	}
-	return kind, append([]byte(nil), encoded[EncryptedEnvelopeV1HeaderSize:]...), nil
+	return note.DecodeEncryptedEnvelopeV1(encoded)
 }
 
 func EncryptedEnvelopeV1Size(kind EncryptedEnvelopeKindV1) (int, error) {
-	cipherTextSize, err := encryptedCiphertextSizeV1(kind)
-	if err != nil {
-		return 0, err
-	}
-	return EncryptedEnvelopeV1HeaderSize + cipherTextSize, nil
+	return note.EncryptedEnvelopeV1Size(kind)
 }
 
 func encryptedCiphertextSizeV1(kind EncryptedEnvelopeKindV1) (int, error) {
-	switch kind {
-	case EnvelopeDepositNoteV1:
-		return NotePlaintextV1Size + symmetricEnvelopeOverheadV1, nil
-	case EnvelopeTransferNoteV1:
-		return NotePlaintextV1Size + eciesEnvelopeOverheadV1, nil
-	case EnvelopeUserDisclosureV1, EnvelopeAuditDisclosureV1, EnvelopeSelfViewDisclosureV1:
-		return DisclosurePlaintextV1Size + eciesEnvelopeOverheadV1, nil
-	default:
-		return 0, fmt.Errorf("unsupported encrypted envelope kind %d", kind)
+	size, err := note.EncryptedEnvelopeV1Size(kind)
+	if err != nil {
+		return 0, err
 	}
+	return size - EncryptedEnvelopeV1HeaderSize, nil
 }
 
 func validateDisclosurePlaintextV1(payload *DisclosurePlaintextV1) error {
@@ -441,20 +380,9 @@ func validateDisclosureKeyBundleV1(name string, spendX, spendY, viewX, viewY *bi
 	return nil
 }
 
-func fixedDomainTagV1(label string) [16]byte {
-	sum := sha256.Sum256([]byte(label))
-	var result [16]byte
-	copy(result[:], sum[:16])
-	return result
-}
-
-func putFixedBytes(dst []byte, offset int, value []byte) int {
-	copy(dst[offset:offset+len(value)], value)
-	return offset + len(value)
-}
-
 func putFixedField(dst []byte, offset int, value *big.Int) int {
-	return putFixedBytes(dst, offset, value.FillBytes(make([]byte, 32)))
+	value.FillBytes(dst[offset : offset+32])
+	return offset + 32
 }
 
 func readFixedField(encoded []byte, offset int, name string) (*big.Int, int, error) {

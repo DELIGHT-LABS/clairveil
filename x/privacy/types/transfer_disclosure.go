@@ -5,17 +5,19 @@ import (
 	"fmt"
 	"math/big"
 
+	"github.com/DELIGHT-LABS/clairveil/x/privacy/protocol"
+
 	"github.com/consensys/gnark-crypto/ecc/bn254/fr"
 
 	privacycrypto "github.com/DELIGHT-LABS/clairveil/x/privacy/crypto"
 )
 
-const TransferDisclosureRecipientOutputIndex uint32 = 0
-const TransferAuditDisclosureDomain uint32 = 255
+const TransferDisclosureRecipientOutputIndex = protocol.TransferDisclosureRecipientOutputIndex
+const TransferAuditDisclosureDomain = protocol.TransferAuditDisclosureDomain
 
 const (
-	TransferUserDisclosureV2FieldDomain = "CLAIRVEIL_USER_DISCLOSURE_V2"
-	TransferFullDisclosureV2FieldDomain = "CLAIRVEIL_FULL_DISCLOSURE_V2"
+	TransferUserDisclosureV2FieldDomain = protocol.TransferUserDisclosureV2FieldDomain
+	TransferFullDisclosureV2FieldDomain = protocol.TransferFullDisclosureV2FieldDomain
 )
 
 func ComputeTransferDisclosureDigestBytes(

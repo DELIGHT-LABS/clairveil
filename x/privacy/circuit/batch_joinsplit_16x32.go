@@ -1,7 +1,7 @@
 package circuit
 
 import (
-	privacytypes "github.com/DELIGHT-LABS/clairveil/x/privacy/types"
+	"github.com/DELIGHT-LABS/clairveil/x/privacy/protocol"
 	ecc_twistededwards "github.com/consensys/gnark-crypto/ecc/twistededwards"
 	"github.com/consensys/gnark/frontend"
 	"github.com/consensys/gnark/std/algebra/native/twistededwards"
@@ -10,8 +10,8 @@ import (
 )
 
 const (
-	MaxBatchJoinSplitInputs  = int(privacytypes.BatchJoinSplitV1MaxInputs)
-	MaxBatchJoinSplitOutputs = int(privacytypes.BatchJoinSplitV1MaxOutputs)
+	MaxBatchJoinSplitInputs  = int(protocol.BatchJoinSplitV1MaxInputs)
+	MaxBatchJoinSplitOutputs = int(protocol.BatchJoinSplitV1MaxOutputs)
 
 	// Compatibility aliases keep the original feasibility report and its
 	// deterministic fixtures source-compatible with the production circuit.
@@ -99,9 +99,9 @@ func (c *BatchJoinSplit16x32) defineRelation(api frontend.API, finish func([]fro
 	var totalInput frontend.Variable = 0
 	var totalOutput frontend.Variable = 0
 
-	noteCommitmentDomain := privacytypes.DomainFieldV1(privacytypes.NoteCommitmentV1FieldDomain)
-	noteNullifierDomain := privacytypes.DomainFieldV1(privacytypes.NoteNullifierV1FieldDomain)
-	treeNodeDomain := privacytypes.DomainFieldV1(privacytypes.NoteTreeNodeV1FieldDomain)
+	noteCommitmentDomain := protocol.DomainFieldV1(protocol.NoteCommitmentV1FieldDomain)
+	noteNullifierDomain := protocol.DomainFieldV1(protocol.NoteNullifierV1FieldDomain)
+	treeNodeDomain := protocol.DomainFieldV1(protocol.NoteTreeNodeV1FieldDomain)
 
 	for i := 0; i < MaxBatchJoinSplitInputs; i++ {
 		enabled := inputEnabled[i]
@@ -159,9 +159,9 @@ func (c *BatchJoinSplit16x32) defineRelation(api frontend.API, finish func([]fro
 		}
 	}
 
-	userDisclosureDomain := privacytypes.DomainFieldV1(privacytypes.BatchUserDisclosureV2DomainLabel)
-	userDisclosureLeafDomain := privacytypes.DomainFieldV1(privacytypes.BatchUserDisclosureLeafV1DomainLabel)
-	fullDisclosureDomain := privacytypes.DomainFieldV1(privacytypes.BatchFullDisclosureV2DomainLabel)
+	userDisclosureDomain := protocol.DomainFieldV1(protocol.BatchUserDisclosureV2DomainLabel)
+	userDisclosureLeafDomain := protocol.DomainFieldV1(protocol.BatchUserDisclosureLeafV1DomainLabel)
+	fullDisclosureDomain := protocol.DomainFieldV1(protocol.BatchFullDisclosureV2DomainLabel)
 	for i := 0; i < MaxBatchJoinSplitOutputs; i++ {
 		enabled := outputEnabled[i]
 		disabled := api.Sub(1, enabled)
@@ -257,10 +257,10 @@ func (c *BatchJoinSplit16x32) defineRelation(api frontend.API, finish func([]fro
 	assertAmountRange(api, totalInput)
 	api.AssertIsEqual(totalInput, totalOutput)
 
-	computedNullifierRoot := batchVectorRootCircuit(api, &h, privacytypes.BatchVectorNullifierV1, c.InputCount, nullifiers, inputEnabled)
-	computedCommitmentRoot := batchVectorRootCircuit(api, &h, privacytypes.BatchVectorCommitmentV1, c.OutputCount, commitments, outputEnabled)
-	computedUserRoot := batchVectorRootCircuit(api, &h, privacytypes.BatchVectorUserDisclosureV1, c.OutputCount, userDigests, outputEnabled)
-	computedFullRoot := batchVectorRootCircuit(api, &h, privacytypes.BatchVectorFullDisclosureV1, c.OutputCount, fullDigests, outputEnabled)
+	computedNullifierRoot := batchVectorRootCircuit(api, &h, protocol.BatchVectorNullifierV1, c.InputCount, nullifiers, inputEnabled)
+	computedCommitmentRoot := batchVectorRootCircuit(api, &h, protocol.BatchVectorCommitmentV1, c.OutputCount, commitments, outputEnabled)
+	computedUserRoot := batchVectorRootCircuit(api, &h, protocol.BatchVectorUserDisclosureV1, c.OutputCount, userDigests, outputEnabled)
+	computedFullRoot := batchVectorRootCircuit(api, &h, protocol.BatchVectorFullDisclosureV1, c.OutputCount, fullDigests, outputEnabled)
 	api.AssertIsEqual(computedNullifierRoot, c.NullifierRoot)
 	api.AssertIsEqual(computedCommitmentRoot, c.CommitmentRoot)
 	api.AssertIsEqual(computedUserRoot, c.UserDisclosureRoot)
@@ -270,9 +270,9 @@ func (c *BatchJoinSplit16x32) defineRelation(api frontend.API, finish func([]fro
 		return finish(inputCommitments)
 	}
 	intent := batchCircuitHash(&h,
-		privacytypes.DomainFieldV1(privacytypes.BatchTransferIntentV1DomainLabel),
+		protocol.DomainFieldV1(protocol.BatchTransferIntentV1DomainLabel),
 		c.ChainDomainHi, c.ChainDomainLo,
-		privacytypes.DomainFieldV1("clairveil.batch-joinsplit-16x32.v1"),
+		protocol.DomainFieldV1("clairveil.batch-joinsplit-16x32.v1"),
 		c.MerkleRoot,
 		c.InputCount, c.OutputCount,
 		c.AssetID,
@@ -320,14 +320,14 @@ func assertEnabledNonZero(api frontend.API, enabled, value frontend.Variable) {
 func batchVectorRootCircuit(
 	api frontend.API,
 	h *mimc.MiMC,
-	kind privacytypes.BatchVectorKindV1,
+	kind protocol.BatchVectorKindV1,
 	count frontend.Variable,
 	values []frontend.Variable,
 	enabled []frontend.Variable,
 ) frontend.Variable {
-	leafDomain := privacytypes.DomainFieldV1(batchVectorDomainLabel(kind, "leaf"))
-	nodeDomain := privacytypes.DomainFieldV1(batchVectorDomainLabel(kind, "node"))
-	rootDomain := privacytypes.DomainFieldV1(batchVectorDomainLabel(kind, "root"))
+	leafDomain := protocol.DomainFieldV1(batchVectorDomainLabel(kind, "leaf"))
+	nodeDomain := protocol.DomainFieldV1(batchVectorDomainLabel(kind, "node"))
+	rootDomain := protocol.DomainFieldV1(batchVectorDomainLabel(kind, "root"))
 	layer := make([]frontend.Variable, len(values))
 	for i := range values {
 		layer[i] = batchCircuitHash(h, leafDomain, i, enabled[i], values[i])
@@ -342,6 +342,6 @@ func batchVectorRootCircuit(
 	return batchCircuitHash(h, rootDomain, len(values), count, layer[0])
 }
 
-func batchVectorDomainLabel(kind privacytypes.BatchVectorKindV1, part string) string {
+func batchVectorDomainLabel(kind protocol.BatchVectorKindV1, part string) string {
 	return "clairveil.batch-vector." + string(kind) + "." + part + ".v1"
 }

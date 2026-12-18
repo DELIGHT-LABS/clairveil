@@ -2,7 +2,7 @@ package circuit
 
 import (
 	privacycrypto "github.com/DELIGHT-LABS/clairveil/x/privacy/crypto"
-	privacytypes "github.com/DELIGHT-LABS/clairveil/x/privacy/types"
+	"github.com/DELIGHT-LABS/clairveil/x/privacy/protocol"
 	"github.com/consensys/gnark/frontend"
 	"github.com/consensys/gnark/std/algebra/native/twistededwards"
 	"github.com/consensys/gnark/std/hash/mimc"
@@ -106,7 +106,7 @@ func (c *JoinSplitCircuit) defineRelation(api frontend.API, finish func([]fronte
 
 		h.Reset()
 		h.Write(
-			privacytypes.DomainFieldV1(privacytypes.NoteCommitmentV1FieldDomain),
+			protocol.DomainFieldV1(protocol.NoteCommitmentV1FieldDomain),
 			c.InputSpendPubKeys[i].A.X,
 			c.InputSpendPubKeys[i].A.Y,
 			c.InputViewPubKeys[i].A.X,
@@ -126,7 +126,7 @@ func (c *JoinSplitCircuit) defineRelation(api frontend.API, finish func([]fronte
 
 			h.Reset()
 			h.Write(
-				privacytypes.DomainFieldV1(privacytypes.NoteTreeNodeV1FieldDomain),
+				protocol.DomainFieldV1(protocol.NoteTreeNodeV1FieldDomain),
 				j,
 				left,
 				right,
@@ -137,7 +137,7 @@ func (c *JoinSplitCircuit) defineRelation(api frontend.API, finish func([]fronte
 
 		h.Reset()
 		h.Write(
-			privacytypes.DomainFieldV1(privacytypes.NoteNullifierV1FieldDomain),
+			protocol.DomainFieldV1(protocol.NoteNullifierV1FieldDomain),
 			inputCommitment,
 			c.InputRandomness[i],
 			c.InputSpendPubKeys[i].A.X,
@@ -159,7 +159,7 @@ func (c *JoinSplitCircuit) defineRelation(api frontend.API, finish func([]fronte
 	if finish == nil {
 		h.Reset()
 		h.Write(
-			privacycrypto.HashString(privacytypes.NullifierSetV1FieldDomain),
+			privacycrypto.HashString(protocol.NullifierSetV1FieldDomain),
 			NumInputs,
 			c.Nullifiers[0],
 			c.Nullifiers[1],
@@ -167,7 +167,7 @@ func (c *JoinSplitCircuit) defineRelation(api frontend.API, finish func([]fronte
 		nullifierSetDigest := h.Sum()
 		h.Reset()
 		h.Write(
-			privacycrypto.HashString(privacytypes.CommitmentSetV1FieldDomain),
+			privacycrypto.HashString(protocol.CommitmentSetV1FieldDomain),
 			NumOutputs,
 			c.Commitments[0],
 			c.Commitments[1],
@@ -175,10 +175,10 @@ func (c *JoinSplitCircuit) defineRelation(api frontend.API, finish func([]fronte
 		commitmentSetDigest := h.Sum()
 		h.Reset()
 		h.Write(
-			privacycrypto.HashString(privacytypes.TransferIntentV2FieldDomain),
+			privacycrypto.HashString(protocol.TransferIntentV2FieldDomain),
 			c.ChainDomainHi,
 			c.ChainDomainLo,
-			privacycrypto.HashString(privacytypes.JoinSplit2x2V2CircuitKindFieldDomain),
+			privacycrypto.HashString(protocol.JoinSplit2x2V2CircuitKindFieldDomain),
 			c.MerkleRoot,
 			NumInputs,
 			NumOutputs,
@@ -206,7 +206,7 @@ func (c *JoinSplitCircuit) defineRelation(api frontend.API, finish func([]fronte
 
 		h.Reset()
 		h.Write(
-			privacytypes.DomainFieldV1(privacytypes.NoteCommitmentV1FieldDomain),
+			protocol.DomainFieldV1(protocol.NoteCommitmentV1FieldDomain),
 			c.OutputSpendPubKeys[i].A.X,
 			c.OutputSpendPubKeys[i].A.Y,
 			c.OutputViewPubKeys[i].A.X,
@@ -244,7 +244,7 @@ func (c *JoinSplitCircuit) defineRelation(api frontend.API, finish func([]fronte
 
 	h.Reset()
 	h.Write(
-		privacycrypto.HashString(privacytypes.TransferUserDisclosureV2FieldDomain),
+		privacycrypto.HashString(protocol.TransferUserDisclosureV2FieldDomain),
 		c.UserPrivacyPolicy,
 		0,
 		c.Commitments[0],
@@ -268,7 +268,7 @@ func (c *JoinSplitCircuit) defineRelation(api frontend.API, finish func([]fronte
 	api.AssertIsDifferent(c.FullDisclosureBlinding, 0)
 	h.Reset()
 	h.Write(
-		privacycrypto.HashString(privacytypes.TransferFullDisclosureV2FieldDomain),
+		privacycrypto.HashString(protocol.TransferFullDisclosureV2FieldDomain),
 		AuditDisclosureFullMask,
 		0,
 		c.Commitments[0],

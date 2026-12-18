@@ -138,3 +138,7 @@ wallet-bundles:
 .PHONY: wallet-verify
 wallet-verify:
 	python3 -B scripts/wallet-bundles/verify.py "$(WALLET_OUT)"
+
+.PHONY: wallet-portability
+wallet-portability:
+	bash scripts/wallet-bundles/check-portability.sh

@@ -8,7 +8,7 @@ import (
 	"math"
 	"math/big"
 
-	"github.com/consensys/gnark-crypto/ecc/bn254/fr"
+	"github.com/DELIGHT-LABS/clairveil/x/privacy/protocol"
 
 	privacycrypto "github.com/DELIGHT-LABS/clairveil/x/privacy/crypto"
 )
@@ -21,13 +21,13 @@ const (
 	TransferPayloadV1ByteDomain   = "clairveil.transfer-payload.v1"
 	WithdrawRecipientV1ByteDomain = "clairveil.withdraw-recipient.v1"
 
-	TransferIntentV2FieldDomain = "CLAIRVEIL_TRANSFER_INTENT_V2"
-	SpendIntentV2FieldDomain    = "CLAIRVEIL_SPEND_INTENT_V2"
-	NullifierSetV1FieldDomain   = "CLAIRVEIL_NULLIFIER_SET_V1"
-	CommitmentSetV1FieldDomain  = "CLAIRVEIL_COMMITMENT_SET_V1"
+	TransferIntentV2FieldDomain = protocol.TransferIntentV2FieldDomain
+	SpendIntentV2FieldDomain    = protocol.SpendIntentV2FieldDomain
+	NullifierSetV1FieldDomain   = protocol.NullifierSetV1FieldDomain
+	CommitmentSetV1FieldDomain  = protocol.CommitmentSetV1FieldDomain
 
-	JoinSplit2x2V2CircuitKindFieldDomain = "CLAIRVEIL_JOINSPLIT_2X2_V2"
-	SpendV2CircuitKindFieldDomain        = "CLAIRVEIL_SPEND_V2"
+	JoinSplit2x2V2CircuitKindFieldDomain = protocol.JoinSplit2x2V2CircuitKindFieldDomain
+	SpendV2CircuitKindFieldDomain        = protocol.SpendV2CircuitKindFieldDomain
 
 	CanonicalTransferPayloadFormatVersion uint32 = 1
 )
@@ -288,13 +288,7 @@ func ComputeSpendIntentV2(input SpendIntentV2Input) (*big.Int, error) {
 }
 
 func validateIntentFieldElement(name string, value *big.Int) error {
-	if value == nil {
-		return fmt.Errorf("%s is required", name)
-	}
-	if value.Sign() < 0 || value.Cmp(fr.Modulus()) >= 0 {
-		return fmt.Errorf("%s must be a canonical BN254 field element", name)
-	}
-	return nil
+	return protocol.ValidateIntentFieldElement(name, value)
 }
 
 func fitsUnsignedBits(value *big.Int, bits int) bool {

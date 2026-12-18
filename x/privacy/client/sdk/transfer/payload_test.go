@@ -74,6 +74,16 @@ func TestJoinSplitStructuredSigningBoundaryRejectsSecretProjectionMutationBefore
 	require.Len(t, signer.requests, 1)
 	valid := signer.requests[0]
 
+	// Keep the mutation inside Fr. Flipping the high byte sometimes made the
+	// randomized fixture fail decoding before the preimage check under test.
+	differentDigest := func(original []byte) []byte {
+		replacement := fieldValueBytes(privacycrypto.FieldValueFromUint64(1))
+		if bytes.Equal(original, replacement) {
+			replacement[31] = 2
+		}
+		return replacement
+	}
+
 	tests := []struct {
 		name   string
 		want   string
@@ -156,15 +166,15 @@ func TestJoinSplitStructuredSigningBoundaryRejectsSecretProjectionMutationBefore
 			name: "user_disclosure_digest",
 			want: "user disclosure preimage does not match",
 			mutate: func(request *JoinSplitOwnerIntentSigningRequestV1) {
-				request.Effect.UserDisclosureDigest[0] ^= 1
+				request.Effect.UserDisclosureDigest = differentDigest(request.Effect.UserDisclosureDigest)
 			},
 		},
 		{
 			name: "audit_disclosure_digest",
 			want: "audit disclosure preimage does not match",
 			mutate: func(request *JoinSplitOwnerIntentSigningRequestV1) {
-				request.Effect.AuditDisclosureDigest[0] ^= 1
-				request.Effect.SelfViewDisclosureDigest[0] ^= 1
+				request.Effect.AuditDisclosureDigest = differentDigest(request.Effect.AuditDisclosureDigest)
+				request.Effect.SelfViewDisclosureDigest = bytes.Clone(request.Effect.AuditDisclosureDigest)
 			},
 		},
 	}

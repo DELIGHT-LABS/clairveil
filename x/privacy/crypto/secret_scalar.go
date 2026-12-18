@@ -37,7 +37,7 @@ func (SecretScalar) MarshalJSON() ([]byte, error) {
 // ImportNonzeroScalarBE32 strictly imports a persisted private key. Seeds are
 // not private-key encodings and must use DeriveIdentityScalarSeed32 instead.
 func ImportNonzeroScalarBE32(in []byte) (out SecretScalar, err error) {
-	if err = secretprofile.Check(); err != nil {
+	if err = secretprofile.CheckWallet(); err != nil {
 		return SecretScalar{}, err
 	}
 	subtle.WithDataIndependentTiming(func() { out, err = importNonzeroScalarBE32(in) })
@@ -45,7 +45,7 @@ func ImportNonzeroScalarBE32(in []byte) (out SecretScalar, err error) {
 }
 
 func importNonzeroScalarBE32(in []byte) (SecretScalar, error) {
-	if err := secretprofile.Check(); err != nil {
+	if err := secretprofile.CheckWallet(); err != nil {
 		return SecretScalar{}, err
 	}
 	n, err := scalarct.ParseNonzeroScalarBE32(in)
@@ -58,7 +58,7 @@ func importNonzeroScalarBE32(in []byte) (SecretScalar, error) {
 // DeriveIdentityScalarSeed32 preserves the legacy seed mod q derivation and
 // maps only a zero result to one.
 func DeriveIdentityScalarSeed32(seed [32]byte) (result SecretScalar, err error) {
-	if err = secretprofile.Check(); err != nil {
+	if err = secretprofile.CheckWallet(); err != nil {
 		return SecretScalar{}, err
 	}
 	subtle.WithDataIndependentTiming(func() { result = SecretScalar{value: scalarct.DeriveIdentityScalarSeed32(seed)} })
@@ -68,7 +68,7 @@ func DeriveIdentityScalarSeed32(seed [32]byte) (result SecretScalar, err error) 
 // SampleSecretScalar samples a fresh nonzero scalar from reader. Nil uses the
 // system CSPRNG. Reader failures are returned without a fallback.
 func SampleSecretScalar(reader io.Reader) (out SecretScalar, err error) {
-	if err = secretprofile.Check(); err != nil {
+	if err = secretprofile.CheckWallet(); err != nil {
 		return SecretScalar{}, err
 	}
 	subtle.WithDataIndependentTiming(func() { out, err = sampleSecretScalar(reader) })
@@ -76,7 +76,7 @@ func SampleSecretScalar(reader io.Reader) (out SecretScalar, err error) {
 }
 
 func sampleSecretScalar(reader io.Reader) (SecretScalar, error) {
-	if err := secretprofile.Check(); err != nil {
+	if err := secretprofile.CheckWallet(); err != nil {
 		return SecretScalar{}, err
 	}
 	if reader == nil {
@@ -105,7 +105,7 @@ func (s SecretScalar) scalar() (scalarct.NonzeroScalar, error) {
 // PublicKey derives [s]G through the fixed 256-bit Edwards path and converts
 // the resulting public coordinates at this explicit compatibility boundary.
 func PublicKey(s SecretScalar) (out *crypto_tedwards.PointAffine, err error) {
-	if err = secretprofile.Check(); err != nil {
+	if err = secretprofile.CheckWallet(); err != nil {
 		return nil, err
 	}
 	subtle.WithDataIndependentTiming(func() { out, err = publicKey(s) })
@@ -113,7 +113,7 @@ func PublicKey(s SecretScalar) (out *crypto_tedwards.PointAffine, err error) {
 }
 
 func publicKey(s SecretScalar) (*crypto_tedwards.PointAffine, error) {
-	if err := secretprofile.Check(); err != nil {
+	if err := secretprofile.CheckWallet(); err != nil {
 		return nil, err
 	}
 	n, err := s.scalar()

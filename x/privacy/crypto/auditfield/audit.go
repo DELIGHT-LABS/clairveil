@@ -54,7 +54,7 @@ func (w EncryptionWitness) ToProverWitnessBE32() ([32]byte, error) {
 // does and retains r solely for the integrated circuit's private witness.
 // It accepts no caller-selected scalar, nonce, raw T, or arbitrary AD.
 func EncryptAuditForProver(context AuditContext, plain AuditPlain) (EnvelopeFrame, CipherRoot, EncryptionWitness, error) {
-	if err := secretprofile.Check(); err != nil {
+	if err := secretprofile.CheckWallet(); err != nil {
 		return EnvelopeFrame{}, CipherRoot{}, EncryptionWitness{}, err
 	}
 	r, err := scalarct.SampleNonzeroScalar(rand.Reader)

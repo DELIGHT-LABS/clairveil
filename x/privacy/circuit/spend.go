@@ -8,7 +8,7 @@ import (
 
 	"github.com/DELIGHT-LABS/clairveil/x/privacy/amount"
 	privacycrypto "github.com/DELIGHT-LABS/clairveil/x/privacy/crypto"
-	privacytypes "github.com/DELIGHT-LABS/clairveil/x/privacy/types"
+	"github.com/DELIGHT-LABS/clairveil/x/privacy/protocol"
 	ecc_twistededwards "github.com/consensys/gnark-crypto/ecc/twistededwards"
 )
 
@@ -56,7 +56,7 @@ func (c *SpendCircuit) defineRelation(api frontend.API, finish func(frontend.Var
 	assertCanonicalEdDSASignature(api, curve, c.Signature)
 
 	h.Write(
-		privacytypes.DomainFieldV1(privacytypes.NoteCommitmentV1FieldDomain),
+		protocol.DomainFieldV1(protocol.NoteCommitmentV1FieldDomain),
 		c.ReceiverSpendPubKey.A.X,
 		c.ReceiverSpendPubKey.A.Y,
 		c.ReceiverViewPubKey.A.X,
@@ -74,7 +74,7 @@ func (c *SpendCircuit) defineRelation(api frontend.API, finish func(frontend.Var
 		right := api.Select(c.PathHelper[i], currentHash, c.Path[i])
 		h.Reset()
 		h.Write(
-			privacytypes.DomainFieldV1(privacytypes.NoteTreeNodeV1FieldDomain),
+			protocol.DomainFieldV1(protocol.NoteTreeNodeV1FieldDomain),
 			i,
 			left,
 			right,
@@ -86,10 +86,10 @@ func (c *SpendCircuit) defineRelation(api frontend.API, finish func(frontend.Var
 	if finish == nil {
 		h.Reset()
 		h.Write(
-			privacycrypto.HashString(privacytypes.SpendIntentV2FieldDomain),
+			privacycrypto.HashString(protocol.SpendIntentV2FieldDomain),
 			c.ChainDomainHi,
 			c.ChainDomainLo,
-			privacycrypto.HashString(privacytypes.SpendV2CircuitKindFieldDomain),
+			privacycrypto.HashString(protocol.SpendV2CircuitKindFieldDomain),
 			c.MerkleRoot,
 			c.Nullifier,
 			c.Amount,
@@ -109,7 +109,7 @@ func (c *SpendCircuit) defineRelation(api frontend.API, finish func(frontend.Var
 
 	h.Reset()
 	h.Write(
-		privacytypes.DomainFieldV1(privacytypes.NoteNullifierV1FieldDomain),
+		protocol.DomainFieldV1(protocol.NoteNullifierV1FieldDomain),
 		noteCommitment,
 		c.Randomness,
 		c.ReceiverSpendPubKey.A.X,

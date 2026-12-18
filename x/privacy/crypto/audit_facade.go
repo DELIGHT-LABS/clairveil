@@ -78,7 +78,7 @@ func auditKeyFromSecret(sk AuditSecretKey) (AuditKey, error) {
 // system CSPRNG. The only caller-controlled values are typed fixed context
 // and plaintext; arbitrary T, AD, nonce, or raw field cipher APIs are absent.
 func EncryptAudit(context AuditContext, plain AuditPlain) (AuditEnvelope, AuditCipherRoot, error) {
-	if err := secretprofile.Check(); err != nil {
+	if err := secretprofile.CheckWallet(); err != nil {
 		return AuditEnvelope{}, AuditCipherRoot{}, err
 	}
 	var envelope AuditEnvelope

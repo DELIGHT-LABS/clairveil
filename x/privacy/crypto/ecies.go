@@ -1,18 +1,15 @@
 package crypto
 
 import (
-	"crypto/aes"
-	"crypto/cipher"
 	"crypto/rand"
 	"crypto/sha256"
 	"crypto/subtle"
 	"errors"
 	"fmt"
-	"github.com/DELIGHT-LABS/clairveil/x/privacy/crypto/internal/ctbn254/secretmem"
-	"io"
 
 	"github.com/consensys/gnark-crypto/ecc/bn254/twistededwards"
 
+	"github.com/DELIGHT-LABS/clairveil/x/privacy/crypto/internal/ctbn254/secretmem"
 	"github.com/DELIGHT-LABS/clairveil/x/privacy/crypto/internal/ctbn254/secretprofile"
 )
 
@@ -28,7 +25,7 @@ var ErrViewTagMismatch = errors.New("view tag mismatch")
 // AsymEncrypt preserves the legacy wire [compressed ephemeral|nonce|AES-GCM]
 // while performing ECDH in the fixed-schedule Edwards backend.
 func AsymEncrypt(msg []byte, receiverPubKey twistededwards.PointAffine) (out []byte, err error) {
-	if err = secretprofile.Check(); err != nil {
+	if err = secretprofile.CheckWallet(); err != nil {
 		return nil, err
 	}
 	subtle.WithDataIndependentTiming(func() {
@@ -40,7 +37,7 @@ func AsymEncrypt(msg []byte, receiverPubKey twistededwards.PointAffine) (out []b
 }
 
 func AsymEncryptWithViewTag(msg []byte, receiverPubKey twistededwards.PointAffine, outputCommitment []byte, outputIndex uint32) (out, tag []byte, err error) {
-	if err = secretprofile.Check(); err != nil {
+	if err = secretprofile.CheckWallet(); err != nil {
 		return nil, nil, err
 	}
 	subtle.WithDataIndependentTiming(func() { out, tag, err = asymEncryptWithViewTag(msg, receiverPubKey, outputCommitment, outputIndex) })
@@ -61,7 +58,7 @@ func asymEncryptWithViewTag(msg []byte, receiverPubKey twistededwards.PointAffin
 }
 
 func asymEncrypt(msg []byte, receiverPubKey twistededwards.PointAffine) ([]byte, SecretPoint, error) {
-	if err := secretprofile.Check(); err != nil {
+	if err := secretprofile.CheckWallet(); err != nil {
 		return nil, SecretPoint{}, err
 	}
 	receiver, err := SecretPointFromPublic(receiverPubKey)
@@ -134,7 +131,7 @@ func deriveViewTag(sharedPoint SecretPoint, outputCommitment []byte, outputIndex
 // AsymDecrypt accepts only the opaque typed private scalar. It never falls
 // back to math/big and returns no plaintext after a tag failure.
 func AsymDecrypt(fullCipherBytes []byte, myPrivKey SecretScalar) (out []byte, err error) {
-	if err = secretprofile.Check(); err != nil {
+	if err = secretprofile.CheckWallet(); err != nil {
 		return nil, err
 	}
 	subtle.WithDataIndependentTiming(func() { out, err = asymDecrypt(fullCipherBytes, myPrivKey) })
@@ -150,7 +147,7 @@ func asymDecrypt(fullCipherBytes []byte, myPrivKey SecretScalar) ([]byte, error)
 }
 
 func AsymDecryptWithViewTag(fullCipherBytes []byte, myPrivKey SecretScalar, outputCommitment []byte, outputIndex uint32, expectedViewTag []byte) (out []byte, err error) {
-	if err = secretprofile.Check(); err != nil {
+	if err = secretprofile.CheckWallet(); err != nil {
 		return nil, err
 	}
 	subtle.WithDataIndependentTiming(func() {
@@ -210,19 +207,7 @@ func encryptWithSharedPoint(sharedPoint SecretPoint, plaintext []byte) ([]byte, 
 	defer clear(sharedBytes[:])
 	key := sha256.Sum256(sharedBytes[:])
 	defer clear(key[:])
-	block, err := aes.NewCipher(key[:])
-	if err != nil {
-		return nil, err
-	}
-	gcm, err := cipher.NewGCM(block)
-	if err != nil {
-		return nil, err
-	}
-	nonce := make([]byte, gcm.NonceSize())
-	if _, err := io.ReadFull(rand.Reader, nonce); err != nil {
-		return nil, err
-	}
-	return gcm.Seal(nonce, nonce, plaintext, nil), nil
+	return sealWallet(key[:], plaintext)
 }
 
 func decryptAsymCiphertext(ephemeral SecretPoint, nonce, ciphertext []byte, myPrivKey SecretScalar) ([]byte, error) {
@@ -243,15 +228,7 @@ func decryptWithSharedPoint(sharedPoint SecretPoint, nonce, ciphertext []byte) (
 	defer clear(sharedBytes[:])
 	key := sha256.Sum256(sharedBytes[:])
 	defer clear(key[:])
-	block, err := aes.NewCipher(key[:])
-	if err != nil {
-		return nil, err
-	}
-	gcm, err := cipher.NewGCM(block)
-	if err != nil {
-		return nil, err
-	}
-	plaintext, err := gcm.Open(nil, nonce, ciphertext, nil)
+	plaintext, err := openWalletGCM(key[:], nonce, ciphertext)
 	if err != nil {
 		return nil, errors.New("decryption failed (wrong key or corrupted data)")
 	}

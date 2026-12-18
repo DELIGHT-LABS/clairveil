@@ -53,3 +53,28 @@ func TestCheckRejectsDisabledAcceleration(t *testing.T) {
 		}
 	}
 }
+
+func TestWalletHardwareDoesNotWidenNativeProfile(t *testing.T) {
+	for _, os := range []string{"android", "ios"} {
+		p := Profile{OS: os, Architecture: "arm64", AES: true, PolynomialMultiply: true, DIT: true}
+		if validate(p, "") == nil || validateMobile(p, "") != nil {
+			t.Fatalf("wallet role not isolated for %s", os)
+		}
+		for _, change := range []func(*Profile){
+			func(p *Profile) { p.OS = "js" }, func(p *Profile) { p.Architecture = "amd64" },
+			func(p *Profile) { p.PureGo = true }, func(p *Profile) { p.AES = false },
+			func(p *Profile) { p.PolynomialMultiply = false }, func(p *Profile) { p.DIT = false },
+		} {
+			bad := p
+			change(&bad)
+			if validateMobile(bad, "") == nil {
+				t.Fatal("unsupported mobile profile accepted")
+			}
+		}
+		for _, flag := range []string{"cpu.all=off", "cpu.pmull=off", "cpu.dit=off", "cpu.aes=off"} {
+			if validateMobile(p, flag) == nil {
+				t.Fatal("disabled acceleration accepted")
+			}
+		}
+	}
+}

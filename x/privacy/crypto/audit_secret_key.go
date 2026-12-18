@@ -5,6 +5,7 @@ import (
 	"io"
 
 	"github.com/DELIGHT-LABS/clairveil/x/privacy/crypto/internal/ctbn254/scalarct"
+	"github.com/DELIGHT-LABS/clairveil/x/privacy/crypto/internal/ctbn254/secretprofile"
 )
 
 // AuditSecretKey is a distinct role from wallet spend/view SecretScalar.
@@ -13,6 +14,9 @@ import (
 type AuditSecretKey struct{ secret SecretScalar }
 
 func ImportAuditSecretKeyBE32(raw []byte) (AuditSecretKey, error) {
+	if err := secretprofile.Check(); err != nil {
+		return AuditSecretKey{}, err
+	}
 	scalar, err := ImportNonzeroScalarBE32(raw)
 	if err != nil {
 		return AuditSecretKey{}, err
@@ -20,6 +24,9 @@ func ImportAuditSecretKeyBE32(raw []byte) (AuditSecretKey, error) {
 	return AuditSecretKey{secret: scalar}, nil
 }
 func SampleAuditSecretKey(reader io.Reader) (AuditSecretKey, error) {
+	if err := secretprofile.Check(); err != nil {
+		return AuditSecretKey{}, err
+	}
 	scalar, err := SampleSecretScalar(reader)
 	if err != nil {
 		return AuditSecretKey{}, err

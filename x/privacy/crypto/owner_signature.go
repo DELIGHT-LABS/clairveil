@@ -14,7 +14,7 @@ import (
 // SignOwnerIntent creates the existing R||S EdDSA owner signature with a
 // nonzero scalar nonce. It retries a fresh nonce if the response is zero.
 func SignOwnerIntent(message [32]byte, secret SecretScalar, reader io.Reader) (out []byte, err error) {
-	if err = secretprofile.Check(); err != nil {
+	if err = secretprofile.CheckWallet(); err != nil {
 		return nil, err
 	}
 	subtle.WithDataIndependentTiming(func() { out, err = signOwnerIntent(message, secret, reader) })
@@ -22,7 +22,7 @@ func SignOwnerIntent(message [32]byte, secret SecretScalar, reader io.Reader) (o
 }
 
 func signOwnerIntent(message [32]byte, secret SecretScalar, reader io.Reader) ([]byte, error) {
-	if err := secretprofile.Check(); err != nil {
+	if err := secretprofile.CheckWallet(); err != nil {
 		return nil, err
 	}
 	msg, err := ParseFieldValueBE32(message[:])

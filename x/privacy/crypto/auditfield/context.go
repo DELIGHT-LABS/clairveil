@@ -161,7 +161,7 @@ type AuditPlain struct {
 }
 
 func NewAuditPlain(kind Kind, fields []Field32) (out AuditPlain, err error) {
-	if err = secretprofile.Check(); err != nil {
+	if err = secretprofile.CheckWallet(); err != nil {
 		return AuditPlain{}, err
 	}
 	subtle.WithDataIndependentTiming(func() { out, err = newAuditPlain(kind, fields) })

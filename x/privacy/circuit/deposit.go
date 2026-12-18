@@ -1,7 +1,7 @@
 package circuit
 
 import (
-	privacytypes "github.com/DELIGHT-LABS/clairveil/x/privacy/types"
+	"github.com/DELIGHT-LABS/clairveil/x/privacy/protocol"
 	"github.com/consensys/gnark/frontend"
 	"github.com/consensys/gnark/std/algebra/native/twistededwards"
 	"github.com/consensys/gnark/std/hash/mimc"
@@ -28,7 +28,7 @@ func (c *DepositCircuit) Define(api frontend.API) error {
 	assertPrimeSubgroupPoint(api, curve, c.ReceiverViewPubKey)
 
 	h.Write(
-		privacytypes.DomainFieldV1(privacytypes.NoteCommitmentV1FieldDomain),
+		protocol.DomainFieldV1(protocol.NoteCommitmentV1FieldDomain),
 		c.ReceiverSpendPubKey.X,
 		c.ReceiverSpendPubKey.Y,
 		c.ReceiverViewPubKey.X,

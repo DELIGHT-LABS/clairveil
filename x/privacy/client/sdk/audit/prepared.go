@@ -6,13 +6,12 @@ package audit
 
 import (
 	"bytes"
-	"crypto/sha256"
 	"fmt"
 	"math/big"
 	"time"
 
 	privacyamount "github.com/DELIGHT-LABS/clairveil/x/privacy/amount"
-	privacycrypto "github.com/DELIGHT-LABS/clairveil/x/privacy/crypto"
+	"github.com/DELIGHT-LABS/clairveil/x/privacy/client/sdk/internal/auditcore"
 	"github.com/DELIGHT-LABS/clairveil/x/privacy/crypto/auditfield"
 	privacytypes "github.com/DELIGHT-LABS/clairveil/x/privacy/types"
 	privacyv2 "github.com/DELIGHT-LABS/clairveil/x/privacy/types/v2"
@@ -22,39 +21,8 @@ import (
 	sdk "github.com/cosmos/cosmos-sdk/types"
 )
 
-// Snapshot is the complete public namespace of a prepared v2 transaction.
-// ArtifactHash is the canonical SHA-256 of the active artifact manifest, not
-// an operator supplied label. A change to any field invalidates preparation.
-type Snapshot struct {
-	Network      [32]byte
-	Epoch        uint64
-	Key          auditfield.AuditKey
-	StateHeight  int64
-	ArtifactHash [32]byte
-}
-
-func (s Snapshot) Validate() error {
-	if s.Epoch == 0 || s.StateHeight < 0 {
-		return fmt.Errorf("invalid audit key snapshot")
-	}
-	if s.Network == ([32]byte{}) || s.ArtifactHash == ([32]byte{}) {
-		return fmt.Errorf("audit key snapshot requires network and artifact identities")
-	}
-	point := s.Key.Point().Bytes()
-	key, err := auditfield.ParseAuditKey(point, s.Key.IDBytes())
-	if err != nil || key.ID() != s.Key.ID() {
-		return fmt.Errorf("invalid audit key snapshot")
-	}
-	return nil
-}
-
-// SameNamespace reports whether two snapshots can safely reuse a prepared
-// message. StateHeight intentionally does not participate: a newer query with
-// the same network/key/artifacts may retransmit the exact same bytes.
-func (s Snapshot) SameNamespace(other Snapshot) bool {
-	return s.Network == other.Network && s.Epoch == other.Epoch &&
-		s.Key.ID() == other.Key.ID() && s.ArtifactHash == other.ArtifactHash
-}
+// Snapshot is the authenticated public namespace shared with the portable SDK.
+type Snapshot = auditcore.Snapshot
 
 // PrepareInput contains only data that is either committed by the final
 // message or is a private plaintext relation witness. For deposit and
@@ -168,48 +136,15 @@ func Prepare(input PrepareInput) (*Prepared, error) {
 }
 
 func buildPublicInputs(input PrepareInput, inputs, outputs []auditfield.Field32, aux []auditfield.AuxOutput, auxBytes []byte, root auditfield.Field32) ([23]auditfield.Field32, error) {
-	var pi [23]auditfield.Field32
-	pi[0], pi[1] = auditfield.DigestFields(input.Snapshot.Network)
-	pi[2], pi[3] = auditfield.DigestFields(input.Snapshot.Key.ID())
-	pi[4] = auditfield.Field32FromUint64(input.Snapshot.Epoch)
-	x, y, err := input.Snapshot.Key.Point().Coordinates()
-	if err != nil {
-		return pi, err
-	}
-	pi[5], pi[6] = x, y
-	pi[7] = auditfield.Field32FromUint64(uint64(input.ExpiresAtUnix))
-	pi[8] = root
-	pi[9], pi[10] = auditfield.Field32FromUint64(uint64(len(inputs))), auditfield.Field32FromUint64(uint64(len(outputs)))
-	pi[11], err = vectorRoot(input.Kind, privacytypes.BatchVectorNullifierV1, inputs)
-	if err != nil {
-		return pi, err
-	}
-	pi[12], err = vectorRoot(input.Kind, privacytypes.BatchVectorCommitmentV1, outputs)
-	if err != nil {
-		return pi, err
-	}
-	if err := disclosureRoots(input.Kind, input.Outputs, aux, &pi); err != nil {
-		return pi, err
-	}
+	data := auditcore.PublicData{Snapshot: input.Snapshot, Kind: input.Kind, ExpiresAtUnix: input.ExpiresAtUnix, PublicAsset: input.PublicAsset, Principal: input.Principal}
 	if input.Kind == auditfield.KindDeposit || input.Kind == auditfield.KindWithdraw {
-		coin, err := parseAuditCoin(input.Amount, input.Kind)
+		parsed, err := parseAuditCoin(input.Amount, input.Kind)
 		if err != nil {
-			return pi, err
+			return [23]auditfield.Field32{}, err
 		}
-		asset, err := auditfield.ParseField32(input.PublicAsset)
-		if err != nil || asset.IsZero() {
-			return pi, fmt.Errorf("canonical nonzero public asset is required")
-		}
-		digest, err := auditfield.PublicTargetDigest(input.Kind, input.Principal)
-		if err != nil {
-			return pi, err
-		}
-		pi[15], pi[16] = auditfield.Field32(coin.Bytes32()), asset
-		pi[17], pi[18] = auditfield.DigestFields(digest)
+		data.Amount = parsed
 	}
-	h := sha256.Sum256(append([]byte(auditfield.AuditAuxDomain), auxBytes...))
-	pi[19], pi[20] = auditfield.DigestFields(h)
-	return pi, nil
+	return auditcore.BuildPublicInputs(data, inputs, outputs, aux, auxBytes, root)
 }
 
 func parseAuditCoin(value string, kind auditfield.Kind) (privacyamount.Amount128, error) {
@@ -238,73 +173,6 @@ func parseUniqueFields(raw [][]byte, name string) ([]auditfield.Field32, error) 
 		values[i] = field
 	}
 	return values, nil
-}
-
-func vectorRoot(kind auditfield.Kind, label privacytypes.BatchVectorKindV1, values []auditfield.Field32) (auditfield.Field32, error) {
-	if len(values) == 0 {
-		return auditfield.Field32{}, nil
-	}
-	capacity := len(values)
-	if kind == auditfield.KindBatch16x32 {
-		capacity = 32
-		if label == privacytypes.BatchVectorNullifierV1 {
-			capacity = 16
-		}
-	}
-	vector := make([]*big.Int, capacity)
-	for i := range vector {
-		vector[i] = new(big.Int)
-		if i < len(values) {
-			vector[i].SetBytes(values[i][:])
-		}
-	}
-	root, err := privacytypes.ComputeBatchVectorRootV1(label, uint32(len(values)), vector)
-	if err != nil {
-		return auditfield.Field32{}, err
-	}
-	return auditfield.ParseField32(root.FillBytes(make([]byte, auditfield.FieldSize)))
-}
-
-func disclosureRoots(kind auditfield.Kind, outputs []*privacyv2.OutputEffect, aux []auditfield.AuxOutput, pi *[23]auditfield.Field32) error {
-	switch kind {
-	case auditfield.KindDeposit, auditfield.KindWithdraw:
-		return nil
-	case auditfield.KindTransfer2x2:
-		if len(outputs) != 2 || len(aux) != 2 {
-			return fmt.Errorf("transfer requires two outputs")
-		}
-		value := privacycrypto.MimcHash(privacytypes.DomainFieldV1("clairveil.audit.user-2x2.v1"), new(big.Int).SetUint64(uint64(outputs[0].UserPrivacyPolicy)), new(big.Int).SetBytes(aux[0].UserDigest[:]))
-		root, err := auditfield.ParseField32(value.FillBytes(make([]byte, auditfield.FieldSize)))
-		if err != nil {
-			return err
-		}
-		pi[13], pi[14] = root, aux[0].SelfFullDigest
-		return nil
-	case auditfield.KindBatch16x32:
-		policies := make([]uint32, 32)
-		digests := make([]*big.Int, 32)
-		fulls := make([]auditfield.Field32, len(aux))
-		for i := range digests {
-			digests[i] = new(big.Int)
-			if i < len(aux) {
-				policies[i] = outputs[i].UserPrivacyPolicy
-				digests[i].SetBytes(aux[i].UserDigest[:])
-				fulls[i] = aux[i].SelfFullDigest
-			}
-		}
-		root, err := privacytypes.ComputeBatchUserDisclosureVectorRootV1(uint32(len(aux)), policies, digests)
-		if err != nil {
-			return err
-		}
-		pi[13], err = auditfield.ParseField32(root.FillBytes(make([]byte, auditfield.FieldSize)))
-		if err != nil {
-			return err
-		}
-		pi[14], err = vectorRoot(kind, privacytypes.BatchVectorFullDisclosureV1, fulls)
-		return err
-	default:
-		return fmt.Errorf("unsupported audit kind")
-	}
 }
 
 func (p *Prepared) Snapshot() Snapshot    { return p.snapshot }
@@ -344,20 +212,7 @@ func (p *Prepared) OwnerIntent() ([32]byte, error) {
 	if p.kind != auditfield.KindWithdraw && p.kind != auditfield.KindTransfer2x2 && p.kind != auditfield.KindBatch16x32 {
 		return [32]byte{}, fmt.Errorf("deposit does not have an owner intent signature")
 	}
-	t, err := p.context.T(p.envelope.Nonce())
-	if err != nil {
-		return [32]byte{}, err
-	}
-	fields := make([]*big.Int, 0, len(t)+3)
-	fields = append(fields, privacytypes.DomainFieldV1(auditfield.AuditOwnerIntentDomain))
-	for _, field := range t {
-		fields = append(fields, new(big.Int).SetBytes(field[:]))
-	}
-	fields = append(fields, new(big.Int).SetBytes(p.root.Left[:]), new(big.Int).SetBytes(p.root.Right[:]))
-	value := privacycrypto.MimcHash(fields...)
-	var result [32]byte
-	copy(result[:], value.FillBytes(make([]byte, 32)))
-	return result, nil
+	return auditcore.OwnerIntent(p.context, p.envelope.Nonce(), p.root)
 }
 
 // ProverScalarBE32 is an explicit, short-lived prover-boundary export. It is

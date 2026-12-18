@@ -4,7 +4,7 @@ import (
 	"math/big"
 
 	"github.com/DELIGHT-LABS/clairveil/x/privacy/crypto/auditfield"
-	privacytypes "github.com/DELIGHT-LABS/clairveil/x/privacy/types"
+	"github.com/DELIGHT-LABS/clairveil/x/privacy/protocol"
 	ecced "github.com/consensys/gnark-crypto/ecc/twistededwards"
 	"github.com/consensys/gnark/frontend"
 	"github.com/consensys/gnark/std/algebra/native/twistededwards"
@@ -124,7 +124,7 @@ func auditRelation(api frontend.API, p *AuditPublic, random AuditRandomness, kin
 	api.AssertIsEqual(root[1], p.CipherRoot1)
 	if owner != nil {
 		h, _ := mimc.NewMiMC(api)
-		values := append([]frontend.Variable{privacytypes.DomainFieldV1(auditfield.AuditOwnerIntentDomain)}, transcript...)
+		values := append([]frontend.Variable{protocol.DomainFieldV1(auditfield.AuditOwnerIntentDomain)}, transcript...)
 		values = append(values, p.CipherRoot0, p.CipherRoot1)
 		h.Write(values...)
 		intent := h.Sum()
@@ -204,7 +204,7 @@ func (s *auditSponge) permute() {
 	}
 }
 
-func auditVector(api frontend.API, kind privacytypes.BatchVectorKindV1, values []frontend.Variable) frontend.Variable {
+func auditVector(api frontend.API, kind protocol.BatchVectorKindV1, values []frontend.Variable) frontend.Variable {
 	h, _ := mimc.NewMiMC(api)
 	enabled := make([]frontend.Variable, len(values))
 	for i := range enabled {

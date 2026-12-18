@@ -149,7 +149,7 @@ func legacyHex(c byte) byte {
 // LegacyMiMCHash implements the exact 110-round x^5 Miyaguchi-Preneel MiMC.
 // It fails closed when invoked at a secret facade boundary on an unsupported profile.
 func LegacyMiMCHash(fields ...FieldValue) (out FieldValue, err error) {
-	if err = secretprofile.Check(); err != nil {
+	if err = secretprofile.CheckWallet(); err != nil {
 		return FieldValue{}, err
 	}
 	subtle.WithDataIndependentTiming(func() { out = legacyMiMCHashCore(fields...) })

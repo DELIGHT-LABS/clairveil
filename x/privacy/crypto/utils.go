@@ -18,7 +18,7 @@ func GenerateRandomness() (FieldValue, error) { return sampleFieldScalar(rand.Re
 func GenerateNonZeroRandomness() (FieldValue, error) { return SampleNonzeroFieldValue(rand.Reader) }
 
 func sampleFieldScalar(reader io.Reader, nonzero bool) (out FieldValue, err error) {
-	if err = secretprofile.Check(); err != nil {
+	if err = secretprofile.CheckWallet(); err != nil {
 		return out, err
 	}
 	subtle.WithDataIndependentTiming(func() {

@@ -2,7 +2,7 @@ package circuit
 
 import (
 	"github.com/DELIGHT-LABS/clairveil/x/privacy/crypto/auditfield"
-	privacytypes "github.com/DELIGHT-LABS/clairveil/x/privacy/types"
+	"github.com/DELIGHT-LABS/clairveil/x/privacy/protocol"
 	"github.com/consensys/gnark/frontend"
 	"github.com/consensys/gnark/std/algebra/native/twistededwards"
 	"github.com/consensys/gnark/std/hash/mimc"
@@ -177,22 +177,22 @@ func (c *DepositAuditFieldV1) Define(api frontend.API) error {
 	if err := c.noteRelation().Define(api); err != nil {
 		return err
 	}
-	api.AssertIsEqual(c.Public.CommitmentRoot, auditVector(api, privacytypes.BatchVectorCommitmentV1, []frontend.Variable{c.Commitment}))
+	api.AssertIsEqual(c.Public.CommitmentRoot, auditVector(api, protocol.BatchVectorCommitmentV1, []frontend.Variable{c.Commitment}))
 	plain := []frontend.Variable{c.Public.PublicAsset, c.Public.PublicAmount, c.ReceiverSpendPubKey.X, c.ReceiverSpendPubKey.Y, c.ReceiverViewPubKey.X, c.ReceiverViewPubKey.Y}
 	return auditRelation(api, &c.Public, c.Random, auditfield.KindDeposit, plain, nil, nil)
 }
 func (c *SpendAuditFieldV1) Define(api frontend.API) error {
 	return c.noteRelation().defineRelation(api, func(cin frontend.Variable) error {
-		api.AssertIsEqual(c.Public.NullifierRoot, auditVector(api, privacytypes.BatchVectorNullifierV1, []frontend.Variable{c.Nullifier}))
+		api.AssertIsEqual(c.Public.NullifierRoot, auditVector(api, protocol.BatchVectorNullifierV1, []frontend.Variable{c.Nullifier}))
 		return auditRelation(api, &c.Public, c.Random, auditfield.KindWithdraw, []frontend.Variable{c.Public.PublicAsset, cin}, &c.ReceiverSpendPubKey, &c.Signature)
 	})
 }
 func (c *JoinSplitAuditFieldV1) Define(api frontend.API) error {
 	return c.noteRelation().defineWithIntent(api, func(cin []frontend.Variable) error {
-		api.AssertIsEqual(c.Public.NullifierRoot, auditVector(api, privacytypes.BatchVectorNullifierV1, c.Nullifiers[:]))
-		api.AssertIsEqual(c.Public.CommitmentRoot, auditVector(api, privacytypes.BatchVectorCommitmentV1, c.Commitments[:]))
+		api.AssertIsEqual(c.Public.NullifierRoot, auditVector(api, protocol.BatchVectorNullifierV1, c.Nullifiers[:]))
+		api.AssertIsEqual(c.Public.CommitmentRoot, auditVector(api, protocol.BatchVectorCommitmentV1, c.Commitments[:]))
 		h, _ := mimc.NewMiMC(api)
-		h.Write(privacytypes.DomainFieldV1("clairveil.audit.user-2x2.v1"), c.UserPrivacyPolicy, c.UserDisclosureDigest)
+		h.Write(protocol.DomainFieldV1("clairveil.audit.user-2x2.v1"), c.UserPrivacyPolicy, c.UserDisclosureDigest)
 		api.AssertIsEqual(c.Public.UserDisclosureRoot, h.Sum())
 		api.AssertIsEqual(c.Public.SelfViewRoot, c.FullDisclosureDigest)
 		plain := append([]frontend.Variable{c.AssetID}, cin...)

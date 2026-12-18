@@ -4,6 +4,8 @@ import (
 	"bytes"
 	"strings"
 
+	"github.com/DELIGHT-LABS/clairveil/x/privacy/protocol"
+
 	errorsmod "cosmossdk.io/errors"
 	"github.com/consensys/gnark-crypto/ecc/bn254/fr"
 
@@ -20,14 +22,14 @@ const expectedJoinSplitElements = 2
 const expectedFieldElementBytes = 32
 
 const (
-	TransferPrivacyPolicyAllPrivate           uint32 = 0
-	TransferPrivacyPolicyDiscloseAmount       uint32 = 1
-	TransferPrivacyPolicyDiscloseTo           uint32 = 2
-	TransferPrivacyPolicyDiscloseFrom         uint32 = 4
-	TransferPrivacyPolicyDiscloseAmountTo     uint32 = TransferPrivacyPolicyDiscloseAmount | TransferPrivacyPolicyDiscloseTo
-	TransferPrivacyPolicyDiscloseAmountFrom   uint32 = TransferPrivacyPolicyDiscloseAmount | TransferPrivacyPolicyDiscloseFrom
-	TransferPrivacyPolicyDiscloseToFrom       uint32 = TransferPrivacyPolicyDiscloseTo | TransferPrivacyPolicyDiscloseFrom
-	TransferPrivacyPolicyDiscloseAmountToFrom uint32 = TransferPrivacyPolicyDiscloseAmount | TransferPrivacyPolicyDiscloseTo | TransferPrivacyPolicyDiscloseFrom
+	TransferPrivacyPolicyAllPrivate           = protocol.TransferPrivacyPolicyAllPrivate
+	TransferPrivacyPolicyDiscloseAmount       = protocol.TransferPrivacyPolicyDiscloseAmount
+	TransferPrivacyPolicyDiscloseTo           = protocol.TransferPrivacyPolicyDiscloseTo
+	TransferPrivacyPolicyDiscloseFrom         = protocol.TransferPrivacyPolicyDiscloseFrom
+	TransferPrivacyPolicyDiscloseAmountTo     = protocol.TransferPrivacyPolicyDiscloseAmountTo
+	TransferPrivacyPolicyDiscloseAmountFrom   = protocol.TransferPrivacyPolicyDiscloseAmountFrom
+	TransferPrivacyPolicyDiscloseToFrom       = protocol.TransferPrivacyPolicyDiscloseToFrom
+	TransferPrivacyPolicyDiscloseAmountToFrom = protocol.TransferPrivacyPolicyDiscloseAmountToFrom
 )
 
 func validateTransferDisclosurePolicy(policy uint32) error {
