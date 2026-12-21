@@ -119,11 +119,15 @@ Every asset transaction includes mandatory audit authorization. The active audit
 
 The reference CLI stores local JSON files with restrictive permissions; this is a development baseline, not production wallet storage. Production wallets must choose root-seed and derived-secret encryption, viewing-key policy, note-cache encryption, prepared payload/proof JSON retention, telemetry redaction, remote-prover trust-boundary UX, and disclosure-decode verification display.
 
+Treat the [root signature](clairveil-js-sdk-handoff.md#5-identity-derivation) as a spend secret in every encoding, including hex and Base64. Keep it out of support tickets, transaction payloads and prover requests. Avoid retaining it after derivation. If recovery requires a backup, encrypt it and restrict access as you would for the root seed.
+
+Before changing the default signing method, test recovery with an account that received notes under the previous method. Record the derivation version and keep a separate scan cursor for each network and shielded address. A new default leaves existing notes under the original keys.
+
 ## 9. Monitoring
 
 Monitor transaction counts by type; batch input/output counts, deterministic precharge, out-of-gas rejection, and atomic rollback errors; disclosure-mode distribution; proof latency/error rate; nullifier rejections; Merkle `leaf_count`, usage, and failed `merkle_path` queries; `reserve` `invariant_holds=false`; artifact preflight; and remote-prover auth/body-limit failures. Retain the route/status, queue, cancellation, prove-time, CPU, RSS, and readiness signals described in section 6.
 
-Redact private seeds, mnemonics, scalars, viewing keys, disclosure private keys, prepared payloads, proof bytes, bearer tokens, and decrypted disclosures from every log, trace, crash dump, and analytics sink.
+Redact root signatures, private seeds, mnemonics, scalars, viewing keys, disclosure private keys, prepared payloads, proof bytes, bearer tokens, and decrypted disclosures from every log, trace, crash dump, and analytics sink.
 
 ## 10. Release Gates And Production Capacity Evidence
 
@@ -161,6 +165,7 @@ Build the reference prover image with `make docker-proverd-build`. Release notes
 | artifact checksum mismatch | Stop node/prover start, revalidate artifact source, and treat it as a release blocker. |
 | reserve invariant mismatch | Pause release/rollout; compare module-account balance with deposit/withdraw totals; investigate direct sends, top-ups, or migration writes. |
 | Merkle restore mismatch | Do not resume the node; rebuild offline or retry the restore. |
+| root signature exposure | Treat the derived keys as compromised. Stop using the affected address for new deposits and follow the wallet incident plan to secure remaining funds under independent keys. Disconnecting the site cannot revoke a disclosed signature. |
 | wallet cache corruption | Back up the cache, rescan, and verify user seed/key preservation. |
 
 ## 13. Minimum Mainnet Gate

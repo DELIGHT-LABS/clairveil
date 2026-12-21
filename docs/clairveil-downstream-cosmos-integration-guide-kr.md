@@ -314,7 +314,7 @@ Clairveil reference CLI는 local wallet note cache와 prepared payload/proof JSO
 
 Downstream wallet은 아래 데이터를 privacy-sensitive local data로 분류해야 합니다.
 
-- root seed 또는 root signer material
+- 루트 서명 바이트, 루트 시드 및 그 밖의 서명기 비밀 정보
 - spend/view/disclosure secret
 - local note cache
 - note amount, randomness, nullifier, merkle path
@@ -327,7 +327,21 @@ Web wallet 또는 external wallet SDK는 최소 아래를 정해야 합니다.
 - browser storage에 그대로 plaintext note DB를 두지 않을지 결정합니다.
 - password-derived key, platform keystore, hardware wallet, secure enclave, server-side KMS 등 storage encryption 방식을 선택합니다.
 - prepared payload를 remote prover에 보낼 때 사용자가 어떤 metadata를 prover에 맡기는지 threat model에 포함합니다.
-- telemetry, crash report, debug log에 payload body, bearer token, seed, disclosure plaintext가 들어가지 않게 redaction policy를 둡니다.
+- 루트 서명값, payload 본문, bearer token, 시드, 정보 공개 평문이 원격 측정 데이터, 충돌 보고서, 디버그 로그에 남지 않도록 합니다.
+
+### 6.3 지갑 간 호환성
+
+지원하는 CLI, SDK, 지갑 예제에서 함께 쓸 [루트 파생 규격](clairveil-js-sdk-handoff-kr.md#5-identity-파생)을 버전별로 공개하세요. 일반 주소 접두사, `pubkey`에 넣는 정확한 바이트, 서명 방식, 서명자 검증 방법과 서명 인코딩을 기록합니다. 이 규칙은 연동하는 쪽에서 정합니다. 체인은 지갑의 서명 방식을 강제하지 않습니다.
+
+EVM 연동 시 다음과 같은 규칙을 선택할 수 있습니다.
+
+1. 같은 20바이트 계정 주소를 Bech32로 변환해 `address`에 넣고, `0x` 없는 소문자 hex 40자리로 변환해 `pubkey`에 넣습니다. 이 예시에서 `pubkey`는 주소를 담고, 참조 CLI는 실제 공개키 바이트를 사용합니다.
+2. [`personal_sign`](https://eips.ethereum.org/EIPS/eip-191)에는 UTF-8 원문 바이트를 전달해 서명기가 EIP-191 접두사를 한 번만 적용하도록 합니다. 선택한 계정이 해당 메시지에 서명했는지 검증합니다.
+3. 65바이트 `r || s || v` 형식에서 `v`가 `0`이면 `27`로, `1`이면 `28`로 바꿉니다. `27`과 `28`은 유지하고 다른 값은 거부합니다. 변환한 서명과 원문에 사용한 계정 정보를 `ComputeRootSeed`에 전달합니다. 이 변환으로 서로 다른 `r`, `s` 값을 맞출 수는 없습니다.
+
+주소 표시, 노트 스캔, 지출, 정보 공개 등 키를 파생하는 모든 명령에 같은 규칙을 적용하세요. 외부에서 가져온 CLI 명령도 확인합니다. 서명 실패 시 다른 방식으로 자동 전환하지 마세요.
+
+기본 설정을 바꿔도 자산이 이동하지 않습니다. 호환되는 기존 노트를 복구할 때 사용자가 원래 파생 방식을 직접 선택할 수 있게 하세요. 이때는 기존 주소 접두사, `pubkey` 입력값, 서명 표현 방식을 그대로 유지해야 합니다. `v`만 `0`에서 `27`로 바꿔도 시드가 달라집니다.
 
 ## 7. ZK artifact 런타임 설정
 
@@ -405,7 +419,7 @@ query privacy reserve uclair
 2. Downstream app에 module import와 app wiring만 추가합니다.
 3. Downstream node에서 `init`, genesis account, gentx, collect-gentxs, `start`가 되는지 확인합니다.
 4. Public V4 audit configuration으로 initialize한 뒤 첫 block 이후 V2 `audit/configuration`, `audit/key_schedule`, `audit/keys/{epoch}`를 확인합니다.
-5. Downstream CLI로 `show-address`, `deposit`, `list-notes`를 먼저 검증합니다.
+5. Downstream CLI로 `show-address`, `deposit`, `list-notes`를 먼저 검증합니다. 같은 파생 방식을 지원하는 각 지갑에서 합성 테스트 계정의 주소와 노트 조회 결과가 CLI와 일치하는지 확인합니다.
 6. gRPC/HTTP gateway로 `tree_state`, `events`, `scan_events`, `merkle_path`, `disclosure_config`, `circuit_config`, `reserve/{denom=**}`, `assets/by_denom/{canonical_denom=**}`, `assets/by_id`, `privacy_scan`, `commitment_paths_at_root`, `nullifier/{nullifier}`, `nullifiers`가 정상 응답하는지 확인합니다.
 7. `transfer`와 `decode-transfer-disclosure`로 user disclosure와 audit disclosure를 검증합니다.
 8. `withdraw`, `prepare-withdraw`, `relay-withdraw`로 direct/relayed withdraw를 검증합니다.

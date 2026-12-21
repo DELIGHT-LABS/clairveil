@@ -33,7 +33,7 @@ flowchart LR
 
 | Asset | Why It Matters | Handling In This Repo |
 | --- | --- | --- |
-| User root seed, spend/view/disclosure secret | Root of shielded note ownership and decryption authority | Provides keyring-based derivation and CLI/SDK helpers, but production custody is downstream responsibility |
+| Root signature, root seed and spend, view and disclosure secrets | The root signature and public account fields reproduce every derived key | The reference CLI signs and verifies locally. Production wallets control access to these secrets. |
 | Local wallet note cache | Can contain note amount, randomness, nullifier, and scan height | Stores JSON files with `0600` and backs up/resets corrupt files |
 | Prepared transfer/withdraw prover payload | Contains note metadata, Merkle path, signature, and disclosure payload for proof generation | Detects mutation with payload hash, writes files with `0600`, and requires sensitive-data treatment when sent to remote prover |
 | Sender self-view disclosure payload | Encrypted metadata for recovering details of the sender's own sent transfers | Stores only digest/payload without exposing the target pubkey in events, and provides verification helpers |
@@ -44,6 +44,10 @@ flowchart LR
 | Prover bearer token | Access control for remote proof API | Provides env-var based optional bearer auth; production auth policy is downstream responsibility |
 
 ## 4. Trust Boundary
+
+The [root signing message format](clairveil-js-sdk-handoff.md#5-identity-derivation) is public. Its `clairveil-root-v1` label identifies the purpose, but the message contains no requesting site or chain ID. An untrusted site can ask the wallet to sign the same text. If the response reproduces the root signature, the requester can derive the spend key without learning the account private key.
+
+Keep derivation inside the trusted wallet or client. Verify the requesting origin and selected account before approval. A signature check alone cannot establish that the requester is trustworthy. Warn users that approving this request can grant access to shielded funds. Adding a warning to the signed bytes changes the derivation, so display it separately.
 
 | Boundary | Untrusted Input | Defense |
 | --- | --- | --- |
@@ -58,6 +62,7 @@ flowchart LR
 
 | Threat | Impact | Current Mitigation | Downstream Requirement |
 | --- | --- | --- | --- |
+| A site requests the root signature as a login challenge | Exposure of spend, view and disclosure keys | The reference CLI keeps the root signature local | Refuse requests from untrusted sites and never return the root signature as a login proof |
 | Reuse an already spent note | Double spend attempt | `MsgTransfer` and `MsgWithdraw` reject used nullifiers before state update | Keep keeper logic unchanged or preserve equivalent invariant during integration |
 | Repeat one input/nullifier or output commitment inside a transfer | Inflate input value or create ambiguous output/state | circuit distinctness plus canonical local-set checks run before global lookups or state writes | Preserve both circuit and host checks |
 | Reuse a commitment across deposit, transfer, or genesis import | Ambiguous leaf identity and scan/state corruption | one global commitment index and duplicate-rejecting append/import path | Migration tooling must preserve and validate global uniqueness |
@@ -78,6 +83,7 @@ flowchart LR
 
 ## 6. Code Evidence
 
+- `x/privacy/client/sdk/identity/identity.go` and `x/privacy/client/cli/seed_signer.go` define the root message, seed inputs and reference keyring signing and verification.
 - `x/privacy/keeper/msg_server.go`: recomputes chain/intent witnesses, validates uniqueness/roots/expiry, precharges proof gas, and keeps failure paths state-atomic.
 - `x/privacy/keeper/tree.go`: defines `MerkleDepth`, `MaxMerkleLeaves`, capacity guard, rebuild bound, missing leaf/node checks.
 - `x/privacy/keeper/grpc_query.go`: exposes tree/audit/disclosure/circuit/scan/nullifier queries and returns internal errors for invalid tree state.

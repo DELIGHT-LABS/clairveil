@@ -36,7 +36,7 @@ current message/audit-query package: clairveil.privacy.v2
 wallet scan/tree query package: clairveil.privacy.v1
 ```
 
-If a downstream chain changes denom, chain-id, or gas policy, the JS SDK should receive those values through a chain registry or runtime config. Keeping the `clairs` shielded address prefix and proto package as the Clairveil privacy module contract is the simplest path.
+Read the transparent account prefix, denom, chain ID and gas policy from trusted network configuration. The transparent prefix is part of the [root signing message](#5-identity-derivation). Configure the shielded prefix separately. The Go address codec uses `clairs`.
 
 ## 3. Proto And Messages
 
@@ -129,29 +129,42 @@ A web wallet needs at least these provider roles.
 
 ## 5. Identity Derivation
 
-Clairveil wallet identity is a single-root model layered on top of the transparent keyring.
+Two wallets can show different shielded addresses for the same transparent account. Reproducing an address requires the same address text, the same bytes in the `pubkey` field and the same root signature bytes.
+
+### Root signing message
+
+`BuildRootSigningMessage` builds this UTF-8 message. Substitute the values, separate lines with a single LF (`0x0a`) and omit the final newline. Use lowercase hex without `0x` for all hex fields in this section.
 
 ```text
-transparent signer
-  -> root signing message
-  -> root seed
-  -> spend key
-  -> view key
-  -> disclosure key
-  -> full shielded address
+clairveil-root-v1
+address:${address}
+pubkey:${pubKeyHex}
 ```
 
-The Go SDK implementation is in:
+The reference CLI uses the selected account's Bech32 address, including its prefix, and the hex encoding of the keyring's public key bytes. It sends this message to `SignByAddress` and verifies the signature with that public key. Never reuse a transaction signature as a root signature.
+
+### Root seed and keys
+
+`ComputeRootSeed` returns the 32-byte SHA-256 digest of the following UTF-8 text. Apply the same line rules and reuse the exact `address` and `pubKeyHex` from the message. Decode the wallet response, apply any signature encoding rules defined by the integration, then hex-encode the resulting bytes as `signatureHex`. Pass the raw public key and signature bytes to the Go functions. They perform the hex encoding internally.
 
 ```text
-x/privacy/client/sdk/identity/identity.go
-x/privacy/client/sdk/identity/signer.go
-x/privacy/types/address.go
+clairveil-root-v1/root
+address:${address}
+pubkey:${pubKeyHex}
+signature:${signatureHex}
 ```
 
-The JS SDK must receive the transparent account address, public key, and signature from the browser wallet, then derive the root seed. The root signing message is domain-separated from chain tx signing, so a normal transfer tx signature must not be reused.
+The SDK derives spend, view and disclosure keys independently from the seed using `privacy-spend`, `privacy-view` and `privacy-disclosure`, respectively. It encodes the spend public key followed by the view public key as a `clairs1...` address.
 
-The browser provider reference fixtures are:
+**Keep the root signature secret.** Anyone with the signature and the two public fields can derive the spend key. Display the purpose and requesting site in trusted wallet UI, outside the signed text. See the [wallet trust boundary](clairveil-threat-model.md#4-trust-boundary).
+
+### Wallet compatibility
+
+`PrivacyRootSigner` supplies the account fields and signs the message. Before using the seed, check that the fields match the selected account and verify the signature over the expected message. `VerifyRootSeedMaterial` delegates signature verification to `PrivacyRootVerifier`. `ComputeRootSeed` hashes its inputs as supplied.
+
+The reference keyring, [EIP-191 `personal_sign`](https://eips.ethereum.org/EIPS/eip-191) and [ADR-36 `signArbitrary`](https://docs.keplr.app/api/guide/sign-arbitrary) can produce different signature bytes for the same text. Even valid signatures can change between calls. Check reproducibility for each supported signer before relying on re-signing for recovery. See the [downstream integration guide](clairveil-downstream-cosmos-integration-guide.md#63-wallet-compatibility).
+
+The Go implementation is in `x/privacy/client/sdk/identity/identity.go`, `x/privacy/client/sdk/identity/signer.go` and `x/privacy/protocol/address/address.go`. These synthetic fixtures check the provider interface and derivation from fixed inputs. Test each real signing method separately.
 
 ```text
 x/privacy/client/sdk/conformance/testdata/privacy_browser_signer_provider_contract.json
@@ -198,6 +211,8 @@ The preferred scan flow is `PrivacyScanV2` (the typed `PrivacyScan` query), not 
 9. Atomically store the resulting full cursor with note updates, plus output height, global sequence, output index, and tx hash for rollback/reorg handling.
 
 `ScanEvents(after_height, after_sequence, limit, event_types)` remains a legacy cursor projection for deposit and JoinSplit2x2 compatibility only. Its `scan_format_version=1` and `view_tag_version=1` must be validated; its effective `limit` is a page budget, so filtered pages may return fewer events (including zero) while `has_more=true`, in which case advance `next_height`/`next_sequence`. It must not be used as the primary path or as fallback after a typed-query failure. `PrivacyEvents(after_height, page, limit, event_types)` is the raw legacy event-inspection API for compatibility and diagnostics; do not build primary rescan UX around its offset pagination.
+
+When a wallet supports multiple derivation methods, keep notes and scan cursors separate by network and full shielded address. A cursor saved for one address can skip earlier deposits to another. Start a fresh scan for an address with no trusted cursor.
 
 The JS SDK wallet DB needs at least these fields.
 
@@ -448,7 +463,8 @@ The JS SDK handoff is complete when the following work.
 
 - `privacy_wallet_golden_vectors.json` produces the same root seed, spend/view/disclosure keys, and shielded address as Go.
 - A JS wallet provider reproduces the signing contract in `privacy_browser_signer_provider_contract.json`.
-- The SDK directly computes the shielded address corresponding to `show-address` on a local node.
+- For each supported derivation method, use a public test account to compare the exact message bytes, encoded signature, root seed and full address across implementations. Compare with `show-address` when the CLI uses that method. Check repeat signing and reject a signature from a different account.
+- When changing defaults, verify that the original method still finds and can spend a test note received at the old address. Rescanning with the new keys alone cannot recover it.
 - After deposit, event scanning finds the user's note.
 - Transfer prepared payload hashes are calculated in the same way as the Go fixtures.
 - `privacy_disclosure_blinding_v1_contract.json` positive/sentinel/negative vectors produce the same `DBS_*` result codes, and structured signing refuses every invalid vector before signature release.
@@ -468,7 +484,7 @@ The JS SDK can currently treat these as stable contracts.
 - retained `clairveil.privacy.v1` wallet scan/tree/reserve queries
 - gRPC/HTTP query paths
 - typed `privacy_scan`, single-snapshot `commitment_paths_at_root`, and bidirectional asset-registry queries
-- transparent prefix `clair`, shielded prefix `clairs`
+- reference chain prefixes `clair` (transparent) and `clairs` (shielded)
 - reference denom `uclair`
 - full shielded address-based transfer UX
 - mandatory V2 audit authorization with active key epoch
@@ -486,6 +502,7 @@ The JS SDK still needs to decide these independently.
 - wallet local DB schema
 - encrypted local storage method
 - browser wallet provider API shape
+- account field encoding, root signing method, signature representation and recovery of older addresses in coordination with the downstream chain
 - remote prover authentication method
 - remote prover rate limit and quota policy
 - how disclosure choices appear in the web UI

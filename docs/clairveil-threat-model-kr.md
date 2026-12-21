@@ -31,7 +31,7 @@ flowchart LR
 
 | Asset                                        | 왜 중요한가                                                                        | 본 repo의 처리                                                                                        |
 | -------------------------------------------- | ---------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------- |
-| User root seed, spend/view/disclosure secret | shielded note 소유권과 복호화 권한의 근원                                          | keyring 기반 derivation과 CLI/SDK helper를 제공하지만 production custody는 downstream 책임            |
+| 루트 서명값과 루트 시드, 지출·조회·정보 공개 비밀키 | 루트 서명값과 공개된 계정 정보만으로 모든 파생 키를 재현할 수 있음 | 참조 CLI는 로컬에서 서명하고 검증합니다. 운영 지갑은 이 비밀 정보에 대한 접근을 통제합니다. |
 | Local wallet note cache                      | note amount, randomness, nullifier, scan height를 담을 수 있음                     | JSON file을 `0600`으로 저장하고 corrupt file은 backup 후 reset                                        |
 | Prepared transfer/withdraw prover payload    | proof 생성을 위해 note metadata, merkle path, signature, disclosure payload를 포함 | payload hash로 변경 감지, file mode `0600`, remote prover 전달 시 민감 데이터로 취급 필요             |
 | Sender self-view disclosure payload          | sender가 보낸 transfer 상세를 복구하는 encrypted metadata                         | target pubkey를 event에 노출하지 않고 digest/payload만 저장, verification helper 제공                |
@@ -42,6 +42,10 @@ flowchart LR
 | Prover bearer token                          | remote proof API 접근 제어                                                         | env var 기반 optional bearer auth 제공, production auth policy는 downstream 책임                      |
 
 ## 4. Trust Boundary
+
+[루트 서명 메시지](clairveil-js-sdk-handoff-kr.md#5-identity-파생) 형식은 공개되어 있습니다. `clairveil-root-v1`은 서명 목적을 구분하지만 메시지에는 요청한 사이트나 chain ID가 들어 있지 않습니다. 신뢰할 수 없는 사이트도 같은 원문에 서명을 요청할 수 있습니다. 응답이 기존 루트 서명값과 같으면 요청자는 일반 계정의 개인키를 몰라도 지출 키를 파생할 수 있습니다.
+
+신뢰하는 지갑이나 클라이언트 안에서 키를 파생하세요. 승인 전에 요청한 사이트의 출처와 선택한 계정을 확인하세요. 서명 검증만으로는 요청자를 신뢰할 수 있는지 판단할 수 없습니다. 승인 시 요청자가 차폐자산에 접근할 수 있음을 사용자에게 알리세요. 경고 문구를 서명 원문에 넣으면 파생 결과가 달라지므로 별도로 표시합니다.
 
 | Boundary                          | 신뢰하지 말아야 하는 입력                                                                               | 방어                                                                                                                                    |
 | --------------------------------- | ------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------- |
@@ -56,6 +60,7 @@ flowchart LR
 
 | Threat                                       | Impact                                                           | Current mitigation                                                                                                              | Downstream requirement                                                                                              |
 | -------------------------------------------- | ---------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------- |
+| 사이트가 로그인 인증을 명목으로 루트 서명을 요청 | 지출·조회·정보 공개 키 노출 | 참조 CLI는 루트 서명값을 로컬에서만 사용 | 신뢰할 수 없는 사이트의 요청을 거부하고 루트 서명값을 로그인 증명으로 전달하지 않음 |
 | Reuse an already spent note                  | Double spend attempt                                             | `MsgTransfer` and `MsgWithdraw` reject used nullifiers before state update                                                      | Keep keeper logic unchanged or preserve equivalent invariant during integration                                     |
 | 한 transfer 안에서 input/nullifier 또는 output commitment 반복 | input value inflation 또는 state ambiguity | circuit distinctness와 canonical local-set 검사가 global lookup/state write보다 먼저 실행 | circuit/host 검사를 모두 보존 |
 | deposit/transfer/genesis import 사이 commitment 재사용 | leaf identity와 scan/state corruption | global commitment index 하나와 duplicate-rejecting append/import | migration도 global uniqueness 검증 |
@@ -76,6 +81,7 @@ flowchart LR
 
 ## 6. Code Evidence
 
+- `x/privacy/client/sdk/identity/identity.go`와 `x/privacy/client/cli/seed_signer.go`에서 루트 메시지, 시드 입력값, 참조 키링의 서명과 검증 방식을 확인할 수 있습니다.
 - `x/privacy/keeper/msg_server.go`: chain/intent witness 재계산, uniqueness/root/expiry 검증, proof gas precharge, failure state atomicity
 - `x/privacy/keeper/tree.go`: defines `MerkleDepth`, `MaxMerkleLeaves`, capacity guard, rebuild bound, missing leaf/node checks.
 - `x/privacy/keeper/grpc_query.go`: tree/audit/disclosure/circuit/scan/nullifier query를 노출하고 invalid tree state에는 internal error를 반환합니다.

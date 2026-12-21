@@ -119,11 +119,15 @@ BatchJoinSplit16x32의 `/v1/proofs/batch-transfer` 경계는 legacy-only입니�
 
 Reference CLI는 restrictive permission의 local JSON file을 저장하지만 이는 production wallet storage가 아닌 development baseline입니다. Production wallet은 root-seed/derived-secret encryption, viewing-key policy, note-cache encryption, prepared payload/proof JSON retention, telemetry redaction, remote-prover trust-boundary UX, disclosure-decode verification 표시를 결정해야 합니다.
 
+[루트 서명값](clairveil-js-sdk-handoff-kr.md#5-identity-파생)은 hex나 Base64 등 인코딩에 관계없이 지출 비밀키와 같은 수준으로 보호하세요. 고객 지원 요청, 트랜잭션 본문, 증명 요청에 포함하지 마세요. 파생 후에는 보관을 피하고, 복구용 백업이 필요하다면 루트 시드와 같은 수준으로 암호화하고 접근을 제한하세요.
+
+기본 서명 방식을 바꾸기 전에 기존 방식으로 노트를 받은 계정의 복구를 시험하세요. 파생 방식의 버전을 기록하고 네트워크와 차폐주소별로 스캔 커서를 분리하세요. 기본값을 바꿔도 기존 노트는 원래 키로 관리됩니다.
+
 ## 9. Monitoring
 
 Transaction type별 count, batch input/output count·deterministic precharge·out-of-gas rejection·atomic rollback error, disclosure-mode distribution, proof latency/error rate, nullifier rejection, Merkle `leaf_count`·usage·failed `merkle_path` query, `reserve`의 `invariant_holds=false`, artifact preflight, remote-prover auth/body-limit failure를 모니터링합니다. 6절의 route/status, queue, cancellation, prove-time, CPU, RSS, readiness signal도 보존합니다.
 
-Private seed, mnemonic, scalar, viewing key, disclosure private key, prepared payload, proof byte, bearer token, decrypted disclosure는 모든 log, trace, crash dump, analytics sink에서 redaction합니다.
+루트 서명값, 개인 시드, 니모닉, 비밀 스칼라, 조회 키, 정보 공개 비밀키, 준비된 payload, 증명 바이트, bearer token, 복호화된 정보는 로그, 추적 데이터, 충돌 덤프, 분석 데이터에서 모두 제외합니다.
 
 ## 10. Release gate와 production-capacity 증적
 
@@ -161,6 +165,7 @@ Reference prover image는 `make docker-proverd-build`로 build합니다. Release
 | artifact checksum mismatch | node/prover start를 중지하고 artifact source를 재검증하며 release blocker로 처리합니다. |
 | reserve invariant mismatch | release/rollout을 중지하고 module-account balance와 deposit/withdraw total을 비교하며 direct send, top-up, migration write를 조사합니다. |
 | Merkle restore mismatch | node를 resume하지 않고 offline rebuild 또는 restore 재시도를 수행합니다. |
+| 루트 서명값 유출 | 파생 키가 모두 유출된 것으로 간주합니다. 해당 주소의 신규 입금을 중단하고 지갑 사고 대응 절차에 따라 독립된 키로 잔여 자산을 보호합니다. 사이트 연결을 해제해도 이미 유출된 서명값은 무효화되지 않습니다. |
 | wallet cache corruption | cache를 backup하고 rescan하며 사용자의 seed/key 보존을 확인합니다. |
 
 ## 13. Mainnet 전 최소 gate

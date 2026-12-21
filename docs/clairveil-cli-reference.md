@@ -35,7 +35,7 @@ Automatic dummy deposits and preparatory self-transfers must be included success
 
 ### show-address
 
-Derives a full shielded address from a transparent keyring account.
+Derives a full shielded address from the account selected by `--from`. The reference CLI builds the [root signing message](clairveil-js-sdk-handoff.md#5-identity-derivation) from the Bech32 address and keyring public key bytes. It calls `SignByAddress` with `SIGN_MODE_DIRECT` and verifies the result before using the derived keys.
 
 ```bash
 clairveild tx privacy show-address \
@@ -52,7 +52,7 @@ Main output:
 | `address` | Shareable full `clairs1...` shielded address |
 | `derived_from` | `transparent-keyring-root` |
 
-A sender needs the full `address` to send a private transfer.
+Share the full `address` with the sender. Keep the root signature private. Before switching wallets, compare the full shielded addresses. Matching `from_address` values alone cannot establish that the wallets use the same keys.
 
 ### show-view-key
 
@@ -158,6 +158,8 @@ Main flags:
 | --- | --- |
 | `--json` | Print a machine-readable note list |
 | `--rescan-wallet` | Clear local note cache and rescan from genesis |
+
+If notes appear to be missing, check the network and compare `show-address` with the address that received the funds. If they differ, return to the original account and derivation method. `--rescan-wallet` rebuilds the cache using the selected keys. It cannot recover notes encrypted for different keys.
 
 The local wallet cache is written with restrictive permissions, but it does not replace production wallet encryption.
 

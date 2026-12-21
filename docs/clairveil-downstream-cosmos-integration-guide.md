@@ -316,7 +316,7 @@ The Clairveil reference CLI stores the local wallet note cache and prepared payl
 
 Downstream wallets must classify these as privacy-sensitive local data.
 
-- root seed or root signer material
+- root signature bytes, the root seed and any other secret signer material
 - spend/view/disclosure secret
 - local note cache
 - note amount, randomness, nullifier, Merkle path
@@ -329,7 +329,21 @@ A web wallet or external wallet SDK must decide at least:
 - whether plaintext note DB will be avoided in browser storage;
 - which storage encryption method to use, such as password-derived keys, platform keystore, hardware wallet, secure enclave, or server-side KMS;
 - which metadata the user delegates to a remote prover when sending prepared payloads;
-- a redaction policy preventing payload bodies, bearer tokens, seeds, and disclosure plaintext from entering telemetry, crash reports, or debug logs.
+- a redaction policy keeping root signatures, payload bodies, bearer tokens, seeds and disclosure plaintext out of telemetry, crash reports and debug logs.
+
+### 6.3 Wallet Compatibility
+
+Publish a versioned [root derivation specification](clairveil-js-sdk-handoff.md#5-identity-derivation) for the CLI, SDK and wallet examples you support. Record the account prefix, exact bytes in `pubkey`, signing method, signer verification and signature encoding. These choices belong to the integration. The chain does not enforce a wallet signing method.
+
+An EVM integration could adopt the following convention.
+
+1. Encode the same 20-byte account address as Bech32 in `address` and as 40 lowercase hex digits without `0x` in `pubkey`. In this example, `pubkey` carries the address bytes. The reference CLI uses the actual public key bytes.
+2. Give [`personal_sign`](https://eips.ethereum.org/EIPS/eip-191) the original UTF-8 message bytes so the signer applies the EIP-191 prefix once. Verify the signature over that message against the selected account.
+3. For a 65-byte `r || s || v` encoding, map `0` to `27` and `1` to `28`, preserve `27` and `28`, and reject any other `v`. Pass the resulting signature and the same account fields to `ComputeRootSeed`. This mapping cannot reconcile different `r` or `s` values.
+
+Use the same rules wherever a command derives keys, including address display, scanning, spending and disclosure. Check imported CLI helpers as well as local commands. Never switch methods silently after a signing failure.
+
+Changing the default does not move funds. For compatible notes, let users explicitly choose the original derivation method. Preserve the original address prefix, `pubkey` input and signature representation on that path. Even changing only `v` from `0` to `27` changes the seed.
 
 ## 7. ZK Artifact Runtime Configuration
 
@@ -407,7 +421,7 @@ Do not mix everything with target-chain-specific features from the start. Bring 
 2. Add only module import and app wiring to the downstream app.
 3. Confirm the downstream node can `init`, add genesis accounts, gentx, collect-gentxs, and `start`.
 4. Initialize with the public V4 audit configuration, then check V2 `audit/configuration`, `audit/key_schedule`, and `audit/keys/{epoch}` after the first block.
-5. Verify `show-address`, `deposit`, and `list-notes` first through the downstream CLI.
+5. Verify `show-address`, `deposit`, and `list-notes` first through the downstream CLI. Use a synthetic account to compare the address and note discovery with each wallet that claims the same derivation method.
 6. Verify `tree_state`, `events`, `scan_events`, `merkle_path`, `disclosure_config`, `circuit_config`, `reserve/{denom=**}`, `assets/by_denom/{canonical_denom=**}`, `assets/by_id`, `privacy_scan`, `commitment_paths_at_root`, `nullifier/{nullifier}`, and `nullifiers` through gRPC/HTTP gateway.
 7. Verify user disclosure and audit disclosure through `transfer` and `decode-transfer-disclosure`.
 8. Verify direct and relayed withdraw with `withdraw`, `prepare-withdraw`, and `relay-withdraw`.

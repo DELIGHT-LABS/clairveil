@@ -34,7 +34,7 @@ current message/audit-query package: clairveil.privacy.v2
 wallet scan/tree query package: clairveil.privacy.v1
 ```
 
-Downstream 체인이 denom, chain-id, gas policy를 바꾸면 JS SDK는 chain registry 또는 runtime config로 그 값을 받아야 합니다. `clairs` shielded address prefix와 proto package는 Clairveil privacy module 계약으로 유지하는 편이 가장 단순합니다.
+일반 주소 접두사, denom, chain ID와 가스 정책은 신뢰할 수 있는 네트워크 설정에서 읽습니다. 일반 주소 접두사는 [루트 서명 메시지](#5-identity-파생)에 포함됩니다. 차폐주소 접두사는 별도로 지정합니다. Go 주소 인코더는 `clairs`를 사용합니다.
 
 ## 3. Proto와 메시지
 
@@ -127,29 +127,42 @@ x/privacy/client/sdk/provider/tx.go
 
 ## 5. Identity 파생
 
-Clairveil wallet identity는 transparent keyring 위에 올라가는 single-root 모델입니다.
+같은 일반 계정으로도 지갑마다 다른 차폐주소가 나올 수 있습니다. 같은 주소를 복원하려면 일반 주소 문자열, `pubkey` 필드에 넣는 바이트, 루트 서명 바이트가 모두 일치해야 합니다.
+
+### 루트 서명 메시지
+
+`BuildRootSigningMessage`는 아래 형식의 UTF-8 메시지를 만듭니다. 각 변수에 값을 넣고 줄 사이는 LF(`0x0a`) 하나로 구분합니다. 마지막 줄 뒤에는 개행을 넣지 않습니다. 이 절의 모든 hex 값은 `0x` 없이 소문자로 표기합니다.
 
 ```text
-transparent signer
-  -> root signing message
-  -> root seed
-  -> spend key
-  -> view key
-  -> disclosure key
-  -> full shielded address
+clairveil-root-v1
+address:${address}
+pubkey:${pubKeyHex}
 ```
 
-Go SDK 기준 구현 위치는 아래입니다.
+참조 CLI는 선택한 계정의 Bech32 주소를 접두사까지 포함해 사용하고, 키링에서 읽은 공개키 바이트를 hex로 인코딩합니다. 이 메시지를 `SignByAddress`에 전달한 뒤 해당 공개키로 서명을 검증합니다. 트랜잭션 서명을 루트 서명으로 재사용하지 마세요.
+
+### 루트 시드와 키
+
+`ComputeRootSeed`는 아래 UTF-8 문자열의 SHA-256 해시 32바이트를 반환합니다. 줄바꿈 규칙은 위와 같고 `address`와 `pubKeyHex`는 서명 메시지에 사용한 값을 그대로 씁니다. 지갑 응답을 디코딩하고 연동 규격에서 정한 서명 인코딩 규칙을 적용한 뒤, 그 바이트를 hex로 변환한 값이 `signatureHex`입니다. Go 함수는 내부에서 hex로 인코딩하므로 공개키와 서명은 바이트 그대로 전달합니다.
 
 ```text
-x/privacy/client/sdk/identity/identity.go
-x/privacy/client/sdk/identity/signer.go
-x/privacy/types/address.go
+clairveil-root-v1/root
+address:${address}
+pubkey:${pubKeyHex}
+signature:${signatureHex}
 ```
 
-JS SDK는 브라우저 지갑이 제공하는 transparent account address, public key, signature를 받아 root seed를 파생해야 합니다. root signing message는 chain tx signing과 별개인 domain-separated message이므로, 일반 transfer tx signature를 재사용하면 안 됩니다.
+SDK는 이 시드에서 `privacy-spend`, `privacy-view`, `privacy-disclosure`를 각각 사용해 지출 키, 조회 키, 정보 공개 키를 독립적으로 파생합니다. 지출 공개키와 조회 공개키를 이 순서로 이어서 `clairs1...` 주소로 인코딩합니다.
 
-브라우저 provider가 맞춰야 하는 reference fixture는 아래입니다.
+**루트 서명값은 비밀로 관리하세요.** 이 서명값과 두 공개 필드가 있으면 누구나 지출 키를 파생할 수 있습니다. 서명을 요청한 사이트와 서명의 용도는 신뢰할 수 있는 지갑 화면에서 서명 원문과 분리해 표시하세요. [지갑의 신뢰 경계](clairveil-threat-model-kr.md#4-trust-boundary)를 참고하세요.
+
+### 지갑 간 호환성
+
+`PrivacyRootSigner`는 계정 정보를 제공하고 메시지에 서명합니다. 시드를 사용하기 전에 각 필드가 선택한 계정과 일치하는지 확인하고, 예상한 메시지에 대한 서명을 검증하세요. `VerifyRootSeedMaterial`은 서명 검증을 `PrivacyRootVerifier`에 위임합니다. `ComputeRootSeed`는 전달받은 값을 그대로 해시합니다.
+
+같은 원문이라도 참조 키링, [EIP-191 `personal_sign`](https://eips.ethereum.org/EIPS/eip-191), [ADR-36 `signArbitrary`](https://docs.keplr.app/api/guide/sign-arbitrary)의 서명 바이트는 달라질 수 있습니다. 유효한 서명도 호출할 때마다 달라질 수 있으므로 재서명으로 지갑을 복원하려면 지원하는 서명기마다 재현성을 확인하세요. [체인 연동 가이드](clairveil-downstream-cosmos-integration-guide-kr.md#63-지갑-간-호환성)를 참고하세요.
+
+Go 구현은 `x/privacy/client/sdk/identity/identity.go`, `x/privacy/client/sdk/identity/signer.go`, `x/privacy/protocol/address/address.go`에 있습니다. 아래 합성 테스트 데이터는 지갑 인터페이스와 고정 입력에 대한 파생 결과를 검증합니다. 실제 지갑의 서명 방식은 각각 별도로 시험하세요.
 
 ```text
 x/privacy/client/sdk/conformance/testdata/privacy_browser_signer_provider_contract.json
@@ -196,6 +209,8 @@ x/privacy/client/sdk/scan/wallet.go
 9. note update와 함께 결과 full cursor, output height, global sequence, output index, tx hash를 atomically 저장하여 rollback/reorg에 대응합니다.
 
 `ScanEvents(after_height, after_sequence, limit, event_types)`는 deposit과 JoinSplit2x2 compatibility만을 위한 legacy cursor projection입니다. `scan_format_version=1`, `view_tag_version=1`을 검증해야 합니다. 실제 적용된 `limit`은 page budget이므로 filter된 page는 반환 event가 더 적거나 0이어도 `has_more=true`일 수 있으며, 이때 `next_height`/`next_sequence`로 전진합니다. 이는 primary 경로도 typed-query failure 뒤의 fallback도 될 수 없습니다. `PrivacyEvents(after_height, page, limit, event_types)`는 compatibility와 diagnostics를 위한 raw legacy event-inspection API입니다. Offset pagination을 primary rescan UX로 만들면 안 됩니다.
+
+여러 파생 방식을 지원하는 지갑은 네트워크와 전체 차폐주소별로 노트와 스캔 커서를 구분해 저장하세요. 다른 주소의 커서에서 이어서 스캔하면 그 전에 받은 입금을 놓칠 수 있습니다. 해당 주소에 신뢰할 수 있는 커서가 없으면 처음부터 다시 스캔하세요.
 
 JS SDK의 wallet DB에는 최소 아래 필드가 필요합니다.
 
@@ -446,7 +461,8 @@ JS SDK handoff가 완료되었다고 보려면 아래가 가능해야 합니다.
 
 - `privacy_wallet_golden_vectors.json`으로 root seed, spend/view/disclosure key, shielded address가 Go와 동일하게 나옵니다.
 - `privacy_browser_signer_provider_contract.json`의 signing contract를 JS wallet provider가 재현합니다.
-- local node에서 `show-address`에 해당하는 shielded address를 SDK가 직접 계산합니다.
+- 지원하는 파생 방식마다 공개 테스트 계정으로 메시지 바이트, 인코딩한 서명값, 루트 시드, 전체 차폐주소가 구현 간에 일치하는지 확인합니다. CLI도 같은 방식을 쓸 때는 `show-address` 결과와 대조합니다. 반복 서명의 재현성과 다른 계정의 서명 거부도 확인합니다.
+- 기본 방식을 바꿀 때 기존 방식으로 이전 주소의 테스트 노트를 찾고 사용할 수 있는지 확인합니다. 새 키로 다시 스캔해도 이전 키로 받은 노트는 복구되지 않습니다.
 - deposit 후 event scan으로 내 note를 찾습니다.
 - transfer prepared payload의 hash가 Go fixture와 같은 방식으로 계산됩니다.
 - `privacy_disclosure_blinding_v1_contract.json`의 positive/sentinel/negative vector가 같은 `DBS_*` result code를 만들고 structured signing이 invalid vector를 signature release 전에 모두 거부합니다.
@@ -466,7 +482,7 @@ JS SDK handoff가 완료되었다고 보려면 아래가 가능해야 합니다.
 - 보존 `clairveil.privacy.v1` wallet scan/tree/reserve query
 - gRPC/HTTP query path
 - typed `privacy_scan`, single-snapshot `commitment_paths_at_root`, bidirectional asset-registry query
-- transparent prefix `clair`, shielded prefix `clairs`
+- 참조 체인의 일반 주소 접두사 `clair`와 차폐주소 접두사 `clairs`
 - reference denom `uclair`
 - full shielded address 기반 transfer UX
 - active key epoch의 mandatory V2 audit authorization
@@ -484,6 +500,7 @@ JS SDK handoff가 완료되었다고 보려면 아래가 가능해야 합니다.
 - wallet local DB schema
 - encrypted local storage 방식
 - browser wallet provider API shape
+- 연동 체인과 합의할 계정 필드 인코딩, 루트 서명 방식, 서명 표현 방식 및 기존 주소 복구 방법
 - remote prover 인증 방식
 - remote prover rate limit과 quota 정책
 - web UI에서 disclosure 선택지를 어떻게 노출할지

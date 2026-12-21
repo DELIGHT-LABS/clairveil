@@ -33,7 +33,7 @@ shielded prefix: clairs
 
 ### show-address
 
-transparent keyring account에서 full shielded address를 파생합니다.
+`--from`으로 선택한 계정에서 전체 차폐주소를 파생합니다. 참조 CLI는 Bech32 주소와 키링의 공개키 바이트로 [루트 서명 메시지](clairveil-js-sdk-handoff-kr.md#5-identity-파생)를 구성합니다. `SIGN_MODE_DIRECT`로 `SignByAddress`를 호출한 뒤 서명을 검증하고 파생된 키를 사용합니다.
 
 ```bash
 clairveild tx privacy show-address \
@@ -50,7 +50,7 @@ clairveild tx privacy show-address \
 | `address`      | 공유 가능한 `clairs1...` full shielded address |
 | `derived_from` | `transparent-keyring-root`                     |
 
-상대가 private transfer를 보내려면 `address` 전체가 필요합니다.
+송금인에게는 `address` 전체를 전달하세요. 루트 서명값은 비밀로 관리합니다. 지갑을 바꾸기 전에 두 지갑의 전체 차폐주소를 비교하세요. `from_address`가 같아도 파생된 키가 다를 수 있습니다.
 
 ### show-view-key
 
@@ -156,6 +156,8 @@ clairveild tx privacy list-notes \
 | ----------------- | ----------------------------------------------- |
 | `--json`          | machine-readable note list 출력                 |
 | `--rescan-wallet` | local note cache를 지우고 genesis부터 다시 scan |
+
+노트가 보이지 않으면 네트워크를 확인하고 `show-address` 결과와 입금받은 차폐주소를 비교하세요. 두 주소가 다르면 입금 당시의 계정과 파생 방식으로 돌아가세요. `--rescan-wallet`은 선택한 키로 캐시를 다시 만듭니다. 다른 키로 암호화된 노트는 복구할 수 없습니다.
 
 local wallet cache는 restrictive permission으로 저장되지만 production wallet encryption을 대신하지 않습니다.
 
