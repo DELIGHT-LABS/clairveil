@@ -1,5 +1,7 @@
 # Clairveil 지갑 Go 모듈
 
+[English version](SDK.md)
+
 Maroo v0.11.1 테스트넷의 Clairveil v0.6.1용 로컬 빌드다.
 정확한 소스 커밋과 원본 manifest 해시는 `BUILD.json`에 있다.
 기존 `v0.6.1` 태그에는 이 지갑 API가 없다. 이 ZIP에는 지갑에 필요한 Go 패키지만 들어 있다.
@@ -36,9 +38,9 @@ replace github.com/DELIGHT-LABS/clairveil => ../wallet-go
 `raw`는 PK 점 압축을 미리 풀었고, `compressed`는 저장 공간을 절약한다. 둘 다 기존 VK를 쓴다.
 `Load`는 raw, `LoadCompressed`는 compressed를 읽는다. 사용 후 `Close`한다.
 
-- [거래 준비와 제출, 일회성 외부 prover](../../x/privacy/client/sdk/wallet/README.md)
-- [로컬 증명과 VK 검증](../../x/privacy/client/sdk/localprover/README.md)
-- [모바일 하드웨어와 브라우저 Worker 조건](../../x/privacy/crypto/WALLET.md)
+- [거래 준비와 제출, 일회성 외부 prover](../../x/privacy/client/sdk/wallet/README-kr.md)
+- [로컬 증명과 VK 검증](../../x/privacy/client/sdk/localprover/README-kr.md)
+- [모바일 하드웨어와 브라우저 Worker 조건](../../x/privacy/crypto/WALLET-kr.md)
 
 기본은 로컬 실행이다. 외부 prover에 동의하면 해당 거래의 전체 witness가 전달된다.
 사용자가 ‘이번만 재단 이용’을 선택할 때만 지갑이 `ProveWithOnce`를 호출한다.

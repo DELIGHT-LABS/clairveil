@@ -64,7 +64,7 @@ def package_files(src, dest):
             for f in (src / rel / "testdata").glob("*.json"):
                 copy(src, dest, f.relative_to(src))
     for f in ("LICENSE", "NOTICE", "proto/clairveil/privacy/v2/tx.proto", "proto/clairveil/privacy/v2/query.proto",
-              "scripts/wallet-bundles/README.md"):
+              "scripts/wallet-bundles/README.md", "scripts/wallet-bundles/README-kr.md"):
         copy(src, dest, f)
     direct = {packages[p] for p in imports if p in packages}
     version_line = next(line for line in (src / "go.mod").read_text().splitlines() if line.startswith("go "))
@@ -131,10 +131,14 @@ def build(output, offline):
             tar.extractall(source, filter="data")
         package_files(source, dest)
         templates = source / "scripts/wallet-bundles"
-        # The SDK guide moves from scripts/wallet-bundles/ to the module root.
-        guide = (templates / "SDK.ko.md").read_text(encoding="utf-8")
-        guide = guide.replace("](../../x/", "](x/").replace("](consumer.go.txt)", "](example.go.txt)")
-        (dest / "README.md").write_text(guide, encoding="utf-8")
+        # Move both guides to the module root and keep their links relative to it.
+        guides = {"SDK.md": "README.md", "SDK.ko.md": "README-kr.md"}
+        for name, readme in guides.items():
+            guide = (templates / name).read_text(encoding="utf-8")
+            guide = guide.replace("](../../x/", "](x/").replace("](consumer.go.txt)", "](example.go.txt)")
+            for source_name, archive_name in guides.items():
+                guide = guide.replace(f"]({source_name})", f"]({archive_name})")
+            (dest / readme).write_text(guide, encoding="utf-8")
         shutil.copyfile(templates / "consumer.go.txt", dest / "example.go.txt")
         pins = json.loads((dest / "x/privacy/client/sdk/localprover/release.json").read_bytes())
         info = {"base": "v0.6.1", "commit": commit, "module": MODULE, "profile": "clairveil_wallet",
