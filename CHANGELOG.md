@@ -4,6 +4,26 @@ All notable changes to Clairveil are documented in this file.
 
 [Release versioning rules](CONTRIBUTING.md#release-versioning-rules) are maintained with the repository instructions. Release contents and verification are defined by [the selected-path manifest](scripts/release-pack-paths.txt) and [the required-file manifest](scripts/release-pack-required-files.txt).
 
+## v0.6.2 - 2026-12-21
+
+### Added
+
+- Backported wallet support to the v0.6 maintenance line for the Maroo v0.11.1 testnet. The Go `wallet` package prepares V2 deposits, simple two-input transfers with change, and full withdrawals from a single note. It checks the chain snapshot and verifies proofs before returning a V2 message for the wallet to sign and submit.
+- Added `localprover` and per-circuit bundles. Pair `common.zip` with the operation you need. Use `Load` for raw proving keys or `LoadCompressed` for the original point-compressed keys. Both formats use the existing verification keys.
+- Use `ProveLocal` by default. `ProveWithOnce` lets a wallet select an executor for one prepared transaction. A remote executor receives the full witness and requires explicit user consent for that transaction. The SDK never retries or switches to a server automatically.
+
+### Changed
+
+- Building the SDK requires Go 1.26.12 or later. Updated networking, compression, and telemetry dependencies. The `clairveil_wallet` build tag enables testnet transaction preparation on supported Android and iOS arm64 devices and in an isolated browser Worker with WebCrypto. Default native checks and auditor key restrictions remain in place.
+
+### Handoff Notes
+
+- Pin `github.com/DELIGHT-LABS/clairveil v0.6.2` in wallet builds. Maroo v0.11.1 can keep Clairveil v0.6.1, its existing genesis, and its artifacts. The manifest hash, circuit identity, PI23 order, V2 wire format, and `/v2/prover/audit-field` route are unchanged. Wallets supply bindings, trusted chain queries, note selection, and outer transaction signing and submission.
+
+### Known Risk
+
+- Clairveil remains `PUBLICATION_READY_EXPERIMENTAL`. The testnet artifacts are development-grade. The repository retains one conditional exception for `GO-2026-5932` in the Cosmos SDK local ASCII key handling path. See [Security](SECURITY.md).
+
 ## v0.6.1 - 2026-09-27
 
 ### Changed

@@ -4,6 +4,26 @@ Clairveil의 주요 변경 사항은 이 파일에 기록합니다.
 
 [Release versioning rules](CONTRIBUTING-kr.md#release-versioning-rules)는 repository maintainer instructions에서 관리합니다. Release 내용과 검증 범위는 [selected-path manifest](scripts/release-pack-paths.txt)와 [required-file manifest](scripts/release-pack-required-files.txt)가 정의합니다.
 
+## v0.6.2 - 2026-12-21
+
+### Added
+
+- Maroo v0.11.1 테스트넷용 지갑 기능을 v0.6 유지보수 브랜치에 백포트했습니다. Go `wallet` 패키지가 V2 입금, 노트 두 개를 입력으로 사용하는 잔돈 포함 단순 이체, 노트 한 개의 전액 출금을 준비합니다. 체인 스냅샷을 확인하고 증명을 검증한 뒤 지갑이 서명·제출할 V2 메시지를 반환합니다.
+- `localprover`와 회로별 번들을 추가했습니다. `common.zip`에 필요한 작업의 번들만 더하면 됩니다. 점 압축을 푼 증명 키는 `Load`로, 기존 점 압축 증명 키는 `LoadCompressed`로 읽습니다. 두 형식 모두 기존 검증 키를 사용합니다.
+- 기본 경로는 `ProveLocal`입니다. `ProveWithOnce`로 준비한 거래 한 건의 증명 실행기를 선택할 수 있습니다. 원격 실행기는 전체 witness를 받으므로 해당 거래에 대한 사용자의 명시적 동의가 필요합니다. SDK는 자동으로 재시도하거나 서버로 전환하지 않습니다.
+
+### Changed
+
+- SDK 빌드에 Go 1.26.12 이상이 필요합니다. 네트워크·압축·관측 도구 의존성을 업데이트했습니다. `clairveil_wallet` 빌드 태그로 지원 조건을 충족한 Android·iOS arm64 기기와 WebCrypto를 제공하는 격리된 브라우저 Worker에서 테스트넷 거래를 준비할 수 있습니다. 기본 네이티브 검사와 감사자 키 관련 제한은 유지했습니다.
+
+### Handoff Notes
+
+- 지갑 빌드에는 `github.com/DELIGHT-LABS/clairveil v0.6.2`를 고정합니다. Maroo v0.11.1은 Clairveil v0.6.1과 기존 제네시스 및 artifacts를 그대로 사용할 수 있습니다. Manifest 해시, 회로 식별자, PI23 순서, V2 직렬화 형식과 `/v2/prover/audit-field` 경로는 동일합니다. 바인딩, 신뢰할 수 있는 체인 조회, 노트 선택, 외부 트랜잭션 서명과 제출은 지갑이 담당합니다.
+
+### Known Risk
+
+- Clairveil은 계속 `PUBLICATION_READY_EXPERIMENTAL` 상태이며 테스트넷 artifacts는 개발용입니다. 저장소의 보안 검사에는 Cosmos SDK의 로컬 ASCII 키 처리 경로에 한해 `GO-2026-5932` 조건부 예외 한 건이 남아 있습니다. [보안 정책](SECURITY-kr.md)을 참고하세요.
+
 ## v0.6.1 - 2026-09-27
 
 ### Changed
