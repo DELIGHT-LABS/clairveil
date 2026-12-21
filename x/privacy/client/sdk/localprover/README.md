@@ -1,7 +1,7 @@
 # Local Prover Go API
 
 Maroo v0.11.1 테스트넷의 Clairveil v0.6.1 회로 3개에 한정한다.
-[번들 생성 방법](../../../../scripts/wallet-bundles/README.md)에 따라 같은 디렉터리에
+[번들 생성 방법](../../../../../scripts/wallet-bundles/README.md)에 따라 같은 디렉터리에
 `common`과 선택한 회로 하나를 설치한다.
 
 ```go

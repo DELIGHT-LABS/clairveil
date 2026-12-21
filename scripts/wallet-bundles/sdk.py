@@ -130,7 +130,10 @@ def build(output, offline):
             tar.extractall(source, filter="data")
         package_files(source, dest)
         templates = source / "scripts/wallet-bundles"
-        shutil.copyfile(templates / "SDK.ko.md", dest / "README.md")
+        # The SDK guide moves from scripts/wallet-bundles/ to the module root.
+        guide = (templates / "SDK.ko.md").read_text(encoding="utf-8")
+        guide = guide.replace("](../../x/", "](x/").replace("](consumer.go.txt)", "](example.go.txt)")
+        (dest / "README.md").write_text(guide, encoding="utf-8")
         shutil.copyfile(templates / "consumer.go.txt", dest / "example.go.txt")
         pins = json.loads((dest / "x/privacy/client/sdk/localprover/release.json").read_bytes())
         info = {"base": "v0.6.1", "commit": commit, "module": MODULE, "profile": "clairveil_wallet",

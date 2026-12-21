@@ -24,7 +24,7 @@ replace github.com/DELIGHT-LABS/clairveil => ../wallet-go
 변경이 반영된 전체 소스 경로를 사용한다. Go는 의존 모듈의 `vendor/`를 상속하지 않는다.
 독립 오프라인 빌드는 압축을 푼 `wallet-go/`가 주 모듈이어야 한다.
 
-[사용 예제](example.go.txt)는 실제로 별도 지갑 모듈에서 빌드한 Go 코드다.
+[사용 예제](consumer.go.txt)는 실제로 별도 지갑 모듈에서 빌드한 Go 코드다.
 지갑은 시드 보관, 사용자 승인, 신뢰된 체인 조회, 스캔·입력 선택, 바인딩, 기기 자원 관리,
 외부 트랜잭션 서명·제출을 담당한다. SDK는 감사 암호화, 소유자 서명 연동, witness 준비,
 증명과 검증, V2 메시지 생성을 처리한다. 시드나 실제 witness는 기록하지 않는다.
@@ -36,9 +36,9 @@ replace github.com/DELIGHT-LABS/clairveil => ../wallet-go
 `raw`는 PK 점 압축을 미리 풀었고, `compressed`는 저장 공간을 절약한다. 둘 다 기존 VK를 쓴다.
 `Load`는 raw, `LoadCompressed`는 compressed를 읽는다. 사용 후 `Close`한다.
 
-- [거래 준비와 제출, 일회성 외부 prover](x/privacy/client/sdk/wallet/README.md)
-- [로컬 증명과 VK 검증](x/privacy/client/sdk/localprover/README.md)
-- [모바일 하드웨어와 브라우저 Worker 조건](x/privacy/crypto/WALLET.md)
+- [거래 준비와 제출, 일회성 외부 prover](../../x/privacy/client/sdk/wallet/README.md)
+- [로컬 증명과 VK 검증](../../x/privacy/client/sdk/localprover/README.md)
+- [모바일 하드웨어와 브라우저 Worker 조건](../../x/privacy/crypto/WALLET.md)
 
 기본은 로컬 실행이다. 외부 prover에 동의하면 해당 거래의 전체 witness가 전달된다.
 사용자가 ‘이번만 재단 이용’을 선택할 때만 지갑이 `ProveWithOnce`를 호출한다.
