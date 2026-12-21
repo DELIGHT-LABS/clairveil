@@ -63,4 +63,4 @@ make vulncheck
 make release-check
 ```
 
-`make vulncheck`는 reference app의 upstream dependency path에 fixed version이 없는 동안 `GO-2024-2584`, `GO-2026-4479`의 `pion/dtls` v2 경로, `GO-2026-5932`(`x/crypto/openpgp`; 이 repository에서는 Cosmos SDK local ASCII key armor를 통해서만 reachable)에 대한 좁은 documented policy exception을 포함합니다. Clairveil은 application signing/encryption에 OpenPGP를 사용하지 않습니다. 이는 blanket vulnerability waiver가 아닙니다. Downstream production project는 reachability와 impact를 자체 risk register에서 다시 평가하고 fixed dependency path가 생기면 각 exception을 제거해야 합니다.
+`make vulncheck`의 조건부 예외는 [GO-2026-5932](https://pkg.go.dev/vuln/GO-2026-5932) 한 건입니다. Cosmos SDK는 로컬 ASCII 키 아머 처리에 지원이 중단된 독립 모듈 `golang.org/x/crypto/openpgp`를 사용합니다. 스캐너가 수정 버전을 보고하지 않는 동안에만 `v0.1.0-deprecated`의 `armor`와 `errors` 패키지에 예외를 적용합니다. 상위 모듈 `golang.org/x/crypto`에서 같은 항목이 검출되면 검사는 실패합니다. Downstream 프로젝트는 각 배포 환경에서 도달 가능성과 영향을 평가해야 합니다.

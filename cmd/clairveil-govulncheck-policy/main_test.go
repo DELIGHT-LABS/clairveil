@@ -29,28 +29,41 @@ func TestFindingActionability(t *testing.T) {
 	}
 }
 
-func TestAcceptedActionableReasonIsScopedToNoFixedVulnerableModule(t *testing.T) {
-	accepted := govulncheckFinding{
+func TestRemovedActionableExceptionsAreRejected(t *testing.T) {
+	removedException := govulncheckFinding{
 		OSV: "GO-2026-4479",
 		Trace: []govulncheckTraceRef{
 			{Module: "github.com/pion/dtls/v2", Package: "github.com/pion/dtls/v2/pkg/protocol/extension", Function: "Marshal"},
 			{Module: "github.com/pion/dtls/v3", Package: "github.com/pion/dtls/v3", Function: "Close", Receiver: "*Conn"},
 		},
 	}
-	if _, ok := accepted.acceptedActionableReason(); !ok {
-		t.Fatalf("expected no-fixed dtls/v2 vulnerable symbol finding to be accepted")
+	if _, ok := removedException.acceptedActionableReason(); ok {
+		t.Fatalf("expected dtls/v2 vulnerable symbol finding to be disallowed after removing its exception")
 	}
 
-	fixed := accepted
-	fixed.FixedVersion = "v3.1.2"
-	if _, ok := fixed.acceptedActionableReason(); ok {
-		t.Fatalf("expected finding with a fixed version to be disallowed")
-	}
-
-	wrongModule := accepted
-	wrongModule.Trace[0].Module = "github.com/pion/dtls/v3"
-	if _, ok := wrongModule.acceptedActionableReason(); ok {
-		t.Fatalf("expected dtls/v3 vulnerable symbol finding to be disallowed")
+	for _, tc := range []struct {
+		name         string
+		fixedVersion string
+	}{
+		{name: "no fixed version"},
+		{name: "blank fixed version", fixedVersion: " \t "},
+		{name: "fixed version", fixedVersion: "v0.50.5"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			finding := govulncheckFinding{
+				OSV:          "GO-2024-2584",
+				FixedVersion: tc.fixedVersion,
+				Trace: []govulncheckTraceRef{
+					{Module: "github.com/cosmos/cosmos-sdk", Package: "github.com/cosmos/cosmos-sdk/x/staking/keeper", Function: "Slash", Receiver: "Keeper"},
+				},
+			}
+			if !finding.isActionableSymbolFinding() {
+				t.Fatal("expected Cosmos SDK Slash symbol finding to be actionable")
+			}
+			if _, ok := finding.acceptedActionableReason(); ok {
+				t.Fatal("expected Cosmos SDK finding to be disallowed after removing its exception")
+			}
+		})
 	}
 }
 
@@ -58,7 +71,7 @@ func TestAcceptedOpenPGPArmorFindingIsScopedToNoFixedXCryptoArmorPackage(t *test
 	accepted := govulncheckFinding{
 		OSV: "GO-2026-5932",
 		Trace: []govulncheckTraceRef{
-			{Module: "golang.org/x/crypto", Package: "golang.org/x/crypto/openpgp/armor", Function: "Decode"},
+			{Module: "golang.org/x/crypto/openpgp", Version: "v0.1.0-deprecated", Package: "golang.org/x/crypto/openpgp/armor", Function: "Decode"},
 		},
 	}
 	if _, ok := accepted.acceptedActionableReason(); !ok {
@@ -81,9 +94,16 @@ func TestAcceptedOpenPGPArmorFindingIsScopedToNoFixedXCryptoArmorPackage(t *test
 
 	wrongModule := accepted
 	wrongModule.Trace = append([]govulncheckTraceRef(nil), accepted.Trace...)
-	wrongModule.Trace[0].Module = "example.com/openpgp"
+	wrongModule.Trace[0].Module = "golang.org/x/crypto"
 	if _, ok := wrongModule.acceptedActionableReason(); ok {
 		t.Fatalf("expected OpenPGP finding from another module to be disallowed")
+	}
+
+	otherVersion := accepted
+	otherVersion.Trace = append([]govulncheckTraceRef(nil), accepted.Trace...)
+	otherVersion.Trace[0].Version = "v0.2.0"
+	if _, ok := otherVersion.acceptedActionableReason(); ok {
+		t.Fatal("expected an unreviewed standalone module version to be disallowed")
 	}
 
 	wrongPackage := accepted

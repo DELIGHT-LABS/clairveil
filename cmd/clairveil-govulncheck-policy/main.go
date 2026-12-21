@@ -32,24 +32,16 @@ type acceptedActionableVulnerability struct {
 	Reason                   string
 	RequireNoFixedVersion    bool
 	VulnerableSymbolModule   string
+	VulnerableSymbolVersion  string
 	VulnerableSymbolPackages []string
 }
 
 var acceptedActionableVulnerabilities = map[string]acceptedActionableVulnerability{
-	"GO-2024-2584": {
-		Reason:                 "Cosmos SDK slashing evasion currently has no fixed version for the reference app; keep tracked as a downstream production risk.",
-		RequireNoFixedVersion:  true,
-		VulnerableSymbolModule: "github.com/cosmos/cosmos-sdk",
-	},
-	"GO-2026-4479": {
-		Reason:                 "pion/dtls v2 is reachable through the Cosmos SDK/CometBFT server stack and currently has no fixed version; keep tracked as a downstream production risk.",
-		RequireNoFixedVersion:  true,
-		VulnerableSymbolModule: "github.com/pion/dtls/v2",
-	},
 	"GO-2026-5932": {
-		Reason:                 "Cosmos SDK uses x/crypto/openpgp only for local ASCII key armor and its error-only dependency, not OpenPGP signing or encryption; upstream has no fixed version, so keep the dependency narrowly tracked until Cosmos SDK removes it.",
-		RequireNoFixedVersion:  true,
-		VulnerableSymbolModule: "golang.org/x/crypto",
+		Reason:                  "Cosmos SDK uses the deprecated standalone OpenPGP module for local ASCII key armor. Upstream has no fixed version for that module.",
+		RequireNoFixedVersion:   true,
+		VulnerableSymbolModule:  "golang.org/x/crypto/openpgp",
+		VulnerableSymbolVersion: "v0.1.0-deprecated",
 		VulnerableSymbolPackages: []string{
 			"golang.org/x/crypto/openpgp/armor",
 			"golang.org/x/crypto/openpgp/errors",
@@ -172,6 +164,9 @@ func (f govulncheckFinding) acceptedActionableReason() (string, bool) {
 			return "", false
 		}
 		if rule.VulnerableSymbolModule != "" && strings.TrimSpace(ref.Module) != rule.VulnerableSymbolModule {
+			return "", false
+		}
+		if rule.VulnerableSymbolVersion != "" && ref.Version != rule.VulnerableSymbolVersion {
 			return "", false
 		}
 		if len(rule.VulnerableSymbolPackages) != 0 && !containsString(rule.VulnerableSymbolPackages, strings.TrimSpace(ref.Package)) {
