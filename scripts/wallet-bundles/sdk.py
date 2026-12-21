@@ -93,8 +93,9 @@ def verify(dest):
     # go.mod replacements. Build the complete call surface through its SDK.
     consumer = dest.parent / "consumer"
     consumer.mkdir()
+    version_line = next(line for line in (dest / "go.mod").read_text().splitlines() if line.startswith("go "))
     (consumer / "go.mod").write_text(
-        f"module wallet.example/smoke\n\ngo 1.25.13\n\nrequire {MODULE} v0.0.0\nreplace {MODULE} => ../wallet-go\n")
+        f"module wallet.example/smoke\n\n{version_line}\n\nrequire {MODULE} v0.0.0\nreplace {MODULE} => ../wallet-go\n")
     shutil.copyfile(dest / "go.sum", consumer / "go.sum")
     shutil.copyfile(dest / "example.go.txt", consumer / "wallet.go")
     subprocess.run(["go", "build", "-mod=mod", "."], cwd=consumer, env=ENV, check=True)

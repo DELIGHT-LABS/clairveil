@@ -29,7 +29,7 @@ make wallet-bundles WALLET_ARTIFACTS=/path/to/original WALLET_OUT=dist/wallet-te
 ## 지갑팀 전달용 Go 소스
 
 Core 전체 저장소에서 `make wallet-sdk`를 실행하면 현재 로컬 커밋에서 휴대용 패키지를
-추출하고 별도 소비자 모듈에서 다섯 대상을 빌드한다. Python 3.12 이상, Go 1.25.13 이상과
+추출하고 별도 소비자 모듈에서 다섯 대상을 빌드한다. Python 3.12 이상, Go 1.26.12 이상과
 로컬 Go 의존성 캐시가 필요하다. 새 출력 위치는 `WALLET_SDK_OUT`으로 지정한다.
 `wallet-go.zip`은 최소 소스이고 `wallet-go-offline.zip`은 vendor 소스를 포함한다.
 사용법과 빌드한 예제는 각 ZIP의 `README.md`와 `example.go.txt`에 있다.
